@@ -280,8 +280,17 @@ valued. Her second alliances are chosen by value (playbook UV19, `botPrtsSecondA
 owned-count pick are gone): she reads her core alliance's centerpiece (the members she can field, owned or with copies
 in the pool, as many by measured deals as the core's highest threshold that fits the board; their arts and skill share
 of damage; and what the core itself gives them, read at face value, a stacking buff at its data maximum), then values
-each live alliance by what its table effects do for those carriers at the stacks she can make for it (her own sources
-and those of the members she would add, averaged over the preps left): ATK and attack speed over what the core already
+each live alliance by what its table effects do for those carriers at the stacks she can make for it. An alliance is an
+investment (UV29, `botPrtsStackProjection.js`, arithmetic only): its stacks are projected battle by battle to the boss
+round from her stacks now, what her held operators make (board traits only when fielded), the members she would field
+(from this prep), their elite forms and the copies she still obtains at the shop odds she models (one roll a prep plus
+her own refresh rate, `shopRollChance`, levels to come by `prtsLevelRounds`), the obtain traits on those copies (times
+the seat's obtain repeat, the alliance's own repeat once its projection passes the step), stack makers left in the pool
+that work off the board (one copy each, by the chance she has seen one), an active alliance's stacks to every active
+alliance, and counter traits at her income and her own refresh and buy rates; every stack effect is read at each
+battle's projected stacks, each battle left (the boss round's included) weighing the same, and a milestone counts for
+the battles past it. Not projected: strategy and card grants, items that add stacks, the bonus a neighbour trait gives
+the operator in front (her layout does not stand a member there), battle traits with no measured gain. ATK and attack speed over what the core already
 gives of the same kind, multipliers as they are, the arts-taken debuff on the arts share, SP refunded on skill end as
 skill uptime (UV28, `botPrtsSkillUptime.js`: the refund rolls that reach a carrier, Swift's own members below its
 40-stack milestone and every operator at it, shorten the charge after each cast; the sim gains no SP while a timed
@@ -295,10 +304,23 @@ grows on its members' skill starts, that effect in proportion to the extra casts
 armour of the coming wave and the match's boss leader; an effect whose condition her board cannot meet (a milestone out
 of reach, a timed effect) adds nothing. A redeploy is a deploy (UV23): Raid's jump, Resilient's immediate redeploy and
 Aegir's free revive are counted in one probe battle of the coming wave per candidate (`botPrtsRedeploy.js`, cached; only
-when her board has an effect on deploy), and each measured redeploy fires what is on deploy again: the core's ATK per
-deploy up to its cap per battle (Kazimierz: the opening deploys fill it only below 110 stacks), operator traits that
-gain stacks a deploy up to their cap (the trait reader now reads them by deploys × gain, not at the cap), and Raid's own
-buff from a jump's landing. The stacks its members make for the core, an obtain-trait repeat on the obtain traits she
+when her board has an effect on deploy); a redeploy the code rolls a chance for is read as the operator's measured exits
+× that chance at the projected stacks, and each measurement is kept in her memo (3 preps) so an operator or a prep the
+probe did not cover reads the mean. Each redeploy fires what is on deploy again, read at the projected stacks battle by
+battle: operator traits that gain stacks a deploy up to their cap (the trait reader reads them by deploys × gain, not
+at the cap), the core's ATK per deploy up to its cap at that battle's core stacks plus what these redeploys add it
+(Kazimierz: 50% + 1% a stack, so the opening deploys fill it below 110 stacks and only redeploys fill it past), a timed
+buff of the core each member deploy restarts only for the part of the battle it would not already cover (Siracusa's
+duration grows with its stacks and outlasts the battle at endgame stacks), and Raid's own buff from a jump's landing.
+What a candidate's movement and redeploys change in leaks and own operators off the field at the end (UV22) is measured
+by one comparison a prep, after the ranking, for the best positive candidate with redeploys and fewer than 3 kept:
+the same lineup with the alliance off, in the layout she would play without it, bounded by what its moved operators did
+(no more leaks saved than the enemies they knocked out after a redeploy); it is converted with the planner's own trade
+of leaks and losses against layers (`prtsCombatWeights` by her judge order, `prtsLpPenalty`), a layer as one stack of
+her core, and counts once 3 comparisons are kept (one pair of battles drifts by several leaks either way). The probe
+runs at most 3 battles per seat and prep (`PROBE_BATTLES_PER_PREP`); a cached result costs none. With room for two
+candidates' outsiders together, neither displaces the other (opportunity cost applies only when they compete for the
+slots). The stacks its members make for the core, an obtain-trait repeat on the obtain traits she
 will still fire (Investor), and the funds an economy alliance pays on the stacks her sources make (Foresight's discount
 at its stack milestone too, read with its 2 members, UV27) count in buy-score points; an economy payout counts its funds
 a prep for an anchor and over the preps left for a hyper (UV24). Each outsider (a member that is not a core member)
@@ -309,8 +331,8 @@ worth nothing (UV22). Every alliance worth more than 0 whose outsiders fit the b
 best first (`seconds` in her state, `second` the first), an anchor's economy-only candidates after the combat ones its
 carriers use, last round's picks kept against a challenger within the pivot margin (the funds lost selling the
 outsiders of it she owns: shop price less sale price; 0 when she owns none, UV25); the assembling Investor seat still
-plays Investor first. Not valued: survival (HP, DEF, revives and redeploys as survival), a timed buff on deploy made
-longer by redeploys, summons, control, true damage, the refresh economy, a trait granted to another operator. A `SECOND` trace line states the
+plays Investor first. Not valued: HP, DEF and revives as survival other than the measured comparison, summons,
+control, true damage, the refresh economy, a trait granted to another operator. A `SECOND` trace line states the
 centerpiece and each alliance's worth, and the theater lists every second alliance; the best 4 with their worth are
 kept for the theater's "her plan" card (`secondWorth`). That card (`public/js/replay/theaterApp.js` `PlanPanel`, data
 from `server/match/replayMatchEnv.js` `planCardOf` and the aim's `values` / `funds`, theater only) shows per step her

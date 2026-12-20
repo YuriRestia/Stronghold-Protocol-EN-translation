@@ -61,7 +61,7 @@ import {
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
 import { foresightHasCycleHit } from './botPrtsForesight.js';
-import { prtsCombatWeights, prtsJudgeOrder } from './botPrtsJudge.js';
+import { prtsCombatWeights, prtsJudgeOrder, prtsLpPenalty } from './botPrtsJudge.js';
 import { prtsPublishLeakForecast } from './botPrtsLeakSignal.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
 import { inheritPrtsProbe } from './botPrtsProbe.js';
@@ -1101,7 +1101,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const hyperLeakAllowance = hyperAnchorBacked ? 1 : 0;
   const r1AllowExtra = Math.max(hyperLeakAllowance, (ps.lp >= 26 && m.round <= 11) ? 1 : 0);
 
-  const lpPenalty = ps.lp <= 16 ? 45 : ps.lp <= 22 ? 25 : 12;
+  const lpPenalty = prtsLpPenalty(ps);
   const scores = [];
   // her judge order by role (playbook RH2): the combat term's weights and the gates below follow it
   const order = prtsJudgeOrder(m, ps);

@@ -1298,11 +1298,27 @@ function hasGrantReceiver(ctx, ps, rec, t) {
 }
 
 /**
+ * The count a counter-driven stack trait fires with in a typical prep to come (playbook UV29, the stack projection):
+ * `counters` holds the seat's expected round counters ({ spent, refreshes, obtained }: funds spent, refreshes and
+ * operators gained a prep); a counter it does not hold, or one that is not a round counter (shop level, hand, rows),
+ * is read as it stands now (counterValue).
+ */
+function projectedCount(m, ps, t, rec, counters) {
+  if (!counters) return null;
+  if (t.counter === 'spent' && Number.isFinite(counters.spent)) return Math.floor(counters.spent / (t.per || 1));
+  if (t.counter === 'refreshes' && Number.isFinite(counters.refreshes)) return counters.refreshes;
+  if (t.counter === 'obtained' && Number.isFinite(counters.obtained)) return counters.obtained;
+  return null;
+}
+
+/**
  * Stacks per alliance one prep of holding `rec` on the board supplies (prep start / prep end stack traits and the
  * battle stacks its traits give: battleStacksPerBattle; a trait it hands to one receiver of her board counts as its
- * own, read the same way); recurring sources only.
+ * own, read the same way); recurring sources only. `counters`: expected round counters for a prep to come
+ * (projectedCount; null reads the counters of this round); `only`: 'prep' (prep start / prep end traits) or 'battle'
+ * (battle stacks and grants), null for both.
  */
-export function recurringSupply(m, ps, ctx, rec, { fielded = true } = {}) {
+export function recurringSupply(m, ps, ctx, rec, { fielded = true, counters = null, only = null } = {}) {
   const gd = ctx.gd;
   const out = new Map();
   const add = (b, n) => {
@@ -1310,8 +1326,10 @@ export function recurringSupply(m, ps, ctx, rec, { fielded = true } = {}) {
   };
   for (const t of traitsOf(gd, rec)) {
     if (t.inBoard && !fielded) continue;
-    if (t.kind === 'stacks' && (t.event === 'prepStart' || t.event === 'prepEnd')) {
-      for (const [b, n] of stacksOf(m, ps, t, rec)) {
+    const prepTrait = t.kind === 'stacks' && (t.event === 'prepStart' || t.event === 'prepEnd');
+    if ((only === 'prep' && !prepTrait) || (only === 'battle' && prepTrait)) continue;
+    if (prepTrait) {
+      for (const [b, n] of stacksOf(m, ps, t, rec, projectedCount(m, ps, t, rec, counters))) {
         if (t.requireActive && !activeOrLit(gd, ps, ctx, b, rec)) continue;
         add(b, n);
       }
@@ -1323,6 +1341,23 @@ export function recurringSupply(m, ps, ctx, rec, { fielded = true } = {}) {
       for (const b of grantBonds(t)) {
         if (activeOrLit(gd, ps, ctx, b, rec)) add(b, battleStacksPerBattle(m, ps, ctx, rec, t.grants, b));
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * Stacks per alliance one obtain of `rec` gives (its obtain stack traits, garrisons/meta.js on SERVER_GAIN), before
+ * the Investor-type repeat (obtainRepeat); `requireActive` traits only for an alliance active or lit (activeOrLit).
+ */
+export function obtainStackGains(m, ps, ctx, rec) {
+  const gd = ctx.gd;
+  const out = new Map();
+  for (const t of traitsOf(gd, rec)) {
+    if (t.kind !== 'stacks' || t.event !== 'obtain') continue;
+    for (const [b, n] of stacksOf(m, ps, t, rec)) {
+      if (t.requireActive && !activeOrLit(gd, ps, ctx, b, rec)) continue;
+      if (n > 0) out.set(b, (out.get(b) || 0) + n);
     }
   }
   return out;
@@ -1815,7 +1850,7 @@ export const HUNT_REFRESHES_PER_ROUND = 3;
  * (ps.shop.upgradePrice now, then gamedata upgradeBase(level); the price falls by 1 a round, DESIGN §6.1 ROUND_START)
  * fits the funds of that prep (her funds now, then gamedata income(r)). Capped at the rounds left.
  */
-function levelRounds(m, ps, gd, tier) {
+export function prtsLevelRounds(m, ps, gd, tier) {
   let lvl = ps.shop?.level ?? 1;
   let price = Math.max(0, ps.shop?.upgradePrice ?? 0);
   let rounds = 0;
@@ -1840,14 +1875,24 @@ function levelRounds(m, ps, gd, tier) {
  */
 function seeRounds(m, gd, base, level) {
   if (!m.pool?.entries || typeof m.pool.left !== 'function') return 0;
+  const perRoll = shopRollChance(m, gd, base, level);
+  return perRoll > 0 ? 1 / (perRoll * (1 + HUNT_REFRESHES_PER_ROUND)) : Infinity;
+}
+
+/**
+ * The chance one shop roll at level `level` shows a card of `base`: the chess slots draw copy-weighted over the pool's
+ * remaining copies of tiers up to the level (pool.js roll, PlayerState._rollChessSlot), gamedata shopSlots(level).chess
+ * slots a roll. 1 for a match without a pool (every base reads as there), 0 for a base with no copy left.
+ */
+export function shopRollChance(m, gd, base, level) {
+  if (!m?.pool?.entries || typeof m.pool.left !== 'function') return 1;
   let total = 0;
   for (const [, e] of m.pool.entries) {
     if (e.tier <= level && e.left > 0) total += e.left;
   }
   const p = total > 0 ? m.pool.left(base) / total : 0;
   const slots = gd.shopSlots?.(level)?.chess ?? 5;
-  const perRoll = 1 - (1 - p) ** slots;
-  return perRoll > 0 ? 1 / (perRoll * (1 + HUNT_REFRESHES_PER_ROUND)) : Infinity;
+  return 1 - (1 - p) ** slots;
 }
 
 /**
@@ -1857,7 +1902,7 @@ function seeRounds(m, gd, base, level) {
 export function engineReachRounds(m, ps, gd, id) {
   const base = gd.baseIdOf(id);
   const level = gd.tierOf(id) || 1;
-  return levelRounds(m, ps, gd, level) + seeRounds(m, gd, base, Math.max(level, ps.shop?.level ?? 1));
+  return prtsLevelRounds(m, ps, gd, level) + seeRounds(m, gd, base, Math.max(level, ps.shop?.level ?? 1));
 }
 
 /** True when a merge she can finish soon (a pair one copy short) brings a reward offer of `tier` (gamedata rewardOffer). */
@@ -1920,7 +1965,7 @@ export function engineTarget(m, ps, ctx = null) {
       // pool's odds; those engine rounds come off its value, and one beyond the horizon is a later goal only
       const rounds = Math.max(1, gd.bossRound - m.round);
       const shopLv = ps.shop?.level ?? 1;
-      const reach = levelRounds(m, ps, gd, level) + seeRounds(m, gd, base, Math.max(level, shopLv));
+      const reach = prtsLevelRounds(m, ps, gd, level) + seeRounds(m, gd, base, Math.max(level, shopLv));
       const v = full * Math.max(0, rounds - reach) / rounds;
       if (!(v > price)) continue;
       const kind = retrigger.has(base) ? 'retrigger' : 'obtain';

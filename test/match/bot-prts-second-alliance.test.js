@@ -5,6 +5,8 @@
 //
 // Rebuilt 2026-12-20 on the records (it used to read a few players' answers): the old preferred-above-pointless test
 // took Raid's stack sources out of the pool, which hid the fault the owner ruled on (UV22); here they stay in.
+// UV29 (2026-12-20): stack effects are read at the stacks projected battle by battle to the boss round
+// (server/match/botPrtsStackProjection.js); UV22 / UV23: the redeploy probe's comparison and its battle budget.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,7 +15,17 @@ import path from 'node:path';
 
 import { FIELD, canPlace, placeClass, tileKey } from '../../server/match/board.js';
 import { buildPrtsRoundPlan, prtsState } from '../../server/match/botPrtsMacro.js';
-import { prtsSecondAlliances, secondAllianceWorth, prtsCenterpiece } from '../../server/match/botPrtsSecondAlliance.js';
+import {
+  PROBE_BATTLES_PER_PREP,
+  prtsProbeBattles,
+  prtsProbeBattlesRun,
+} from '../../server/match/botPrtsRedeploy.js';
+import {
+  prtsCenterpiece,
+  prtsCompareRedeploys,
+  prtsSecondAlliances,
+  secondAllianceWorth,
+} from '../../server/match/botPrtsSecondAlliance.js';
 import {
   expectedRefund,
   refundOutcomes,
@@ -49,17 +61,16 @@ const RECORDS = Object.freeze({
 
 // 50%+ pairings her honest reading does not reach on two of the three seeds (the brief's rule: the assertion is left
 // out, not the formula bent). Each is reported with its reason and printed by the fixture test.
+// Moved out by UV29 (2026-12-20, the stacks projected to the boss round): Sargon, Kjerag, Kazimierz and Siracusa with
+// Swift, Kjerag with Agile, Kazimierz with Resilient.
 const NOT_REACHED = Object.freeze({
-  // UV28: the projected Swift stacks stay under its 40-stack milestone at round 10, so the refund reaches Swift's own
-  // members only (1 to 3 of a core's board); and the committed table has no skill cycle yet (version 11 rebuild)
-  'sargonShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
-  'kjeragShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
-  'kazimierzShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
-  'siracusaShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
-  'kjeragShip+skillfulShip': "Raid's measured 50-stack attack speed buys more attack speed per slot (UV22 rule) on two seeds",
-  'kazimierzShip+raidShip': 'the probe measures few jumps, and below 110 stacks the opening deploys fill the ATK cap',
-  'kazimierzShip+indomShip': 'the probe measures knock-outs on one seed of three only',
-  'egirShip+indomShip': 'an Ægir board has no effect on deploy: a redeploy is only survival, which is not valued here',
+  // the fixture's Kazimierz board starts at 0 stacks on round 10: its projection reaches about 50 by the boss round, so
+  // the opening deploys fill the ATK cap (0.5 + 0.01 · L, under 8 × 0.2 below 110) and a jump adds no ATK; at the stacks
+  // a Kazimierz board holds by then it does (the UV23 test below)
+  'kazimierzShip+raidShip': 'from 0 stacks at round 10 the projection stays under 110, where the opening deploys fill the cap',
+  // its free revive and Resilient's redeploys feed nothing on deploy on an Ægir board; what they save in leaks and
+  // losses (UV22) counts only once three comparisons are kept, never on a first reading
+  'egirShip+indomShip': 'an Ægir board has no effect on deploy; the survival comparison counts only after three preps',
   'siracusaShip+miraShip': "Foresight's funds per slot displace it on two seeds; its refresh chance is not valued",
 });
 
@@ -157,6 +168,19 @@ function cycleData(gap) {
 }
 const GAP_DATA = cycleData(true);
 const FLAT_DATA = cycleData(false);
+
+/**
+ * The committed table read as version 10 (before UV28): the skill cycle and the healing split columns taken out, every
+ * other cell as measured. The UV28 fallback tests read it, whichever version is committed.
+ */
+function v10Data() {
+  const t = DATA['prts-unit-profiles'];
+  const drop = new Set(['skillCycle', 'hpsInSkill', 'hpsOutSkill']);
+  const keep = t.cols.map((c, i) => [c, i]).filter(([c]) => !drop.has(c));
+  const rows = t.rows.map((r) => keep.map(([, i]) => r[i]));
+  return { ...DATA, 'prts-unit-profiles': { ...t, version: 10, cols: keep.map(([c]) => c), rows } };
+}
+const V10_DATA = v10Data();
 
 /** Swift's reading for core `core` on seed `seed` with `data`, Swift's stacks at `layers` (null: as projected). */
 function swiftRead(seed, core, data, layers = null) {
@@ -309,7 +333,9 @@ test('PRTS second alliance: high in-skill carriers make Swift worth more than fl
 });
 
 test('PRTS second alliance: a table without the skill cycle keeps the extra-casts reading (UV28 fallback)', () => {
-  const now = swiftRead(777, 'sargonShip', undefined, DATA.bonds.swiftShip.bb.power_bond_stack_cnt);
+  // rebuilt 2026-12-20 with the same intent: the committed table is version 11 now, so the table without the cycle is
+  // constructed (V10_DATA) rather than read from the commit
+  const now = swiftRead(777, 'sargonShip', V10_DATA, DATA.bonds.swiftShip.bb.power_bond_stack_cnt);
   assert.equal(now.swift.parts.spUptime, 0, 'no unit read on a cycle');
   assert.ok(now.swift.parts.spCasts > 0, 'the reading before UV28');
   assert.ok(now.swift.worth > worthOf(now.r, 'skillfulShip'), 'stackable Swift above Agile as before');
@@ -356,8 +382,9 @@ test('PRTS traits: a Swift member\'s received multiplier carries its uptime; non
   assert.ok(high.other > 1, `every operator at the milestone (${high.other})`);
   assert.ok(high.member > low.member, 'a member rolls both at the milestone');
   assert.ok(low.gain > 1, 'the member worth reads it (allianceGainFor damageMul)');
-  // a table without the cycle: the refund stays not valued, as before
-  const before = run(undefined, bb.power_bond_stack_cnt);
+  // a table without the cycle (constructed: the committed one is version 11 since 2026-12-20): the refund stays not
+  // valued, as before
+  const before = run(V10_DATA, bb.power_bond_stack_cnt);
   assert.equal(before.member, 1);
   assert.equal(before.other, 1);
 });
@@ -508,8 +535,160 @@ test('PRTS second alliance: the round plan keeps the list, the first as `second`
   }
 });
 
+// ---- UV29: an alliance is an investment; UV23 at the projected stacks; UV22 measured --------------------------------
+
+test('PRTS second alliance: Kjerag reads Agile clearly positive and above Raid on three seeds (UV29)', () => {
+  for (const seed of SEEDS) {
+    const r = readingsFor(seed).kjeragShip;
+    const agile = r.ranked.find((o) => o.id === 'skillfulShip');
+    const raid = worthOf(r, 'raidShip') ?? 0;
+    assert.ok(agile && agile.worth > CLEAR, `seed ${seed}: Agile clearly positive (${agile?.worth})`);
+    assert.ok(agile.worth > raid, `seed ${seed}: Agile ${agile.worth} above Raid ${raid}`);
+    // read at the stacks projected to the boss round, not at the stacks held now (the fixture's board starts at 0)
+    assert.ok(agile.boss > agile.layers && agile.layers > 0, `seed ${seed}: projected ${agile.layers} on average, ${agile.boss} by the boss`);
+  }
+});
+
+test('PRTS second alliance: Swift reaches its milestone with its stack sources, then pays on uptime (UV29, UV28)', () => {
+  const ms = DATA.bonds.swiftShip.bb.power_bond_stack_cnt;
+  // seeds 42 and 1234 field Swift with two of its stack sources for Sargon (seed 777's pool reads a weaker option)
+  for (const seed of [42, 1234]) {
+    for (const data of [GAP_DATA, undefined]) {
+      const { swift } = swiftRead(seed, 'sargonShip', data);
+      assert.ok(swift && swift.boss >= ms, `seed ${seed}: Swift projected past ${ms} by the boss round (${swift?.boss})`);
+      assert.ok(swift.worth > CLEAR, `seed ${seed}: Swift clearly positive (${swift.worth})`);
+    }
+  }
+});
+
+test('PRTS second alliance: past the opening deploys\' cap Raid and Resilient pay for Kazimierz; neither displaces the other with room for both (UV23)', () => {
+  const read = (seed, layers) => {
+    const { m, p0 } = seat(seed, 'kazimierzShip');
+    try {
+      // the stacks a Kazimierz board holds past 110, where the opening deploys stop filling the cap (core.js:704-717)
+      p0.layers.kazimierzShip = layers;
+      // two more board slots: room for Raid's and Resilient's outsiders together
+      p0.deployCapBonus = 2;
+      return prtsSecondAlliances(m, p0, 'kazimierzShip');
+    } finally {
+      m.dispose();
+    }
+  };
+  let both = 0;
+  const resilient = [];
+  for (const seed of SEEDS) {
+    const high = read(seed, 300);
+    const low = read(seed, 0);
+    const raid = high.ranked.find((o) => o.id === 'raidShip');
+    const indom = high.ranked.find((o) => o.id === 'indomShip');
+    assert.ok(raid.worth > CLEAR, `seed ${seed}: Raid clearly positive past the cap (${raid.worth})`);
+    const lowRaid = low.ranked.find((o) => o.id === 'raidShip');
+    assert.ok((raid.kinds.deploy || 0) > (lowRaid?.kinds.deploy || 0),
+      `seed ${seed}: Raid's deploy benefit grows with the core's stacks (${lowRaid?.kinds.deploy} -> ${raid.kinds.deploy})`);
+    for (const o of [raid, indom]) {
+      assert.ok(!o.parts.displaced?.deploy || !['raidShip', 'indomShip'].includes(o.parts.displaced.deploy),
+        `seed ${seed}: ${o.id} keeps its deploy benefit with room for both`);
+    }
+    resilient.push(indom.worth);
+    if (high.picked.includes('raidShip') && high.picked.includes('indomShip')) both++;
+  }
+  assert.ok(resilient.filter((w) => w > CLEAR).length >= 2, `Resilient clearly positive on two seeds: ${resilient.join(', ')}`);
+  assert.ok(both >= 1, 'with room for both, she takes both on a seed');
+});
+
+test('PRTS second alliance: Siracusa with Raid is small: at the projected stacks the deploy buff outlasts the battle (UV23)', () => {
+  const bb = DATA.bonds.siracusaShip.bb;
+  for (const seed of SEEDS) {
+    const r = readingsFor(seed).siracusaShip;
+    const raid = r.ranked.find((o) => o.id === 'raidShip');
+    assert.ok(!raid || raid.worth <= CLEAR, `seed ${seed}: Siracusa + Raid at most ${CLEAR} (${raid?.worth})`);
+    // the fixture's board starts at 0 stacks: early on a redeploy refreshes a little (timedRefresh), at the stacks it
+    // fights at on average and at the boss round the buff outlasts a battle (the probe's run about 77 to 102 s here)
+    const proj = r.centerpiece.projection;
+    for (const L of [proj.layers, proj.boss]) {
+      const seconds = bb.base_duration + bb.duration_per_stack * L;
+      assert.ok(seconds > 105, `seed ${seed}: ${seconds} s of buff at ${L} stacks`);
+    }
+    assert.ok(!raid || (raid.parts.timed || 0) < CLEAR, `seed ${seed}: the timed refresh is small (${raid?.parts.timed})`);
+  }
+});
+
+test('PRTS second alliance: the with/without comparison returns leaks and losses, is cached and bounded (UV22)', () => {
+  const { m, gd, p0 } = seat(777, 'kazimierzShip');
+  try {
+    const carriers = prtsCenterpiece(m, p0, 'kazimierzShip').carriers.map((u) => u.id);
+    const raiders = gd.bond('raidShip').members.filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor
+      && !carriers.some((c) => gd.baseIdOf(c) === gd.baseIdOf(id))).slice(0, 1);
+    const ids = [...carriers.slice(0, 7), ...raiders];
+    const count = (b) => ids.filter((id) => gd.chess(id).bonds.includes(b)).length;
+    const args = {
+      bondId: 'raidShip',
+      ids,
+      bonds: {
+        raidShip: { count: count('raidShip'), active: true, tier: 1, layers: 0 },
+        kazimierzShip: { count: count('kazimierzShip'), active: true, tier: 2, layers: 0 },
+      },
+      jumpers: ids.filter((id) => gd.chess(id).bonds.includes('raidShip')),
+      scope: 'members',
+    };
+    const before = prtsProbeBattlesRun();
+    const a = prtsCompareRedeploys(m, p0, args);
+    assert.ok(a, 'the comparison ran');
+    assert.equal(prtsProbeBattlesRun() - before, 2, 'with and without: two battles');
+    for (const k of ['leaks', 'lost']) {
+      assert.ok(Number.isInteger(a.with[k]) && Number.isInteger(a.without[k]), `${k} counted with and without`);
+    }
+    // bounded by what the moved operators did; kept in her memo for later preps
+    assert.ok(Math.abs(a.lk) <= Math.abs(a.without.leaks - a.with.leaks) + 1e-9);
+    assert.ok(Math.abs(a.ls) <= ids.length);
+    assert.deepEqual(prtsState(p0).redeployMemo.raidShip.d.at(-1), { r: m.round, lk: a.lk, ls: a.ls });
+    // the same prep again: cached, no battle
+    const b = prtsCompareRedeploys(m, p0, args);
+    assert.deepEqual(b, a);
+    assert.equal(prtsProbeBattlesRun() - before, 2, 'cached');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('PRTS second alliance: the comparison counts only with three kept; the probe battles stay within the cap (UV22)', () => {
+  for (const core of ['kazimierzShip', 'kjeragShip', 'siracusaShip']) {
+    const { m, p0 } = seat(777, core);
+    try {
+      const ran = prtsProbeBattlesRun();
+      const first = prtsSecondAlliances(m, p0, core);
+      const used = prtsProbeBattles(p0, m.round);
+      assert.ok(used <= PROBE_BATTLES_PER_PREP, `${core}: ${used} battles at most ${PROBE_BATTLES_PER_PREP}`);
+      assert.equal(prtsProbeBattlesRun() - ran, used, 'every battle counted on the seat');
+      // a second reading of the same prep runs none and reads the same (this prep's comparison feeds the next prep)
+      const again = prtsSecondAlliances(m, p0, core);
+      assert.equal(prtsProbeBattlesRun() - ran, used, `${core}: the second reading runs no battle`);
+      assert.deepEqual(again.ranked, first.ranked);
+    } finally {
+      m.dispose();
+    }
+  }
+  // kept comparisons of earlier preps: one decides nothing, three count
+  const run = (pairs) => {
+    const { m, p0 } = seat(777, 'kazimierzShip');
+    try {
+      prtsState(p0).redeployMemo = { raidShip: { w: [], d: pairs.map((r) => ({ r, lk: 1, ls: 0 })) } };
+      return prtsSecondAlliances(m, p0, 'kazimierzShip').ranked.find((o) => o.id === 'raidShip');
+    } finally {
+      m.dispose();
+    }
+  };
+  const one = run([9]);
+  const three = run([7, 8, 9]);
+  assert.equal(one.parts.survivalPairs, 1);
+  assert.ok(one.parts.survivalSeen > 0 && !(one.kinds.survival > 0), 'one pair is seen, not counted');
+  assert.equal(three.parts.survivalPairs, 3);
+  assert.ok(three.parts.survival > 0, `three pairs count (${three.parts.survival})`);
+});
+
 test('PRTS second alliance: no alliance id in the decision modules, and the fixed order is gone', () => {
-  for (const file of ['server/match/botPrtsSecondAlliance.js', 'server/match/botPrtsRedeploy.js', 'server/match/botPrtsSkillUptime.js']) {
+  for (const file of ['server/match/botPrtsSecondAlliance.js', 'server/match/botPrtsRedeploy.js', 'server/match/botPrtsSkillUptime.js',
+    'server/match/botPrtsStackProjection.js']) {
     const src = readFileSync(path.join(ROOT, file), 'utf8');
     const code = src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.equal(/['"`][A-Za-z]+Ship['"`]/.test(code), false, `${file}: no alliance id literal`);

@@ -14,6 +14,10 @@
 // casts, skill damage, statuses supplied, damage per second over DEF and RES), the trait reader (botPrtsTraits.js) and
 // the redeploy probe (botPrtsRedeploy.js).
 //
+// Stacks are an investment (UV29): every stack effect is read at the stacks projected battle by battle to the boss
+// round (botPrtsStackProjection.js prtsStackProjection), each battle left weighing the same; a milestone counts for the
+// battles past it.
+//
 // The reading, in three steps:
 //   1. Centerpiece (prtsCenterpiece): the core alliance's members she can field (owned, or with copies left in the
 //      pool), as many by measured deals as its highest threshold that fits her board; their damage kind and what the
@@ -34,9 +38,13 @@
 //        penetrate                              DEF / RES ignore as the damage ratio of each carrier's measured damage
 //                                               curve at the lowered DEF / RES of the coming wave and the match's boss
 //                                               leader (UV26);
-//        deploy                                 the redeploys it causes (measured, UV23) × what fires on deploy: the
-//                                               core's ATK per deploy up to its cap, operator traits that gain stacks a
-//                                               deploy up to their cap, the alliance's own buff from a jump's landing;
+//        deploy                                 the redeploys it causes (measured, UV23) × what fires on deploy, at the
+//                                               projected stacks: the core's ATK per deploy up to its cap, a timed buff
+//                                               of the core for the part of the battle it would not cover, operator
+//                                               traits that gain stacks a deploy up to their cap, the alliance's own
+//                                               buff from a jump's landing;
+//        survival                               the leaks and own losses its movement and redeploys save, measured with
+//                                               and without it (UV22), once three comparisons are kept;
 //        stacks                                 stacks it makes for the core (members' traits, an effect that adds stacks
 //                                               to active alliances, an obtain-trait repeat on the core's obtain traits);
 //        funds                                  economy payouts, a price discount at a stack milestone (a step gated by
@@ -52,17 +60,19 @@
 //      picks keep their place against a challenger within the pivot margin (UV25, pivotMargin).
 //
 // Not valued (the table writes them down; listed in the docs): the devour chain and other `valued: false` effects, timed
-// effects on an event of the battle other than SP on skill end, a timed buff on deploy made longer by redeploys, HP, DEF
-// and damage taken (survival is the needs reading's job), revives as survival, summons, control, true damage, the refresh
-// economy, a trait granted to another operator that fires on its deploy, healing a refund adds (botPrtsSkillUptime.js
-// reads it; survival is the needs reading's). A first-order reading: it ignores how skills scale.
+// effects on an event of the battle other than SP on skill end and a core buff a member deploy restarts, HP, DEF and
+// damage taken (survival is the needs reading's job, apart from the measured comparison), summons, control, true damage,
+// the refresh economy, a trait granted to another operator that fires on its deploy, healing a refund adds
+// (botPrtsSkillUptime.js reads it; survival is the needs reading's). A first-order reading: it ignores how skills scale.
 
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { NEED_JOB_WORTH } from './botPrtsEconomy.js';
-import { gdOf, isBondBlocked, ownedBandSummary, topBondThreshold } from './botPrtsMacro.js';
-import { prtsRedeployProbe } from './botPrtsRedeploy.js';
+import { prtsCombatWeights, prtsJudgeOrder, prtsLpPenalty } from './botPrtsJudge.js';
+import { gdOf, isBondBlocked, ownedBandSummary, prtsState } from './botPrtsMacro.js';
+import { PROBE_BATTLES_PER_PREP, prtsProbeBattles, prtsRedeployProbe } from './botPrtsRedeploy.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
+import { litContext, projectionReach, prtsStackProjection } from './botPrtsStackProjection.js';
 import {
   deployStackTraits,
   eventFunds,
@@ -70,6 +80,7 @@ import {
   ownedSupplyMap,
   POINTS_PER_FUND,
   recurringSupply,
+  stackFundAnchor,
   stackFunds,
   SUPPLY_POINTS_CAP,
   SUPPLY_SHARED_W,
@@ -268,32 +279,28 @@ function penetrateGain(u, pd, pr, targets) {
 // ---- stacks she can make -------------------------------------------------------------------------------------------
 
 /**
- * A context in which `bondId` reads as lit for every operator (the trait reader's activeOrLit: no base owned, the
- * member count one short of the alliance's top threshold), so recurringSupply reads what a source would supply once
- * she plays the alliance.
+ * UV29: the stacks of `bondId` battle by battle until the boss round with `lineup` fielded and `perBattle` measured
+ * stacks a battle on top (botPrtsStackProjection.js prtsStackProjection; memoised on the reading), as { now, perPrep,
+ * layers (the battles' mean: what a stack effect is read at when it is read once), battles, boss, proj }.
  */
-function litContext(gd, ctx, bondId) {
-  const counts = new Map(ctx.owned?.counts || []);
-  counts.set(bondId, Math.max(num(counts.get(bondId)), topBondThreshold(gd, bondId)));
-  return { gd, owned: { bases: new Set(), counts } };
-}
-
-/**
- * Stacks of `bondId` per prep from the sources she owns (ownedSupplyMap) and the operators in `extra` she does not
- * own (their recurringSupply with the alliance lit), plus `bonus` stacks a prep, and the stacks she fights at on
- * average through the preps left: her stacks now plus that rate over half of them, at most the cap.
- */
-function projectedStacks(m, ps, env, bondId, extra = [], bonus = 0) {
-  const gd = env.gd;
-  let perPrep = num(bonus);
-  for (const n of ownedSupplyMap(m, ps, env.ctx).get(bondId)?.values() || []) perPrep += num(n);
-  const lit = extra.some((u) => !u.owned) ? litContext(gd, env.ctx, bondId) : null;
-  for (const u of extra) {
-    if (u.owned || !u.rec) continue;
-    perPrep += num(recurringSupply(m, ps, lit, u.rec).get(bondId));
-  }
-  const now = num(ps.layers?.[bondId]);
-  return { perPrep, now, layers: Math.min(LAYER_CAP, now + perPrep * env.preps / 2) };
+function projectedStacks(m, ps, env, bondId, lineup = [], perBattle = 0) {
+  const key = `${bondId}|${lineup.map((u) => u.id).sort().join(',')}|${round2(perBattle)}`;
+  if (env.projections.has(key)) return env.projections.get(key);
+  const proj = prtsStackProjection(m, ps, env.ctx, bondId, {
+    lineup: lineup.map((u) => ({ id: u.id, owned: u.owned })),
+    perBattle,
+    memo: env.supplyMemo,
+  });
+  const out = {
+    now: proj.now,
+    perPrep: proj.perPrep,
+    layers: proj.mean,
+    battles: proj.battles,
+    boss: proj.boss,
+    proj,
+  };
+  env.projections.set(key, out);
+  return out;
 }
 
 // ---- the centerpiece -----------------------------------------------------------------------------------------------
@@ -395,6 +402,11 @@ function readingEnv(m, ps, ctx) {
     // UV23: the redeploy probe's reading per candidate, once a reading (measureRedeploys), and the lineup it fields
     redeploys: new Map(),
     redeployLineups: new Map(),
+    // UV29: stack projections of this reading (projectedStacks)
+    projections: new Map(),
+    supplyMemo: new Map(),
+    // UV22: the probe arguments each redeploying candidate was read with (compareOneCandidate)
+    probeArgs: new Map(),
   };
   if (!env.ctx.owned) env.ctx.owned = ownedBandSummary(m, ps);
   return env;
@@ -413,6 +425,7 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
   let all = [];
   let tier = 0;
   let layers = 0;
+  let projection = null;
   if (focus && gd.bond(focus) && !isBondBlocked(m, gd, focus)) {
     all = fieldableMembers(m, gd, e, focus);
     // the highest threshold of the core that fits her board (a top threshold above the board size is not played)
@@ -421,7 +434,8 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
     carriers = all.slice().sort((a, b) => (b.deals - a.deals) || (b.owned - a.owned) || (a.id < b.id ? -1 : 1))
       .slice(0, top);
     tier = tierAt(gd.bond(focus), carriers.length);
-    layers = projectedStacks(m, ps, e, focus, carriers).layers;
+    projection = projectedStacks(m, ps, e, focus, carriers);
+    layers = projection.layers;
   } else {
     carriers = [...e.owned.values()].map((id) => unitFacts(m, gd, id, true))
       .sort((a, b) => (b.deals - a.deals) || (a.id < b.id ? -1 : 1)).slice(0, e.deployCap);
@@ -440,6 +454,8 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
     coreBonds: new Set(all.flatMap((u) => u.bonds)),
     tier,
     layers,
+    // UV29: the core's stacks battle by battle until the boss round (null with no focus)
+    projection,
     supply,
     deals,
     arts: share((u) => u.arts),
@@ -578,81 +594,195 @@ function redeployScope(who, u, bondId) {
   return who === 'allOps';
 }
 
+/** Bot tuning: the measurements of earlier preps a seat keeps per alliance (her memo, prtsState `redeployMemo`). */
+const MEMO_KEEP = 3;
+/** Bot tuning: the with/without comparisons she needs kept before their mean counts in a worth (UV22, tierWorth). */
+const SURVIVAL_PAIRS = MEMO_KEEP;
+
+/** The seat's kept measurements of `bondId` ({ w: with-probe entries, d: with/without differences }). */
+function redeployMemo(ps, bondId) {
+  const st = prtsState(ps);
+  if (!st.redeployMemo || typeof st.redeployMemo !== 'object') st.redeployMemo = {};
+  const e = st.redeployMemo[bondId];
+  if (!e || !Array.isArray(e.w) || !Array.isArray(e.d)) st.redeployMemo[bondId] = { w: [], d: [] };
+  return st.redeployMemo[bondId];
+}
+
+/** Keeps `entry` (stamped with its round `r`) in `list`: one per round (a second reading of a prep replaces it). */
+function remember(list, entry) {
+  const i = list.findIndex((x) => x.r === entry.r);
+  if (i >= 0) list[i] = entry;
+  else list.push(entry);
+  while (list.length > MEMO_KEEP) list.shift();
+}
+
+/** The mean of field `k` over the kept entries, or null with none. */
+function memoMean(list, k) {
+  const vals = list.map((x) => x[k]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+  return vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
+}
+
 /**
- * UV23: the redeploys candidate `bondId` causes (its row's `redeploys`, measured by one probe battle per candidate and
- * reading, cached on `env`), when something on the board fires on deploy: the core's ATK per deploy (corePerDeploy), an
- * operator trait that gains stacks a deploy (deployStackTraits), or a buff of the candidate on a jump's landing
- * (condition 'relocated'). The probe fields the first lineup of the candidate read at a tier that has the redeploys;
- * only redeploys of the operators its `who` reaches count (another cause of a redeploy, a revive of another
- * alliance, is not this one's). Returns { rate (Map<id, { redeploys, firstAt }>), mean (redeploys of an operator in
- * reach the probe did not field: the mean of those it did), seconds } or null (nothing to measure, or no probe).
+ * UV23 / UV22: the redeploys candidate `bondId` causes (its row's `redeploys`) and what its movement and redeploys
+ * change in leaks and losses, measured by the redeploy probe (botPrtsRedeploy.js) once a reading (cached on `env`). The
+ * probe fields the first lineup of the candidate read at a tier that has the redeploys; only redeploys of the operators
+ * its `who` reaches count (another alliance's revive is not this one's).
+ *
+ * The count is an expectation, not one battle's luck (UV23): a redeploy the code rolls a chance for (cause 'exit': the
+ * row's base + perStack · L, addon/battle.js:593-611) is read as the operator's measured exits × that chance at the
+ * candidate's projected stacks; a jump or a free revive has no roll and is read as measured. Each measurement is kept
+ * in her memo per alliance (MEMO_KEEP preps): an operator the probe did not field, and a prep whose probe budget is spent
+ * (PROBE_BATTLES_PER_PREP), read the mean of what was kept.
+ *
+ * The comparison (UV22): a second battle with the alliance off, the same lineup and layout, run only while the budget
+ * keeps a battle for each candidate still to be measured this reading (`env.pendingProbes`); its leaks and own knock-outs
+ * less the first's are kept too, and a reading without its own comparison reads the kept mean.
+ *
+ * Returns { rate (Map<id, { redeploys, firstAt }>), mean, relocated (the mean share of the battle after a first
+ * redeploy, for an operator with no rate), seconds, survival: { leaks, lost, n } (n: the comparisons read) } or null.
  */
 function measureRedeploys(m, ps, env, cp, bondId, row, tier, units, layers) {
   const rd = row.redeploys;
   if (!rd || tier < rd.tier) return null;
   if (env.redeploys.has(bondId)) return env.redeploys.get(bondId);
-  const gd = env.gd;
+  const bb = env.gd.bond(bondId)?.bb || {};
   // the lineup secondAllianceWorth chose for the probe (the carriers and the stack sources first), else this reading's
   const lineup = env.redeployLineups.get(bondId) || units;
+  const count = lineup.filter((u) => u.bonds.includes(bondId)).length;
+  const bonds = { [bondId]: { count, active: true, tier, layers: Math.round(layers) } };
+  if (cp.focus && cp.tier > 0) {
+    const n = lineup.filter((u) => u.bonds.includes(cp.focus)).length;
+    bonds[cp.focus] = { count: n, active: true, tier: cp.tier, layers: Math.round(cp.layers) };
+  }
+  const jumpers = rd.cause === 'jump' ? lineup.filter((u) => redeployScope(rd.who, u, bondId)).map((u) => u.id) : [];
+  const args = { bondId, ids: lineup.map((u) => u.id), bonds, jumpers, scope: rd.who };
+  env.probeArgs.set(bondId, args);
+  const memo = redeployMemo(ps, bondId);
+  // the comparisons of earlier preps (this prep's, compareOneCandidate, runs after the reading and feeds the next)
+  const survival = () => {
+    const pairs = memo.d.filter((x) => x.r < num(m?.round));
+    return { leaks: memoMean(pairs, 'lk') ?? 0, lost: memoMean(pairs, 'ls') ?? 0, n: pairs.length };
+  };
+  // the count is measured only when something on the board fires on deploy (the core's ATK per deploy, a deploy stack
+  // trait, a landing buff of the candidate); otherwise only what earlier comparisons kept is read (survival)
+  const gd = env.gd;
   const usesDeploy = !!corePerDeploy(gd, cp.focus, cp.tier, cp.layers)
     || cp.fieldable.some((u) => deployStackTraits(gd, u.rec).length > 0)
     || lineup.some((u) => deployStackTraits(gd, u.rec).length > 0)
     || row.effects.some((e) => e.valued && e.tier <= tier && e.condition?.type === 'relocated');
-  let out = null;
-  if (usesDeploy) {
-    const count = lineup.filter((u) => u.bonds.includes(bondId)).length;
-    const bonds = { [bondId]: { count, active: true, tier, layers: Math.round(layers) } };
-    if (cp.focus && cp.tier > 0) {
-      const n = lineup.filter((u) => u.bonds.includes(cp.focus)).length;
-      bonds[cp.focus] = { count: n, active: true, tier: cp.tier, layers: Math.round(cp.layers) };
-    }
-    const jumpers = rd.cause === 'jump' ? lineup.filter((u) => redeployScope(rd.who, u, bondId)).map((u) => u.id) : [];
-    const probe = prtsRedeployProbe(m, ps, { bondId, ids: lineup.map((u) => u.id), bonds, jumpers });
-    if (probe) {
-      const rate = new Map();
-      for (const u of lineup) {
-        if (!redeployScope(rd.who, u, bondId)) continue;
-        const r = probe.units.get(u.id);
-        if (r) rate.set(u.id, r);
-      }
-      const n = [...rate.values()];
-      out = {
-        rate,
-        mean: n.length ? n.reduce((s, r) => s + num(r.redeploys), 0) / n.length : 0,
-        seconds: probe.seconds,
-      };
-    }
+  if (!usesDeploy) {
+    const kept = survival();
+    const out = kept.n ? { rate: new Map(), mean: 0, relocated: 0, seconds: 0, survival: kept } : null;
+    env.redeploys.set(bondId, out);
+    return out;
   }
+  const probe = prtsRedeployProbe(m, ps, args);
+  const chance = rd.cause === 'exit' && rd.base
+    ? Math.min(1, num(bb[rd.base]) + (rd.perStack ? num(bb[rd.perStack]) * Math.max(0, layers) : 0))
+    : null;
+  const round = num(m?.round);
+  let out = null;
+  if (probe && !probe.skipped) {
+    const rate = new Map();
+    for (const u of lineup) {
+      if (!redeployScope(rd.who, u, bondId)) continue;
+      const r = probe.units.get(u.id);
+      if (!r) continue;
+      rate.set(u.id, { redeploys: chance != null ? num(r.exits) * chance : num(r.redeploys), firstAt: r.firstAt });
+    }
+    const rows = [...rate.values()];
+    const mean = rows.length ? rows.reduce((s, r) => s + r.redeploys, 0) / rows.length : 0;
+    const shares = rows.filter((r) => r.firstAt != null).map((r) => Math.max(0, 1 - r.firstAt / probe.seconds));
+    const relocated = rows.length ? shares.reduce((s, x) => s + x, 0) / rows.length : 0;
+    remember(memo.w, { r: round, rd: round2(mean), fa: round2(relocated), s: round2(probe.seconds) });
+    out = { rate, mean: memoMean(memo.w, 'rd') ?? mean, relocated: memoMean(memo.w, 'fa') ?? relocated, seconds: probe.seconds };
+  } else if (probe?.skipped && memo.w.length) {
+    // the budget is spent: what earlier preps measured
+    out = { rate: new Map(), mean: memoMean(memo.w, 'rd'), relocated: memoMean(memo.w, 'fa'), seconds: memoMean(memo.w, 's') };
+  }
+  if (out) out.survival = survival();
   env.redeploys.set(bondId, out);
   return out;
+}
+
+/**
+ * UV22, the comparison: the probe battle of candidate `bondId` (the lineup measureRedeploys read, `args`) against the
+ * same lineup with the alliance off, in the layout she would play without it (nobody stood off the lanes for a jump).
+ * Kept in her memo as { lk, ls }: the leaks and own operators off the field at the end without it, less with it, each
+ * bounded by what its moved operators did in the first battle (no more leaks saved than the enemies they knocked out
+ * after a redeploy, no more caused than their redeploys, no more operators kept or lost than those it redeployed): the
+ * rest of a difference is the two battles drifting apart. Returns the kept entry, or null (no battle, budget spent).
+ */
+export function prtsCompareRedeploys(m, ps, args) {
+  const first = prtsRedeployProbe(m, ps, args);
+  if (!first || first.skipped) return null;
+  const off = prtsRedeployProbe(m, ps, { ...args, jumpers: [], without: true });
+  if (!off || off.skipped) return null;
+  const gd = m.gd;
+  let moved = 0;
+  let caught = 0;
+  let reached = 0;
+  for (const id of args.ids) {
+    const rec = gd.chess(id);
+    const u = { bonds: rec?.bonds || [], melee: rec?.position === 'MELEE' };
+    const r = redeployScope(args.scope, u, args.bondId) ? first.units.get(id) : null;
+    if (!r) continue;
+    moved += num(r.redeploys);
+    caught += num(r.caught);
+    if (num(r.redeploys) > 0) reached++;
+  }
+  const entry = {
+    r: num(m?.round),
+    lk: round2(Math.max(-moved, Math.min(caught, off.leaks - first.leaks))),
+    ls: round2(Math.max(-reached, Math.min(reached, off.lost - first.lost))),
+  };
+  remember(redeployMemo(ps, args.bondId).d, entry);
+  return { ...entry, with: { leaks: first.leaks, lost: first.lost }, without: { leaks: off.leaks, lost: off.lost } };
+}
+
+/**
+ * UV22: after the ranking, one comparison a prep (prtsCompareRedeploys) for the best-ranked candidate with redeploys
+ * whose worth is above 0 and whose memo holds fewer than SURVIVAL_PAIRS comparisons, while the probe budget holds the
+ * battles it needs. It feeds the readings of later preps (the memo), not this one: a pair counts only among
+ * SURVIVAL_PAIRS kept. Returns the candidate compared, or null.
+ */
+function compareOneCandidate(m, ps, env, reads) {
+  const left = PROBE_BATTLES_PER_PREP - prtsProbeBattles(ps, m.round);
+  const pick = reads
+    .filter((r) => r.best.worth > 0 && env.probeArgs.has(r.id) && redeployMemo(ps, r.id).d.length < SURVIVAL_PAIRS)
+    .sort((a, b) => b.best.worth - a.best.worth)[0];
+  if (!pick) return null;
+  const memo = redeployMemo(ps, pick.id);
+  if (memo.d.some((x) => x.r === num(m?.round))) return null;
+  // the first battle may already be cached (measureRedeploys); the comparison needs at most two
+  const needs = env.redeploys.get(pick.id)?.rate?.size ? 1 : 2;
+  if (left < needs) return null;
+  return prtsCompareRedeploys(m, ps, env.probeArgs.get(pick.id)) ? pick.id : null;
 }
 
 /** Measured redeploys of `u` a battle under `rd` (0 outside the alliance's reach). */
 function redeploysOf(rd, who, u, bondId) {
   if (!rd || !redeployScope(who, u, bondId)) return 0;
   const r = rd.rate.get(u.id);
-  return r ? num(r.redeploys) : rd.mean;
+  return r ? num(r.redeploys) : num(rd.mean);
 }
 
 /**
- * UV23: what the measured redeploys `rd` add on the board `units`: { damage (deals units), coreStacks (a prep),
- * ownStacks (a prep, to the candidate), redeploys }. The core's ATK per deploy: min(cap, (opening deploys +
- * redeploys) × gain) over the opening deploys' reading (core.js:705-710: the cap is filled by the opening deploys only
- * while it is at most deploys × gain), on the core members, diminished over the ATK the core gives (as kindGain); a
- * deploy stack trait of a unit: min(cap, (1 + its redeploys) × gain) over min(cap, gain), to each alliance it feeds.
+ * UV23 at the projected stacks: what the measured redeploys `rd` add on the board `units`: { damage (deals units),
+ * coreStacks (a battle), ownStacks (a battle, to the candidate), redeploys, timed (deals units of a timed buff) }.
+ * A deploy stack trait of a unit: min(cap, (1 + its redeploys) × gain) over min(cap, gain), to each alliance it feeds.
+ * The core's ATK per deploy, battle by battle at the core's projected stacks of that battle plus the stacks these
+ * redeploys add it (the growth compounds: more stacks raise the cap per battle, core.js:705-717): min(cap, (opening
+ * deploys + redeploys) × gain) over min(cap, opening deploys × gain), on the core members, diminished over the ATK the
+ * core gives (as kindGain); the opening deploys fill the cap while it is at most deploys × gain (8 × 0.2 = 1.6 below
+ * 110 stacks in the default data), so the redeploys count only past it. A timed buff of the core each member deploy
+ * starts again (timedRefresh).
  */
 function redeployBenefit(env, cp, bondId, who, rd, units) {
   const gd = env.gd;
-  const out = { damage: 0, coreStacks: 0, ownStacks: 0, redeploys: 0 };
+  const out = { damage: 0, coreStacks: 0, ownStacks: 0, redeploys: 0, timed: 0 };
   if (!rd) return out;
   for (const u of units) out.redeploys += redeploysOf(rd, who, u, bondId);
-  const pd = corePerDeploy(gd, cp.focus, cp.tier, cp.layers);
-  if (pd && out.redeploys > 0) {
-    const before = Math.min(pd.cap, env.deployCap * pd.perDeploy);
-    const after = Math.min(pd.cap, (env.deployCap + out.redeploys) * pd.perDeploy);
-    const gain = Math.max(0, after - before) / (1 + cp.supply.atkPct);
-    for (const u of units) if (u.bonds.includes(cp.focus)) out.damage += u.deals * gain;
-  }
   for (const u of units) {
     const n = redeploysOf(rd, who, u, bondId);
     if (!(n > 0)) continue;
@@ -664,7 +794,84 @@ function redeployBenefit(env, cp, bondId, who, rd, units) {
       if (t.bonds.includes(bondId)) out.ownStacks += extra;
     }
   }
+  const battles = coreBattlesWith(cp, out.coreStacks);
+  const w = 1 / battles.length;
+  if (out.redeploys > 0) {
+    for (const L of battles) {
+      const pd = corePerDeploy(gd, cp.focus, cp.tier, L);
+      if (!pd) break;
+      const before = Math.min(pd.cap, env.deployCap * pd.perDeploy);
+      const after = Math.min(pd.cap, (env.deployCap + out.redeploys) * pd.perDeploy);
+      const gain = Math.max(0, after - before) / (1 + cp.supply.atkPct);
+      for (const u of units) if (u.bonds.includes(cp.focus)) out.damage += w * u.deals * gain;
+    }
+  }
+  out.timed = timedRefresh(env, cp, bondId, who, rd, units, battles);
+  out.damage += out.timed;
   return out;
+}
+
+/**
+ * The core's projected stacks battle by battle (prtsCenterpiece projection) with `perBattle` more stacks from each
+ * battle before it (a candidate's redeploys feeding the core's deploy traits); [the core's stacks] without a projection.
+ */
+function coreBattlesWith(cp, perBattle) {
+  const base = cp.projection?.battles?.length ? cp.projection.battles : [cp.layers];
+  return base.map((L, t) => Math.min(LAYER_CAP, L + Math.max(0, perBattle) * t));
+}
+
+/**
+ * UV23, a timed buff on deploy: a core effect each deploy of a member starts again (table deployCap 'deploy', a
+ * duration bb[seconds] + bb[secondsPerStack] · L, its condition the member's deploy) holds from the opening deploy for
+ * min(1, D / T) of a battle of T seconds (the probe's measured length). A redeploy restarts it, so it adds only the part
+ * of the battle the buff would not already cover: per member min(1 − D / T, its redeploys × D / T), read battle by battle
+ * at the core's projected stacks. At endgame stacks the buff outlasts the battle and a redeploy adds nothing; early it
+ * can matter. ATK % and attack speed points, diminished over what the core gives (as kindGain). Deals units.
+ */
+function timedRefresh(env, cp, bondId, who, rd, units, battles) {
+  const r = cp.focus ? allianceRow(cp.focus) : null;
+  const T = num(rd.seconds);
+  if (!r || !(T > 0)) return 0;
+  const bb = env.gd.bond(cp.focus)?.bb || {};
+  let out = 0;
+  for (const e of r.effects) {
+    if (!e.valued || e.tier > cp.tier || e.deployCap !== 'deploy' || !e.params?.seconds) continue;
+    if (e.condition?.type !== 'onEvent' || !['memberDeploy', 'deploy'].includes(e.condition.event)) continue;
+    const per = e.kind === 'aspd' && e.form === 'points' ? (v) => v / (ASPD_BASE + cp.supply.aspd)
+      : e.kind === 'atk' && e.form === 'pct' ? (v) => v / (1 + cp.supply.atkPct) : null;
+    if (!per) continue;
+    for (const L of battles) {
+      const D = num(bb[e.params.seconds]) + num(bb[e.params.secondsPerStack]) * L;
+      const v = valueAt(bb, e, L);
+      if (!(D > 0) || v == null) continue;
+      const open = Math.max(0, 1 - D / T);
+      for (const u of units) {
+        if (e.condition.event === 'memberDeploy' && !u.bonds.includes(cp.focus)) continue;
+        const n = redeploysOf(rd, who, u, bondId);
+        if (!(n > 0) || !(open > 0)) continue;
+        out += (u.deals * per(v) * Math.min(open, (n * D) / T)) / battles.length;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * UV22: buy-score points of `leaks` fewer counted leaks and `lost` fewer own operators knocked out a battle, with the
+ * planner's own trade of them against layers (botPrtsJudge.js prtsCombatWeights by her judge order, a layer weighted 1;
+ * prtsLpPenalty), a layer read as one stack of her core (botPrtsTraits.js stackFunds × POINTS_PER_FUND; the game's
+ * stack price, stackFundAnchor, with no core). Negative when the alliance makes things worse.
+ */
+function survivalPoints(m, ps, env, cp, leaks, lost) {
+  if (!leaks && !lost) return 0;
+  const w = prtsCombatWeights(prtsJudgeOrder(m, ps), {
+    layer: 1,
+    lpPenalty: prtsLpPenalty(ps),
+    enemies: (m?.wave?.spawns || []).length,
+    deployCap: env.deployCap,
+  });
+  const perStack = (cp.focus ? stackFunds(m, ps, env.ctx, cp.focus) : 0) || stackFundAnchor(env.gd);
+  return (num(leaks) * w.leak + num(lost) * w.death) * perStack * POINTS_PER_FUND;
 }
 
 /**
@@ -680,18 +887,22 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   const members = [...bridges, ...off];
   const units = [...carriers, ...off];
   if (!env.armour) env.armour = armourTargets(m, gd);
-  const first = projectedStacks(m, ps, env, bondId, off);
+  // UV29: the candidate's stacks battle by battle until the boss round, with every unit of this board fielded
+  const first = projectedStacks(m, ps, env, bondId, units);
   const who = row.redeploys?.who;
   const rd = measureRedeploys(m, ps, env, cp, bondId, row, tier, units, first.layers);
   const redeploy = redeployBenefit(env, cp, bondId, who, rd, units);
-  const stacks = redeploy.ownStacks > 0 ? projectedStacks(m, ps, env, bondId, off, redeploy.ownStacks) : first;
+  const stacks = redeploy.ownStacks > 0 ? projectedStacks(m, ps, env, bondId, units, redeploy.ownStacks) : first;
   const items = (ps.allChess?.() || []).reduce((s, p) => s + (p.items || []).length, 0)
     + [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p?.kind === 'item').length;
-  // a jump's landing buff holds from the member's first redeploy to the end of the measured battle
+  // a jump's landing buff holds from the member's first redeploy to the end of the measured battle (a member the
+  // probe did not field: the kept mean share)
   const relocated = new Map();
   for (const u of units) {
-    const r = rd && redeployScope(who, u, bondId) ? rd.rate.get(u.id) : null;
+    if (!rd || !redeployScope(who, u, bondId)) continue;
+    const r = rd.rate.get(u.id);
     if (r?.firstAt != null) relocated.set(u.id, Math.max(0, 1 - r.firstAt / rd.seconds));
+    else if (!r && rd.relocated > 0) relocated.set(u.id, rd.relocated);
   }
   const x = {
     bondId,
@@ -722,6 +933,10 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   const replacedFor = (i, u) => replacing.some((e) => e.replaces === i
     && (u ? effectReach(e, u, x) * effectCover(e.condition || { type: 'none' }, x, u) > 0
       : effectCover(e.condition || { type: 'none' }, x) > 0));
+  // battle effects: read battle by battle at the projected stacks of each battle left, the boss round's included, each
+  // battle weighing the same (UV29: the stacks she fights at until the boss round, so an effect that only matters late
+  // counts for the battles it holds in)
+  const battleFx = [];
   row.effects.forEach((e, i) => {
     if (!e.valued || e.tier > tier) return;
     const c = e.condition || { type: 'none' };
@@ -755,35 +970,62 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     }
     // SP refunded on skill end: every such effect of the alliance read together per unit, below (UV28)
     if (isRefund(e)) return;
-    if (v == null) return;
-    for (const u of units) {
-      if (replacedFor(i, u)) continue;
-      const g = effectReach(e, u, x) * effectCover(c, x, u) * kindGain(e, v, u, x);
-      if (!(g > 0)) continue;
-      if (ownGain.has(u.id)) {
-        ownGain.set(u.id, ownGain.get(u.id) + g);
-        continue;
-      }
-      parts.damage += u.deals * g;
-      addKind(c.type === 'relocated' ? 'deploy' : e.kind, u.deals * g * NEED_JOB_WORTH);
-    }
+    battleFx.push(i);
   });
-  // UV28: the refund rolls that reach each unit (members, or everyone at a milestone: the table's reach and condition
-  // at the projected stacks), as skill uptime on its measured cycle, else as extra casts (refundGain); kind 'sp'
   parts.spUptime = 0;
   parts.spCasts = 0;
-  for (const u of units) {
-    const r = refundGain(row, tier, u, x, replacedFor);
-    if (r.read) parts[r.read === 'uptime' ? 'spUptime' : 'spCasts']++;
-    if (!(r.damage > 0) && !(r.casts > 0)) continue;
-    if (ownGain.has(u.id)) {
-      ownGain.set(u.id, ownGain.get(u.id) + r.damage);
-      continue;
-    }
-    parts.damage += u.deals * r.damage;
-    addKind('sp', u.deals * r.damage * NEED_JOB_WORTH);
-    if (u.bonds.includes(cp.focus)) coreSp += u.casts * r.casts;
+  // the battles grouped by the stack marks of the row they pass (a milestone condition, a wider area): within a group
+  // every effect is linear in the stacks or the same, so it is read once at the group's mean stacks, weighted by its
+  // share of the battles (a first-order reading for the refund's uptime and the armour ignore, which are not linear)
+  const marks = row.effects.flatMap((e) => [
+    e.condition?.type === 'milestone' ? milestoneLayers(bond, e.condition) : null,
+    e.params?.wide ? num(bb[e.params.wide], Infinity) : null,
+  ]).filter((t) => Number.isFinite(t));
+  const groups = new Map();
+  for (const L of stacks.battles) {
+    const key = marks.map((t) => (L >= t ? 1 : 0)).join('');
+    const g = groups.get(key) || { sum: 0, n: 0 };
+    g.sum += L;
+    g.n++;
+    groups.set(key, g);
   }
+  [...groups.values()].forEach((g, step) => {
+    const L = g.sum / g.n;
+    const weight = g.n / stacks.battles.length;
+    x.layers = L;
+    for (const i of battleFx) {
+      const e = row.effects[i];
+      const c = e.condition || { type: 'none' };
+      const v = valueAt(bb, e, L);
+      if (v == null) continue;
+      for (const u of units) {
+        if (replacedFor(i, u)) continue;
+        const g = weight * effectReach(e, u, x) * effectCover(c, x, u) * kindGain(e, v, u, x);
+        if (!(g > 0)) continue;
+        if (ownGain.has(u.id)) {
+          ownGain.set(u.id, ownGain.get(u.id) + g);
+          continue;
+        }
+        parts.damage += u.deals * g;
+        addKind(c.type === 'relocated' ? 'deploy' : e.kind, u.deals * g * NEED_JOB_WORTH);
+      }
+    }
+    // UV28: the refund rolls that reach each unit (members, or everyone at a milestone: the table's reach and condition
+    // at this battle's stacks), as skill uptime on its measured cycle, else as extra casts (refundGain); kind 'sp'
+    for (const u of units) {
+      const r = refundGain(row, tier, u, x, replacedFor);
+      if (r.read && step === 0) parts[r.read === 'uptime' ? 'spUptime' : 'spCasts']++;
+      if (!(r.damage > 0) && !(r.casts > 0)) continue;
+      if (ownGain.has(u.id)) {
+        ownGain.set(u.id, ownGain.get(u.id) + weight * r.damage);
+        continue;
+      }
+      parts.damage += weight * u.deals * r.damage;
+      addKind('sp', weight * u.deals * r.damage * NEED_JOB_WORTH);
+      if (u.bonds.includes(cp.focus)) coreSp += weight * u.casts * r.casts;
+    }
+  });
+  x.layers = stacks.layers;
   // more casts of core members raise the core's own skill-start effect in proportion (its share of their damage)
   if (coreSp > 0 && cp.supply.events.includes('memberSkillStart')) {
     const casts = cp.carriers.reduce((s, u) => s + u.casts, 0);
@@ -803,6 +1045,18 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     parts.stacks += pts;
     addKind('deploy', pts);
   }
+  // UV22: what its movement and redeploys change in leaks and own losses, measured with and without it (kind
+  // 'survival'; a measured loss is a cost), counted once she has SURVIVAL_PAIRS comparisons: one pair of battles
+  // drifts apart by several leaks either way (measured 2026-12-20: −3 to +4 leaks on one board over three seeds), so
+  // a single pair is reported (parts.survivalSeen) but decides nothing
+  if (rd?.survival) {
+    const pts = survivalPoints(m, ps, env, cp, rd.survival.leaks, rd.survival.lost);
+    parts.survivalSeen = round2(pts);
+    parts.survivalPairs = rd.survival.n;
+    parts.survival = rd.survival.n >= SURVIVAL_PAIRS ? pts : 0;
+    addKind('survival', parts.survival);
+  }
+  parts.timed = round2(redeploy.timed);
   // the stacks its outsiders' own traits make for the core alliance (UV1: a way to gain stacks)
   if (cp.focus) {
     const lit = litContext(gd, env.ctx, cp.focus);
@@ -827,13 +1081,16 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   }
   parts.cost += swapCost;
   const benefit = Object.values(kinds).reduce((s, p) => s + p, 0);
-  const worth = benefit - parts.cost * NEED_JOB_WORTH;
+  // a measured loss in leaks or own operators (survival below 0) is a cost of the alliance, never a benefit
+  const worth = benefit - parts.cost * NEED_JOB_WORTH + Math.min(0, num(parts.survival));
   return {
     id: bondId,
     tier,
     worth,
     benefit,
     layers: stacks.layers,
+    // UV29: the projected stacks at the boss round
+    boss: stacks.boss,
     perPrep: stacks.perPrep,
     bridges: bridges.map((u) => u.id),
     members: off.map((u) => u.id),
@@ -858,11 +1115,9 @@ function discountFundsPerPrep(m, ps, env, bond, e, c, stacks, members) {
   const need = c.type === 'milestone' ? milestoneLayers(bond, c) : 0;
   const disc = num(bond?.bb?.[e.base]);
   if (!(disc > 0) || !Number.isFinite(need)) return 0;
-  let at = 0;
-  if (stacks.now < need) {
-    if (!(stacks.perPrep > 0)) return 0;
-    at = Math.ceil((need - stacks.now) / stacks.perPrep);
-  }
+  // UV29: the prep the projection reaches the milestone on (the battle index: that prep's buys are the first it covers)
+  const at = stacks.now >= need ? 0 : projectionReach(stacks.proj, need);
+  if (at < 0) return 0;
   const after = Math.max(0, env.preps - at);
   if (!(after > 0)) return 0;
   let buys;
@@ -979,18 +1234,20 @@ export function secondAllianceWorth(m, ps, cp, bondId, { ctx = null, env = null,
  * UV22, opportunity cost: for each option that takes outsider slots, a kind of benefit it buys that another live
  * candidate buys more of with outsiders, per slot (that candidate's option of the most benefit of the kind, less what it
  * gives of it with no outsider, × the share of its outsiders these slots stand for), is worth nothing: the slots would
- * buy the better one instead. Rewrites each option's worth and `parts.displaced` ({ kind: by whom }) in place.
+ * buy the better one instead. An option whose outsiders fit the board's `slots` together with this one's is no
+ * alternative: she can field both (UV23: Kazimierz with Raid and Resilient). Rewrites each option's worth and
+ * `parts.displaced` ({ kind: by whom }) in place.
  */
-function applyOpportunityCost(reads) {
-  const alt = (k, me, slots) => {
+function applyOpportunityCost(reads, slots = Infinity) {
+  const alt = (k, me, mine) => {
     let best = 0;
     let by = null;
     for (const r of reads) {
       if (r.id === me) continue;
       const free = Math.max(0, ...r.options.filter((o) => o.slots === 0).map((o) => num(o.kinds[k])));
       for (const o of r.options) {
-        if (!(o.slots > 0)) continue;
-        const v = (num(o.kinds[k]) - free) * Math.min(1, slots / o.slots);
+        if (!(o.slots > 0) || o.slots + mine <= slots) continue;
+        const v = (num(o.kinds[k]) - free) * Math.min(1, mine / o.slots);
         if (v > best) {
           best = v;
           by = r.id;
@@ -1058,7 +1315,9 @@ export function prtsSecondAlliances(m, ps, focus, { ctx = null, prev = [] } = {}
     const r = secondAllianceWorth(m, ps, cp, id, { env, slots: free });
     if (r.best) reads.push(r);
   }
-  applyOpportunityCost(reads);
+  applyOpportunityCost(reads, free);
+  // UV22: one with/without comparison for a contender with redeploys, kept for the readings of later preps
+  const compared = compareOneCandidate(m, ps, env, reads);
   // UV24: an anchor ranks an economy-only candidate after every combat candidate whose benefit reaches its carriers
   const anchorEcon = env.role !== 'hyper'
     && reads.some((r) => !r.best.economy && r.best.worth > 0 && r.best.parts.damage + r.best.parts.link > 0);
@@ -1075,7 +1334,7 @@ export function prtsSecondAlliances(m, ps, focus, { ctx = null, prev = [] } = {}
     chosen.push(opt);
     free -= opt.slots;
   }
-  return { centerpiece: cp, ranked: reads.map((r) => r.best), picked, chosen, role: env.role };
+  return { centerpiece: cp, ranked: reads.map((r) => r.best), picked, chosen, role: env.role, compared };
 }
 
 /**

@@ -33,6 +33,16 @@ const LIMITS = Object.freeze(Object.fromEntries(['losses', 'anchor', 'hyper', 'b
   .map((order) => [order, Object.freeze({ stage: 0, tickBudget: 0, order })])));
 
 /**
+ * The planner's penalty per counted leak by her LP (bot tuning, unchanged: botPrtsPlanner.js planner gate; the second
+ * alliance reading converts a measured leak with it too, botPrtsSecondAlliance.js survivalPoints).
+ * @param {any} ps
+ */
+export function prtsLpPenalty(ps) {
+  const lp = Number(ps?.lp) || 0;
+  return lp <= 16 ? 45 : lp <= 22 ? 25 : 12;
+}
+
+/**
  * Whether this round is a boss round: its round record in the mode data says isBoss or isHidden (the Final Assault and the
  * Hidden Core); without a record, the mode's bossRound / hiddenRound.
  * @param {any} m @param {any} [ps]

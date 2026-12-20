@@ -14,6 +14,7 @@ import {
   prtsNeedGain,
 } from '../../server/match/botPrtsEconomy.js';
 import { peekSameBondResult } from '../../server/match/botPrtsItems.js';
+import { projectionReach, prtsStackProjection } from '../../server/match/botPrtsStackProjection.js';
 import { prtsUnitRow } from '../../server/match/botPrtsUnitProfile.js';
 import {
   allianceDamageMul,
@@ -510,6 +511,70 @@ test('PRTS traits: an item-granting trait enables an item-conditioned alliance (
     const e = enablerDeals(h.m, p0, buildContext(h.m, p0), granter);
     assert.ok(e.deals > 0 && e.parts.some((p) => p.bond === vb && p.condition === 'carriesItem' && p.covers >= 1),
       JSON.stringify(e.parts));
+  } finally {
+    h.m.dispose();
+  }
+});
+
+// ---- UV29: an alliance's stacks projected to the boss round (server/match/botPrtsStackProjection.js) ---------------
+
+const AYERSCARPE = 'chess_char_3_02_a'; // Agile; garrison_47_a: prep end, +3 to her own active alliances and the one in front
+
+test('PRTS stack projection: it grows with the rounds left and with the sources, the same twice (UV29)', () => {
+  const { h, gd, p0, field } = seat(777, { round: 10, level: 5, funds: 0 });
+  try {
+    field([ARCHETTO]);
+    const ctx = { gd };
+    const at10 = prtsStackProjection(h.m, p0, ctx, 'skillfulShip');
+    assert.equal(at10.battles.length, gd.bossRound - 10 + 1, 'one entry a battle left, the boss round included');
+    assert.ok(at10.boss > at10.now, `a source makes stacks: ${at10.now} -> ${at10.boss}`);
+    assert.deepEqual(prtsStackProjection(h.m, p0, ctx, 'skillfulShip'), at10, 'the same state, the same projection');
+    // a source the lineup fields adds its stacks from this prep (garrison_80_a: +2 on entering each prep)
+    const more = prtsStackProjection(h.m, p0, ctx, 'skillfulShip', { lineup: [{ id: TIPPI, owned: false }] });
+    assert.ok(more.boss > at10.boss, `with a second source ${more.boss} above ${at10.boss}`);
+    // measured stacks a battle on top (a redeploy's): every battle before the boss round adds them
+    const extra = prtsStackProjection(h.m, p0, ctx, 'skillfulShip', { perBattle: 5 });
+    assert.ok(Math.abs(extra.boss - at10.boss - 5 * at10.preps) < 1e-9, 'perBattle × the battles before the boss round');
+    // more rounds left, more stacks by the boss round
+    h.m.round = 6;
+    const at6 = prtsStackProjection(h.m, p0, ctx, 'skillfulShip');
+    assert.ok(at6.boss > at10.boss, `from round 6 ${at6.boss} above from round 10 ${at10.boss}`);
+    // the battles never go down and the mean sits between the first and the last
+    assert.ok(at6.battles.every((x, i) => i === 0 || x >= at6.battles[i - 1]));
+    assert.ok(at6.mean >= at6.battles[0] && at6.mean <= at6.boss);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS stack projection: a milestone is reached only when the sources support it; counters read a typical prep (UV29)', () => {
+  const { h, gd, p0, field } = seat(777, { round: 4, level: 5, funds: 0 });
+  try {
+    const ctx = { gd };
+    const ms = gd.bond('skillfulShip').bb.power_bond_stack_cnt;
+    // no source of its own and none off the board in the pool for the alliance: it stays where it is
+    const none = prtsStackProjection(h.m, p0, ctx, 'emptyShip');
+    assert.equal(none.boss, none.now, 'no source, no growth');
+    assert.equal(projectionReach(none, 1), -1);
+    // two Agile sources fielded from round 4 pass the 40-stack milestone before the boss round
+    field([ARCHETTO, AYERSCARPE]);
+    const two = prtsStackProjection(h.m, p0, ctx, 'skillfulShip');
+    const at = projectionReach(two, ms);
+    assert.ok(at > 0 && at < two.battles.length, `reached at battle ${at} of ${two.battles.length}: ${two.battles.join(', ')}`);
+    assert.ok(two.battles[at - 1] < ms && two.battles[at] >= ms);
+    // a counter trait (garrison_121_a: 2 stacks per 3 funds spent at prep end) reads her income as funds spent, where
+    // the reader of this round reads the funds spent so far (none at the start of the prep)
+    const { h: h2, gd: gd2, p0: s2, field: field2 } = seat(777, { round: 10, level: 6, funds: 0 });
+    try {
+      field2([ASTGENNE]);
+      const now = recurringSupply(h2.m, s2, { gd: gd2 }, gd2.chess(ASTGENNE)).get('skillfulShip') || 0;
+      const proj = prtsStackProjection(h2.m, s2, { gd: gd2 }, 'skillfulShip');
+      const perPrep = Math.floor(gd2.income(10) / 3) * 2;
+      assert.equal(now, 0, 'nothing spent yet this prep');
+      assert.ok(proj.battles[0] - proj.now >= perPrep, `a typical prep: at least ${perPrep} (${proj.battles[0] - proj.now})`);
+    } finally {
+      h2.m.dispose();
+    }
   } finally {
     h.m.dispose();
   }
