@@ -4,6 +4,8 @@
 // seat at any step and enforces its caps.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { NOTE_STAGES, noteRaw, noteText } from '../../public/js/replay/thoughtNotes.js';
 import { createReplayWorkerEnv, runBrowserMatch, runLiveMatch, createLeadGate, liveActionKey } from '../../server/match/replayMatchEnv.js';
 import {
   createLiveTape, seekPlan, skipTarget, ticksTo, fmtBattleTime, BATTLE_TICK, BATTLE_SPEEDS, SEEK_SLICE_TICKS, SKIP_AHEAD_S,
@@ -14,6 +16,13 @@ import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS as SHARED_TOP_TEAMS } from '../../sha
 import { TOP_TEAM_LINEUPS, BOTBENCH_SUITE_PACKS } from '../../tools/botbench-suites.mjs';
 
 const data = getData({ log: { info() {}, warn() {}, error() {}, debug() {} } });
+// the page's name helpers for her notes (theaterApp.js NOTE_NAMES): the official English names by id
+const EN = JSON.parse(readFileSync(new URL('../../data/i18n/en.json', import.meta.url), 'utf8')).files;
+const enName = (file) => (id) => EN[file]?.[id]?.name || id;
+const ENGINE_WORDS = { infinite: 'Infinite engine possible', econ_hybrid: 'Economy hybrid', pos_stack: 'Positional stacking' };
+const NOTE_NAMES = {
+  bond: enName('bonds'), chess: enName('chess'), band: enName('bands'), engine: (mode) => ENGINE_WORDS[mode] || 'her economy plan',
+};
 const env = createReplayWorkerEnv(data);
 const OPTS = { mode: 'coop', players: 4, difficulty: 'FUNNY', seed: 11, botStrategy: 'legacy', botRehearsal: 0, maxRound: 2 };
 
@@ -138,10 +147,37 @@ test('a full live run re-runs a batch record exactly (the .json.gz load path) an
   assert.equal(live.record.seatStreams, false);
 });
 
+// her notes from rounds this file's match does not reach (the owner's live round 6 lines, botPrts.js MACRO / PLANNER)
+test('her notes: round 6 stance and planner lines read in plain words', () => {
+  const ids = /Ship|chess_char_|band_|econ_|ShadowMatch|\bL\d|\d+g\b|\bt\d\b/;
+  const macro = noteText({
+    stage: 'MACRO', goal: 'R6 ANCHOR stance', role: 'anchor', engine: 'econ_hybrid', seconds: ['preciShip'],
+    reason: 'LP 24 · 1-Touch · Engine: econ_hybrid (Inv 0, Visi 0) · Addon: preciShip.', gate: 'L3 · 9g (res 0g)',
+  }, NOTE_NAMES);
+  assert.equal(macro.text, 'Round 6, playing anchor. 24 life points. The team has Touch (a free Medic on every board). Economy plan: Economy hybrid. '
+    + 'Second alliances: Precision. Shop level 3, 9 funds, none reserved.');
+  const kept = noteText({
+    stage: 'PLANNER', goal: 'ShadowMatch -> base', gate: 'L3 · 9g (res 0g)',
+    reason: 'Base scored 262 (L1 leaks 1, R2 layers 28, R2 10g); no alt beat margin.',
+    top: [{ label: 'base (L1:1 L2:3 R2L:28)', score: 262 }],
+  }, NOTE_NAMES);
+  assert.equal(kept.text, 'Kept her first buying plan: no alternative beat it. She expects 1 leak in this round\'s battle, and 28 stacks '
+    + 'and 10 funds next round. Plans compared: her first buying plan 262 (1 leak this round, 3 next round, 28 stacks).');
+  const moved = noteText({
+    stage: 'PLANNER', goal: 'ShadowMatch -> level-first (4 ops)',
+    reason: 'level-first scored 300 vs base 262 (L1 leaks 0 vs 1, R2 layers 30 vs 28, R2 6g vs 10g; 4 ops).',
+  }, NOTE_NAMES);
+  assert.match(moved.text, /^Chose levelling the shop first over her first buying plan \(300 to 262\)/);
+  for (const x of [macro, kept, moved]) {
+    assert.equal(x.parsed, true);
+    assert.doesNotMatch(x.text, ids);
+  }
+});
+
 // PRTS with a rehearsal, so her role, focus, trace lines, spending plan and layout rehearsal all show up
 const PRTS_OPTS = { mode: 'coop', players: 4, difficulty: 'FUNNY', seed: 11, botStrategy: 'prts', botRehearsal: 2, maxRound: 3 };
 
-test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the match is the same without them', async () => {
+test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the match is the same without them', async (t) => {
   const steps = [];
   const taped = await runLiveMatch(env, PRTS_OPTS, { step: (s) => steps.push(structuredClone(s)) });
   const plain = await runLiveMatch(env, PRTS_OPTS, {});
@@ -177,12 +213,57 @@ test('PRTS thoughts and aim: taped for every seat, resolved by the tape, and the
       assert.deepEqual(Object.keys(p.needs.jobs), ['holds', 'deals', 'heals', 'reaches']);
       assert.ok(p.needs.traits.length <= 12);
     }
-    assert.ok(p.seconds == null || (p.seconds.length <= 4 && p.seconds.every((r) => typeof r.id === 'string' && Number.isFinite(r.worth))));
+    assert.ok(p.seconds == null || (p.seconds.length <= 12 && p.seconds.every((r) => typeof r.id === 'string' && Number.isFinite(r.worth))));
+    if (p.seconds) {
+      // every picked row first, then at most three not picked; stacks now from the seat, the rest from her reading
+      const first = p.seconds.findIndex((r) => !r.picked);
+      assert.ok(first < 0 || p.seconds.slice(first).every((r) => !r.picked), 'picked rows first');
+      assert.ok(p.seconds.filter((r) => !r.picked).length <= 3);
+      for (const r of p.seconds) {
+        assert.ok(Number.isFinite(r.now) && (r.stacks == null || Number.isFinite(r.stacks)));
+        assert.ok(r.redeploys == null || Number.isFinite(r.redeploys));
+      }
+    }
+    if (p.core) {
+      assert.ok(p.core.carriers.length <= 12 && p.core.carriers.every((c) => typeof c.id === 'string' && Number.isFinite(c.deals)));
+      assert.ok(Number.isInteger(p.core.tier) && Number.isFinite(p.core.stacks));
+    }
+    if (p.exempt) {
+      assert.ok(p.exempt.gates.length >= 1 && p.exempt.gates.every((g) => typeof g.id === 'string' && Number.isInteger(g.tier)));
+      assert.ok(p.exempt.units.length <= 12 && p.exempt.units.every((u) => Array.isArray(u.feeds) && typeof u.on === 'boolean'));
+    }
     assert.ok(p.leftover == null || (p.leftover.buys.length <= 4 && Number.isInteger(p.leftover.left)));
-    assert.ok(JSON.stringify(p).length < 2500, 'the plan card stays small');
+    assert.ok(JSON.stringify(p).length < 4000, 'the plan card stays small');
   }
   assert.ok(plans.some((p) => p.needs), 'board needs read');
   assert.ok(plans.some((p) => p.seconds), 'second alliances\' worth read');
+  assert.ok(plans.some((p) => p.seconds?.some((r) => r.stacks != null)), 'the SECOND trace line\'s stacks joined the rows');
+  assert.ok(plans.some((p) => p.core?.carriers.length), 'the core\'s carriers read');
+  // one example of each part, for the report of a change to the card
+  const ex = (f) => JSON.stringify(plans.find(f) ?? null).slice(0, 1200);
+  t.diagnostic(`plan seconds ${ex((p) => p.seconds?.length > 1)}`);
+  t.diagnostic(`plan exempt ${JSON.stringify(plans.find((p) => p.exempt)?.exempt ?? null)}`);
+  t.diagnostic(`rehearsal ${JSON.stringify(all.find((x) => x.rehearsal?.rehearsed)?.rehearsal ?? null)} cap ${all[0]?.cap}`);
+  // her notes in plain words (public/js/replay/thoughtNotes.js): every stage of this match's trace lines reads, and no
+  // game-data id reaches the text; a raw toggle is never cut mid-word
+  const notes = new Map();
+  for (const th of all) for (const x of th.traces || []) notes.set(x.n, { x, band: th.band });
+  const stages = new Set([...notes.values()].map(({ x }) => x.stage));
+  assert.ok(stages.size >= 3, `stages seen: ${[...stages].join(', ')}`);
+  const shown = new Map();
+  for (const { x, band } of notes.values()) {
+    assert.ok(NOTE_STAGES.includes(x.stage), `a renderer for ${x.stage}`);
+    const out = noteText(x, NOTE_NAMES, { band });
+    assert.ok(out.parsed, `${x.stage} note reads: ${noteRaw(x)}`);
+    assert.doesNotMatch(out.text, /Ship|chess_char_|band_|econ_|ShadowMatch|\bL\d|\d+g\b|\bt\d\b/, `${x.stage}: ${out.text}`);
+    for (const s of [x.goal, x.reason]) assert.ok(!s || s.length <= 240 || s.endsWith('…'));
+    if (!shown.has(x.stage)) shown.set(x.stage, `${x.stage} | before: ${noteRaw(x)} | after: ${out.text}`);
+  }
+  for (const line of shown.values()) t.diagnostic(line);
+  // a stage nobody renders, or a format the renderer does not know, goes to the raw toggle
+  const odd = noteText({ stage: 'NEW', goal: 'x', reason: 'y' }, NOTE_NAMES);
+  assert.equal(odd.parsed, false);
+  assert.equal(odd.raw, 'x — y');
   assert.ok(plans.some((p) => p.leftover), 'a leftover pass after placement reached the tape');
   const prep = steps.filter((s) => s.phase === 'PREP');
   for (const seat of [0, 1, 2, 3]) {

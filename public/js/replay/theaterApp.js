@@ -38,6 +38,7 @@ import { battleRunner } from '../battle/runner.js';
 import { initLang, tickerText } from '../ui/lang.js';
 import { unpackRecordFile, packRecordGzip, describeAction, liveOptsFromRecord } from './recordModel.js';
 import { createReplayWorkerClient } from './replayHost.js';
+import { noteText } from './thoughtNotes.js';
 import { createLiveTape, BATTLE_SPEEDS, SEEK_SLICE_TICKS, SKIP_AHEAD_S, seekPlan, skipTarget, ticksTo, fmtBattleTime } from './liveTape.js';
 import { NO_TOUCH_LINEUP, TOP_TEAM_LINEUPS } from '../../../shared/botLineups.js';
 
@@ -268,6 +269,14 @@ function SeatTag({ info, n = 11 }) {
   return html`<span class="th-tag-band"><${BandIcon} bandId=${info.band} size="sm" /> ${shortName(name, n)}${info.forced ? '*' : ''}</span>${info.role ? html` <b class=${cx('th-role', `is-${info.role}`)}>${roleName(info.role)}</b>` : null}`;
 }
 const ENGINE_LABELS = { infinite: 'Infinite engine possible', econ_hybrid: 'Economy hybrid', pos_stack: 'Positional stacking' };
+/** The names her notes read through (thoughtNotes.js noteText). */
+const NOTE_NAMES = { bond: bondName, chess: chessName, band: bandName, engine: (mode) => ENGINE_LABELS[mode] || 'her economy plan' };
+/** A heading per note stage (thoughtNotes.js NOTE_STAGES). */
+const NOTE_TITLES = {
+  SECOND: 'Second alliances', MACRO: 'Round stance', PLANNER: 'Buying plan', PLACEMENT: 'Layout', BOSS_PREP: 'Hidden Core',
+  INFINITE: 'Funds engine', FORESIGHT: 'Looking ahead', BAND_DRAFT: 'Strategy draft', SP_DRAFT: 'Tactic draft',
+  MERGE: 'Merge', PROBE: 'Buy test', ENGINE: 'Re-trigger engine', WAVE: 'Wave read',
+};
 const NR = () => html`<span class="th-nr">not recorded</span>`;
 
 // ---- the fake server side ---------------------------------------------------------------------------------------------
@@ -1173,28 +1182,30 @@ function ThoughtsPanel() {
           ? t.seconds.map((b, i) => html`${i ? ' · ' : ''}${bondLine(b)}`)
           : (t.second ? bondLine(t.second) : html`<span class="th-empty">none yet</span>`)}</dd>
         <dt>Strategy</dt><dd>${t.band ? bandName(t.band) : NR()}</dd>
-        <dt>Engine</dt><dd>${t.engine ? ENGINE_LABELS[t.engine] || t.engine : NR()}</dd>
+        <dt title="How she plans to make funds and stacks this match">Economy plan</dt><dd>${t.engine ? ENGINE_LABELS[t.engine] || t.engine : NR()}</dd>
         <dt>Shop level</dt><dd>L${lv.now ?? '?'}${lv.target != null ? ` · target L${lv.target} this round` : ''}${lv.cap != null ? ` · cap L${lv.cap}` : ''}</dd>
-        <dt>Plan flags</dt><dd>${t.flags?.length ? t.flags.join(' · ') : html`<span class="th-empty">none</span>`}${t.reserve ? ` · keeps ${t.reserve} funds in reserve` : ''}</dd>
-        <dt>Protected</dt><dd>${pieceList(t.keep)}</dd>
-        <dt>Sale-locked</dt><dd>${pieceList(t.locked)}</dd>
-        <dt>Pairs held</dt><dd>${pieceList(t.pairs)}</dd>
+        <dt title="Special plans she is following this round">Plan flags</dt><dd>${t.flags?.length ? t.flags.join(' · ') : html`<span class="th-empty">none</span>`}${t.reserve ? ` · keeps ${t.reserve} funds in reserve` : ''}</dd>
+        <dt title="Operators her plan keeps and will not sell">Protected</dt><dd>${pieceList(t.keep)}</dd>
+        <dt title="Operators she may not sell this round (for example, needed for an active alliance tier)">Sale-locked</dt><dd>${pieceList(t.locked)}</dd>
+        <dt title="Operators one more copy away from a merge, kept for it">Pairs held</dt><dd>${pieceList(t.pairs)}</dd>
       </dl>
       <h4>Her notes this round</h4>
-      ${t.traces?.length ? html`<ul class="th-traces">${t.traces.map((x) => html`<li class=${cx(x.step === v.step.seq && 'is-now')}>
-          <b>${x.stage || 'Note'}</b>${x.goal ? ` · ${x.goal}` : ''}${x.step === v.step.seq ? html` <em class="th-tag is-buy">this step</em>` : null}
-          ${x.reason ? html`<div>${x.reason}</div>` : null}
-          ${x.gate ? html`<div class="th-why">${x.gate}</div>` : null}
-          ${x.top?.length ? html`<div class="th-why">${x.top.map((c) => `${c.label}: ${c.score}`).join(' · ')}</div>` : null}
-        </li>`)}</ul>` : html`<div class="th-empty">None this round yet.</div>`}
+      ${t.traces?.length ? html`<ul class="th-traces">${t.traces.map((x) => {
+        const note = noteText(x, NOTE_NAMES, { band: t.band });
+        return html`<li class=${cx(x.step === v.step.seq && 'is-now')}>
+          <b>${NOTE_TITLES[x.stage] || 'Note'}</b>${x.step === v.step.seq ? html` <em class="th-tag is-buy">this step</em>` : null}
+          <div>${note.text}</div>
+          ${note.raw ? html`<details><summary class="th-hint" style="cursor:pointer">raw</summary><div class="th-why">${note.raw}</div></details>` : null}
+        </li>`;
+      })}</ul>` : html`<div class="th-empty">None this round yet.</div>`}
       <h4>Planner</h4>
       <div>${pl ? html`Picked <b>${pl.best ?? 'base'}</b> (${pl.tape} op${pl.tape === 1 ? '' : 's'} replayed, ${pl.n} branches${pl.alt != null ? `, best alternative ${pl.alt >= 0 ? '+' : ''}${pl.alt} vs base` : ''})` : html`<span class="th-empty">No planner run this round yet.</span>`}</div>
       <h4>Layout rehearsal</h4>
       <div>${reh ? (reh.rehearsed
         ? html`Final layout: candidate ${reh.pick != null ? reh.pick + 1 : '?'}${reh.alt ? ' (an alternative lineup)' : ''}${reh.swaps ? `, ${reh.swaps} swap${reh.swaps > 1 ? 's' : ''}` : ''}${reh.done === false ? ' (rehearsal not finished)' : ''} · path ${reh.path || '?'}`
         : html`Final layout without a rehearsal (path ${reh.path || '?'})`)
-        : html`<span class="th-empty">Not yet this round.</span>`}
-        <div class="th-why">Up to ${t.cap ?? '?'} layouts. Candidates tried and predicted leaks: not recorded (the rehearsal keeps them inside its job).</div></div>`;
+        : html`<span class="th-empty">No layout rehearsed yet this round.</span>`}
+        ${reh?.rehearsed ? html`<div class="th-why">She tries up to ${t.cap ?? '?'} layouts. Which ones she tried and how each was expected to go is not recorded.</div>` : null}</div>`;
   }
   // strategy and role up front, in the header line (it stays when the panel is collapsed)
   const info = v ? seatInfo(th.at, v.seat) : null;
@@ -1265,6 +1276,68 @@ function FundsBlock({ aim, leftover }) {
   </div>`;
 }
 
+const PATH_LABELS = {
+  boss: 'boss-round lineup',
+  sustain: 'co-op sustain layout',
+  hyper: 'hyper layout',
+  default: 'standard layout',
+};
+
+/** Why a second alliance row is played or not, from the pick rule (worth above 0 at an option whose slots fit). */
+function secondReason(row, played) {
+  if (row.picked) return 'played: it adds more than its board slots cost';
+  if (played) return 'played for another reason (see the plan flags)';
+  if (row.worth <= 0) return 'not played: it adds nothing once its board slots are paid for';
+  return 'not played: not enough board slots left after the ones above';
+}
+
+/** One second alliance: worth, tier, outside slots, stacks now and projected, redeploys measured, and why. */
+function SecondRow({ row, played }) {
+  const bits = [`worth ${row.worth}`, `tier ${row.tier}`, `${row.slots} board slot${row.slots === 1 ? '' : 's'} for operators from outside her core`];
+  bits.push(`${row.now} stacks now`);
+  if (row.stacks != null) bits.push(`about ${row.stacks} a battle until the boss round`);
+  if (row.redeploys) bits.push(`${row.redeploys} redeploys measured a battle`);
+  return html`<div class="th-row">${row.picked || played ? html`<b>${bondName(row.id)}</b>` : bondName(row.id)}
+    <span class="th-why">${bits.join(' · ')}</span>
+    <div class="th-why">${secondReason(row, played)}</div></div>`;
+}
+
+/** The core's centerpiece: the carriers she counts on and the core's own stacks. */
+function CoreBlock({ core }) {
+  if (!core) return html`<div class="th-empty">Not read this round yet.</div>`;
+  return html`<div>
+    <div class="th-row">${core.id ? html`<b>${bondName(core.id)}</b> tier ${core.tier}` : 'No core alliance'}
+      ${core.id ? html` <span class="th-why">${core.now} stacks now · about ${core.stacks} a battle until the boss round</span>` : null}</div>
+    <div class="th-row">Carried by ${core.carriers.length
+      ? core.carriers.map((c, i) => html`${i ? ', ' : ''}${chessName(c.id)} <span class="th-why">(damage rating ${c.deals})</span>`)
+      : html`<span class="th-empty">nobody yet</span>`}</div>
+  </div>`;
+}
+
+/** The layout she took into battle: which candidate won, of what kind the trace tells, and what she judged it on. */
+function LayoutBlock({ reh, cap, order }) {
+  if (!reh) return html`<div class="th-empty">Not yet this round.</div>`;
+  const path = PATH_LABELS[reh.path] || reh.path || '?';
+  if (!reh.rehearsed) return html`<div>No rehearsal: ${path}</div>`;
+  const kind = [];
+  if (reh.alt) kind.push('a lineup with other operators');
+  if (reh.swaps) kind.push(`${reh.swaps} operator${reh.swaps > 1 ? 's' : ''} swapped in`);
+  return html`<div>
+    <div class="th-row">Candidate <b>${reh.pick != null ? reh.pick + 1 : '?'}</b> of up to ${cap ?? '?'} · ${path}${kind.length ? ` · ${kind.join(', ')}` : ''}${reh.done === false ? ' (rehearsal not finished)' : ''}</div>
+    <div class="th-why">Judged as ${ORDER_LABELS[order] || order || '?'}. How many candidates ran, what kind each was and their leaks, operators still down, stacks and times: not recorded.</div>
+  </div>`;
+}
+
+/** Operators whose being down at the end her rehearsals do not count as a loss, and the alliance that brings them back. */
+function ExemptBlock({ exempt }) {
+  if (!exempt) return html`<div class="th-empty">None: every operator down at the end counts as lost.</div>`;
+  const gates = exempt.gates.map((g) => `${bondName(g.id)} tier ${g.tier} (${g.on ? 'active now' : 'not active now'})`).join(' or ');
+  return html`<div>
+    <div class="th-why">Not counted as lost while ${gates} brings them back and an alliance they feed is active:</div>
+    ${exempt.units.map((u) => html`<div class="th-row">${chessName(u.id) || 'unknown'} <span class="th-why">feeds ${u.feeds.map(bondName).join(', ')}${u.on ? '' : ' (none active now)'}</span></div>`)}
+  </div>`;
+}
+
 function PlanPanel() {
   const th = useTheater();
   const v = th.at >= 0 ? tape.view(th.at, th.seat) : null;
@@ -1278,6 +1351,8 @@ function PlanPanel() {
     const aim = v.aim;
     const slots = v.priv?.shop?.slots || [];
     const info = seatInfo(th.at, v.seat);
+    const played = new Set((t.seconds || []).filter(Boolean).map((b) => b.id));
+    const fold = (title, inner) => html`<details><summary class="th-hint" style="cursor:pointer">${title}</summary>${inner}</details>`;
     body = html`<dl class="th-kv">
         <dt>Role</dt><dd>${t.role ? html`<b>${roleName(t.role)}</b>` : NR()}</dd>
         <dt>Judged as</dt><dd>${p?.order ? ORDER_LABELS[p.order] || p.order : NR()}</dd>
@@ -1288,6 +1363,12 @@ function PlanPanel() {
           : html`<span class="th-empty">not read this round</span>`}</dd>
         <dt>Custom</dt><dd>${info.diy.length ? info.diy.map((d) => `${d.name} ${d.skill}`).join(', ') : html`<span class="th-empty">none</span>`}</dd>
       </dl>
+      ${fold('Why these second alliances', p?.seconds?.length
+        ? p.seconds.map((r) => html`<${SecondRow} row=${r} played=${played.has(r.id)} />`)
+        : html`<div class="th-empty">Not read this round.</div>`)}
+      ${fold('Her core and its carriers', html`<${CoreBlock} core=${p?.core} />`)}
+      ${fold('The layout she chose', html`<${LayoutBlock} reh=${t.rehearsal} cap=${t.cap} order=${p?.order} />`)}
+      ${fold('Operators not counted as lost', html`<${ExemptBlock} exempt=${p?.exempt} />`)}
       <h4>Board needs</h4>
       <${NeedsBlock} needs=${p?.needs ? { ...p.needs, round: tape.at(th.at)?.round } : null} />
       <h4>Shop cards (score, plan value)</h4>

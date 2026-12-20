@@ -20,6 +20,7 @@ import { prtsJudgeOrder } from './botPrtsJudge.js';
 import { LEAK_SIGNAL_FIELD, prtsLeakedLastRound } from './botPrtsLeakSignal.js';
 import { ENGINE_BONDS } from './botPrtsEngine.js';
 import { readItemResults } from './botPrtsItems.js';
+import { prtsLossExempt } from './botPrtsKnockouts.js';
 import {
   effectivePrtsRole, hyperLevelCapOf, isAssemblingInvestor, isHyperFarmingActive, levelTargetsOf,
   saleLockedUids, SWIRE_ALTER_BASE, INVESTOR_BOND,
@@ -455,7 +456,51 @@ const NEED_JOBS = Object.freeze(['holds', 'deals', 'heals', 'reaches']);
 /** The opt-in lineup trace (m._prtsTrace) keeps the current round only, and never more than this many entries. */
 const LIVE_PRTS_TRACE_MAX = 2000;
 
+/** The plan card's second alliance rows: every picked one, then this many of the best not picked. */
+const SECOND_UNPICKED_MAX = 3;
+
 const cutText = (s) => (typeof s === 'string' ? s.slice(0, THOUGHT_TEXT_MAX) : null);
+
+/** A note's text within THOUGHT_TEXT_MAX, cut at a word boundary with an ellipsis, never mid-word. */
+function cutWords(s) {
+  if (typeof s !== 'string') return null;
+  if (s.length <= THOUGHT_TEXT_MAX) return s;
+  const head = s.slice(0, THOUGHT_TEXT_MAX - 1);
+  const at = head.lastIndexOf(' ');
+  return `${(at > 0 ? head.slice(0, at) : head).replace(/[\s,;:(]+$/, '')}…`;
+}
+
+// The `SECOND` trace line (botPrtsSecondAlliance.js secondAllianceTraceLine): the core she read and each ranked second
+// alliance as `[*]id worth (tT, N slot[s], L<stacks>[, R redeploys])`, `*` when picked; L is the mean of the stacks she
+// projects for the battles left to the boss round (projectedStacks `layers`).
+const SECOND_CORE_RE = /^core (\S+) t(\d+) L(-?\d+): carry (.*?) \(arts /;
+const SECOND_ROW_RE = /(\*?)([^\s,*]+) (-?[\d.]+) \(t(\d+), (\d+) slots?, L(-?\d+)(?:, (-?[\d.]+) redeploys)?\)/g;
+
+/** The core and the ranked rows of one `SECOND` trace line, or null when it does not read as one. */
+function parseSecondLine(text) {
+  if (typeof text !== 'string') return null;
+  const core = SECOND_CORE_RE.exec(text);
+  if (!core) return null;
+  const carriers = core[4] === 'none' ? [] : core[4].split(', ')
+    .map((s) => /^(\S+) (-?[\d.]+)$/.exec(s))
+    .filter(Boolean)
+    .map((x) => ({ id: x[1], deals: Number(x[2]) }));
+  const at = text.indexOf('; seconds ');
+  const rows = [];
+  if (at >= 0) {
+    for (const x of text.slice(at).matchAll(SECOND_ROW_RE)) {
+      if (rows.length >= THOUGHT_LIST_MAX) break;
+      rows.push({
+        id: x[2], worth: Number(x[3]), tier: Number(x[4]), slots: Number(x[5]), stacks: Number(x[6]),
+        redeploys: x[7] != null ? Number(x[7]) : 0, picked: x[1] === '*',
+      });
+    }
+  }
+  return {
+    core: { id: core[1] === 'none' ? null : core[1], tier: Number(core[2]), stacks: Number(core[3]), carriers },
+    rows,
+  };
+}
 
 /**
  * PRTS's thoughts for the live theater, per seat and step: read from her own state (ps.botStrategyState.prts, the
@@ -475,6 +520,8 @@ function createThinker(getM, errors) {
   const arranged = new Map();
   const planned = new Map();
   const aims = new Map();
+  // per seat: the last `SECOND` trace line read (parseSecondLine) and its round
+  const secondReads = new Map();
   let traceN = 0;
   let read = 0;
   let failures = 0;
@@ -552,20 +599,76 @@ function createThinker(getM, errors) {
   }
 
   /**
+   * The second alliance rows of the plan card: prtsState `secondWorth` (the reading's ranking, its first rows) and the
+   * `SECOND` trace line's rows of the same reading (more of them, with the mean stacks she projects to the boss round
+   * and the redeploys she measured), each with the stacks she holds now (ps.layers). Every picked row first, then the
+   * best SECOND_UNPICKED_MAX not picked; null before her reading this round.
+   */
+  function secondRowsOf(ps, worthRows, read) {
+    if (!worthRows && !read) return null;
+    const traced = new Map((read?.rows || []).map((r) => [r.id, r]));
+    const rows = (worthRows || []).map((r) => ({ ...r }));
+    for (const r of read?.rows || []) {
+      if (!rows.some((x) => x.id === r.id)) rows.push({ id: r.id, worth: r.worth, tier: r.tier, slots: r.slots, picked: r.picked });
+    }
+    const out = rows.map((r) => ({
+      ...r,
+      now: ps.layers?.[r.id] ?? 0,
+      stacks: traced.get(r.id)?.stacks ?? null,
+      redeploys: traced.get(r.id)?.redeploys ?? null,
+    }));
+    const picked = out.filter((r) => r.picked);
+    const rest = out.filter((r) => !r.picked).slice(0, SECOND_UNPICKED_MAX);
+    return [...picked, ...rest].slice(0, THOUGHT_LIST_MAX);
+  }
+
+  /**
+   * Playbook UV31: the operators whose being down at the end is no loss in her rehearsals this prep (botPrtsKnockouts.js
+   * prtsLossExempt, the same call her rehearsal limits make, botPrtsJudge.js prtsRehearsalLimits), each with the
+   * alliances its knock-out feeds, and the redeploy alliances that gate it with their tier. `on`: the gate is active at
+   * that tier / one of the fed alliances is active on her board now (the battle decides per candidate). null when she
+   * holds no such operator.
+   */
+  function exemptOf(m, ps) {
+    const ex = prtsLossExempt(ps.gd || m.gd, ps);
+    if (!ex) return null;
+    const idOfUid = new Map(ps.allChess().map((p) => [p.uid, p.id]));
+    const tierOf = (id) => (ps.bonds?.[id]?.active ? ps.bonds[id].tier ?? 0 : 0);
+    return {
+      gates: ex.gate.slice(0, THOUGHT_LIST_MAX).map(([id, tier]) => ({ id, tier, on: tierOf(id) >= tier })),
+      units: ex.units.slice(0, THOUGHT_LIST_MAX).map(([uid, feeds]) => ({
+        id: idOfUid.get(uid) ?? null,
+        feeds: feeds.slice(0, THOUGHT_LIST_MAX),
+        on: feeds.some((b) => !!ps.bonds?.[b]?.active),
+      })),
+    };
+  }
+
+  /**
    * The theater's "her plan" card, per step (bounded: a few hundred bytes): her judge order this prep
    * (botPrtsJudge.js prtsJudgeOrder: anchor / hyper / unite / boss / losses), the leak reading it follows, her board
-   * needs, the second alliances' worth this round (prtsState `secondWorth`, botPrtsMacro.js buildPrtsRoundPlan) and the
+   * needs, the second alliances' worth this round (prtsState `secondWorth`, botPrtsMacro.js buildPrtsRoundPlan, with the
+   * `SECOND` trace line's stacks and redeploys: secondRowsOf), the core's carriers and stacks (`core`, that trace line),
+   * the operators her rehearsals do not count as lost (`exempt`, exemptOf) and the
    * leftover pass of this prep once it ran (`leftover`, botPrtsEconomy.js prtsLeftoverSpend). The shop cards' values
    * and the funds the spending plan holds are in her `aim` (aimOf); her custom picks are in the seat's private view.
    */
   function planCardOf(m, ps, st) {
     const sw = st.secondWorth;
     const lo = st.leftover;
+    const sr = secondReads.get(ps.seat);
+    const read = sr && sr.r === m.round ? sr : null;
     return {
       order: prtsJudgeOrder(m, ps),
       leak: leakOf(m, ps),
       needs: needsOf(m, ps),
-      seconds: sw?.round === m.round && Array.isArray(sw.rows) ? sw.rows.slice(0, THOUGHT_LIST_MAX) : null,
+      seconds: secondRowsOf(ps, sw?.round === m.round && Array.isArray(sw.rows) ? sw.rows : null, read),
+      core: read ? {
+        ...read.core,
+        now: read.core.id ? ps.layers?.[read.core.id] ?? 0 : null,
+        carriers: read.core.carriers.slice(0, THOUGHT_LIST_MAX),
+      } : null,
+      exempt: exemptOf(m, ps),
       leftover: lo?.round === m.round ? {
         kept: !!lo.kept, from: lo.from, level: lo.level, left: lo.left,
         buys: (lo.buys || []).slice(0, THOUGHT_LIST_MAX),
@@ -812,12 +915,22 @@ function createThinker(getM, errors) {
     onTrace(entry, step) {
       const seat = Number(String(entry?.seat || '').slice(1));
       if (!Number.isInteger(seat)) return;
+      // the SECOND line is read in full (its text runs past THOUGHT_TEXT_MAX): the page renders it from these facts
+      const read = entry.stage === 'SECOND' ? parseSecondLine(entry.reason) : null;
+      if (read) secondReads.set(seat, { r: entry.round, ...read });
       let tl = traces.get(seat);
       if (!tl || tl.r !== entry.round) traces.set(seat, (tl = { r: entry.round, lines: [] }));
+      const ids = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string').slice(0, THOUGHT_TRACES_MAX) : null);
       tl.lines.push({
-        n: ++traceN, step, stage: cutText(entry.stage), goal: cutText(entry.goal), reason: cutText(entry.reason),
+        n: ++traceN, step, stage: cutText(entry.stage), goal: cutWords(entry.goal), reason: cutWords(entry.reason),
         gate: cutText(entry.econGate),
         top: Array.isArray(entry.plannerTop) ? entry.plannerTop.slice(0, 4).map((c) => ({ label: cutText(c?.label), score: Number(c?.score) || 0 })) : null,
+        // the structured fields the trace entry carries (botPrts.js MACRO / PLANNER, botPrtsEconomy.js INFINITE ...)
+        role: cutText(entry.role ?? null),
+        focus: cutText(entry.targetBond ?? null),
+        seconds: ids(entry.secondBonds),
+        engine: cutText(entry.engineMode ?? null),
+        second: read ? { core: { ...read.core, carriers: read.core.carriers.slice(0, 4) }, rows: read.rows.slice(0, 6) } : null,
       });
       if (tl.lines.length > THOUGHT_TRACES_MAX) tl.lines.shift();
     },
