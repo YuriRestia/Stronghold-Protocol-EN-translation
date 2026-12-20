@@ -6,7 +6,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRTS_UNIT_PROFILE_VERSION, prtsProfileContext } from '../../server/match/botPrtsUnitProfile.js';
+import {
+  PRTS_UNIT_PROFILE_READS_FROM,
+  PRTS_UNIT_PROFILE_VERSION,
+  prtsProfileContext,
+} from '../../server/match/botPrtsUnitProfile.js';
 import { COLS, diyPickItems, unitTableHash } from '../../tools/prts-unit-profiles.mjs';
 import { DATA } from './harness.js';
 
@@ -20,10 +24,12 @@ test('PRTS unit profile table: a committed table matches the current inputs', (t
   }
   const table = JSON.parse(fs.readFileSync(TABLE, 'utf8'));
   const now = unitTableHash(ROOT, PRTS_UNIT_PROFILE_VERSION);
-  // a table of an older profile version is not used (botPrtsUnitProfile.js prtsUnitTable: null, she plays as without
-  // one) until the workflow rebuilds it; only a table of this version must match its inputs
+  // a table of an older profile version waits for the workflow to rebuild it: from PRTS_UNIT_PROFILE_READS_FROM on it
+  // is read by its own columns (the newer cells missing), before that it is not used (botPrtsUnitProfile.js
+  // prtsUnitTable: null, she plays as without one); only a table of this version must match its inputs
   if (table.version < PRTS_UNIT_PROFILE_VERSION) {
-    t.diagnostic(`data/prts-unit-profiles.json is of profile version ${table.version}, the module is ${PRTS_UNIT_PROFILE_VERSION}: not used until rebuilt (botbench-matrix workflow, job unit-profiles)`);
+    const use = table.version >= PRTS_UNIT_PROFILE_READS_FROM ? 'read without the newer columns' : 'not used';
+    t.diagnostic(`data/prts-unit-profiles.json is of profile version ${table.version}, the module is ${PRTS_UNIT_PROFILE_VERSION}: ${use} until rebuilt (botbench-matrix workflow, job unit-profiles)`);
     return;
   }
   assert.equal(table.version, PRTS_UNIT_PROFILE_VERSION,

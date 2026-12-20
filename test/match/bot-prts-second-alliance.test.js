@@ -14,10 +14,16 @@ import path from 'node:path';
 import { FIELD, canPlace, placeClass, tileKey } from '../../server/match/board.js';
 import { buildPrtsRoundPlan, prtsState } from '../../server/match/botPrtsMacro.js';
 import { prtsSecondAlliances, secondAllianceWorth, prtsCenterpiece } from '../../server/match/botPrtsSecondAlliance.js';
-import { recurringSupply } from '../../server/match/botPrtsTraits.js';
-import { prtsUnitRow } from '../../server/match/botPrtsUnitProfile.js';
+import {
+  expectedRefund,
+  refundOutcomes,
+  skillCycle,
+  skillUptimeGain,
+} from '../../server/match/botPrtsSkillUptime.js';
+import { allianceGainFor, allianceReceived, recurringSupply } from '../../server/match/botPrtsTraits.js';
+import { PRTS_UNIT_PROFILE_VERSION, prtsUnitRow } from '../../server/match/botPrtsUnitProfile.js';
 import { buildNormalWave } from '../../server/match/waves.js';
-import { makeMatch } from './harness.js';
+import { DATA, makeMatch } from './harness.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -44,10 +50,12 @@ const RECORDS = Object.freeze({
 // 50%+ pairings her honest reading does not reach on two of the three seeds (the brief's rule: the assertion is left
 // out, not the formula bent). Each is reported with its reason and printed by the fixture test.
 const NOT_REACHED = Object.freeze({
-  'sargonShip+swiftShip': 'SP on skill end reads as few extra casts below the 40-stack milestone',
-  'kjeragShip+swiftShip': 'SP on skill end reads as few extra casts below the 40-stack milestone',
-  'kazimierzShip+swiftShip': 'SP on skill end reads as few extra casts below the 40-stack milestone',
-  'siracusaShip+swiftShip': 'SP on skill end reads as few extra casts below the 40-stack milestone',
+  // UV28: the projected Swift stacks stay under its 40-stack milestone at round 10, so the refund reaches Swift's own
+  // members only (1 to 3 of a core's board); and the committed table has no skill cycle yet (version 11 rebuild)
+  'sargonShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
+  'kjeragShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
+  'kazimierzShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
+  'siracusaShip+swiftShip': 'below the 40-stack milestone the SP refund reaches only the few Swift members',
   'kjeragShip+skillfulShip': "Raid's measured 50-stack attack speed buys more attack speed per slot (UV22 rule) on two seeds",
   'kazimierzShip+raidShip': 'the probe measures few jumps, and below 110 stacks the opening deploys fill the ATK cap',
   'kazimierzShip+indomShip': 'the probe measures knock-outs on one seed of three only',
@@ -82,8 +90,8 @@ function freeTile(m, ps, chessId) {
  * nothing banned, seat 0 emptied and given a typical board of `core`: its members by measured deals, as many as its top
  * threshold that fits the board, placed on the board (so the core is active and its stack sources read).
  */
-function seat(seed, core = null, { role = 'anchor' } = {}) {
-  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: false, seed, seats: botSeats(4), botStrategy: 'prts' });
+function seat(seed, core = null, { role = 'anchor', data = undefined } = {}) {
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: false, seed, seats: botSeats(4), botStrategy: 'prts', data });
   h.start();
   h.toPrep(1);
   const m = h.m;
@@ -117,6 +125,50 @@ function seat(seed, core = null, { role = 'anchor' } = {}) {
 }
 
 const worthOf = (read, id) => read.ranked.find((o) => o.id === id)?.worth ?? null;
+
+/** A constructed skill cycle (botPrtsUnitProfile.js skillCycleOf's cell): a 30 SP, 10 s timed skill on 1 SP a second. */
+const CYCLE = Object.freeze({
+  kind: 'duration', spType: 'time', cost: 30, charges: 1, manual: 0, castAttack: 0,
+  dur: 10, spRate: 1, atkRate: 1, uptime: 0.25, casts: 2,
+});
+
+/**
+ * UV28 tests: the committed table read as the current version with the constructed cycle on every row, and each row's
+ * damage split in and out of skill around its measured average at that cycle's uptime (0.25): `gap` true, 2.5× the
+ * average in skill and 0.5× out of it (0.25 × 2.5 + 0.75 × 0.5 = 1); false, flat (the same in and out). Every other
+ * cell stays as measured.
+ */
+function cycleData(gap) {
+  const t = DATA['prts-unit-profiles'];
+  const added = ['skillCycle', 'hpsInSkill', 'hpsOutSkill'].filter((c) => !t.cols.includes(c));
+  const cols = [...t.cols, ...added];
+  const at = Object.fromEntries(cols.map((c, i) => [c, i]));
+  const rows = t.rows.map((r) => {
+    const x = [...r, ...added.map(() => null)];
+    const dps = Number(x[at.dps]) || 0;
+    x[at.dpsInSkill] = gap ? dps * 2.5 : dps;
+    x[at.dpsOutSkill] = gap ? dps * 0.5 : dps;
+    x[at.skillCycle] = { ...CYCLE };
+    x[at.hpsInSkill] = 0;
+    x[at.hpsOutSkill] = 0;
+    return x;
+  });
+  return { ...DATA, 'prts-unit-profiles': { ...t, version: PRTS_UNIT_PROFILE_VERSION, cols, rows } };
+}
+const GAP_DATA = cycleData(true);
+const FLAT_DATA = cycleData(false);
+
+/** Swift's reading for core `core` on seed `seed` with `data`, Swift's stacks at `layers` (null: as projected). */
+function swiftRead(seed, core, data, layers = null) {
+  const { m, p0 } = seat(seed, core, { data });
+  try {
+    if (layers != null) p0.layers.swiftShip = layers;
+    const r = prtsSecondAlliances(m, p0, core);
+    return { r, swift: r.ranked.find((o) => o.id === 'swiftShip') || null };
+  } finally {
+    m.dispose();
+  }
+}
 
 /** Her reading of every core on every seed (one match per core and seed). */
 const readings = new Map();
@@ -187,6 +239,127 @@ test('PRTS second alliance: Sargon reads Precision above Agile, and Swift above 
   } finally {
     m.dispose();
   }
+});
+
+// ---- UV28: SP refunded on skill end as skill uptime (server/match/botPrtsSkillUptime.js) ----------------------------
+
+/** Constructed cycle facts (skillCycleFacts' shape) around a 30 SP, 10 s timed skill on 1 SP a second. */
+const facts = (o = {}) => ({
+  kind: 'duration', cost: 30, charges: 1, manual: false, castAttack: false, dur: 10, spRate: 1, atkRate: 1,
+  dps: 100, dpsIn: 250, dpsOut: 50, perCast: 0, hps: 0, hpsIn: 0, hpsOut: 0, ...o,
+});
+const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} vs ${b}`);
+
+test('PRTS skill uptime: no refund adds nothing, a refund of the cost reaches the ceiling (UV28)', () => {
+  const f = facts();
+  const none = skillUptimeGain(f, []);
+  assert.equal(none.damage, 0);
+  assert.deepEqual(none.uptime, [0.25, 0.25], 'cycle 10 s in skill + 30 s charge');
+  // the whole cost back on every end: the skill is up all the time (skills.js: no SP while it runs, so 10 s of 10 s)
+  const full = skillUptimeGain(f, [{ p: 1, sp: 30 }]);
+  close(full.uptime[1], 1, 'uptime at its ceiling');
+  close(full.damage, (0.75 * 200) / 100, '(1 − 0.25) × (250 − 50) over 100');
+  // SP above the cost is lost (gainSp stops at a full charge): more than the cost changes nothing
+  assert.deepEqual(skillUptimeGain(f, [{ p: 1, sp: 99 }]), { ...full, refund: 30 });
+  // a chance: the expected charge shortens by p × SP (renewal: 10 / (10 + 30 − 0.5 × 12))
+  close(skillCycle(f, [{ p: 0.5, sp: 12 }]).uptime, 10 / 34, 'half a 12 SP refund');
+  // two rolls of one skill end (a member at the milestone), each capped together at the cost
+  close(expectedRefund([{ p: 0.5, sp: 12 }, { p: 0.5, sp: 15 }], 20), 0.25 * 12 + 0.25 * 15 + 0.25 * 20, 'E[min(Σ, cost)]');
+  close(refundOutcomes([{ p: 0.5, sp: 12 }, { p: 0.5, sp: 15 }], 20).reduce((s, o) => s + o.prob, 0), 1, 'outcomes sum to 1');
+});
+
+test('PRTS skill uptime: what the sim does not refund adds nothing, and each kind keeps its rules (UV28)', () => {
+  const roll = [{ p: 1, sp: 30 }];
+  // passive (no SP), toggle (ends only on death, never refunded), no SP cost (never recharges), no measured charge
+  for (const o of [{ kind: 'passive' }, { kind: 'toggle' }, { cost: 0 }, { spRate: 0 }, { dur: 0 }]) {
+    assert.equal(skillUptimeGain(facts(o), roll).damage, 0, JSON.stringify(o));
+  }
+  assert.equal(skillUptimeGain(null, roll), null, 'no facts: the caller keeps its reading without the model');
+  // a skill that deals less in skill than out of it gains no damage from more uptime
+  assert.equal(skillUptimeGain(facts({ dpsIn: 20, dpsOut: 120 }), roll).damage, 0);
+  // an official MANUAL skill: its automatic casts wait AUTO_OP_COOLDOWN (3 s) after the last (skills.js opReadyAt)
+  close(skillCycle(facts({ manual: true, dur: 1 }), roll).uptime, 1 / 3, 'a 1 s manual skill is up a third at most');
+  // ammo: timed like a duration, on its measured seconds per cast
+  close(skillCycle(facts({ kind: 'ammo', dur: 6 }), []).uptime, 6 / 36, 'ammo on its seconds per cast');
+  // a cast skill (instant / charges): extra casts × damage per cast, less the attack the cast takes the place of; its
+  // casts wait one attack interval at least (activate nextCastAt, GitHub #298)
+  for (const kind of ['instant', 'charges']) {
+    const f = facts({ kind, cost: 10, dur: 0, atkRate: 1, castAttack: true, perCast: 300, dps: 80, dpsOut: 50 });
+    const g = skillUptimeGain(f, [{ p: 1, sp: 10 }]);
+    close(g.damage, ((1 - 0.1) * (300 - 50)) / 80, `${kind}: 0.1 → 1 cast a second`);
+    close(g.casts, 9, `${kind}: ten times the casts`);
+  }
+  // an attack-SP skill reads its measured SP per second (the attacks off the skill), the same maths
+  close(skillCycle(facts({ spType: 'attack', spRate: 0.5 }), []).uptime, 10 / 70, 'attack SP at 0.5 a second');
+});
+
+test('PRTS second alliance: high in-skill carriers make Swift worth more than flat ones; the receivers follow the milestone (UV28)', () => {
+  const ms = DATA.bonds.swiftShip.bb.power_bond_stack_cnt;
+  const gap = swiftRead(777, 'sargonShip', GAP_DATA, ms);
+  const flat = swiftRead(777, 'sargonShip', FLAT_DATA, ms);
+  assert.ok(gap.swift.parts.spUptime > 0 && gap.swift.parts.spCasts === 0, 'read on the measured cycle');
+  assert.ok(gap.swift.worth > CLEAR, `gap carriers: Swift clearly positive (${gap.swift.worth})`);
+  assert.ok(gap.swift.worth > flat.swift.worth, `gap ${gap.swift.worth} above flat ${flat.swift.worth}`);
+  // once stackable, Swift above Agile on the uptime reading too
+  assert.ok(gap.swift.worth > worthOf(gap.r, 'skillfulShip'), 'Swift above Agile');
+  // below the milestone only Swift's members are reached; at it, every unit of the board
+  const low = swiftRead(777, 'sargonShip', GAP_DATA, 0);
+  assert.ok(low.swift.parts.spUptime < gap.swift.parts.spUptime,
+    `members only below ${ms} (${low.swift.parts.spUptime}), every unit at it (${gap.swift.parts.spUptime})`);
+});
+
+test('PRTS second alliance: a table without the skill cycle keeps the extra-casts reading (UV28 fallback)', () => {
+  const now = swiftRead(777, 'sargonShip', undefined, DATA.bonds.swiftShip.bb.power_bond_stack_cnt);
+  assert.equal(now.swift.parts.spUptime, 0, 'no unit read on a cycle');
+  assert.ok(now.swift.parts.spCasts > 0, 'the reading before UV28');
+  assert.ok(now.swift.worth > worthOf(now.r, 'skillfulShip'), 'stackable Swift above Agile as before');
+  // the same state on the cycle table twice gives the same list
+  const a = swiftRead(42, 'sargonShip', GAP_DATA, 20);
+  const b = swiftRead(42, 'sargonShip', GAP_DATA, 20);
+  assert.deepEqual(b.r.ranked, a.r.ranked);
+  assert.deepEqual(b.r.picked, a.r.picked);
+});
+
+test('PRTS traits: a Swift member\'s received multiplier carries its uptime; non-members only at the milestone (UV28)', () => {
+  const bb = DATA.bonds.swiftShip.bb;
+  const run = (data, layers) => {
+    const { m, gd, p0 } = seat(777, null, { data });
+    try {
+      // two Swift members (its first threshold) and one operator of no Swift, on the board
+      const pool = (pred) => gd.bond('swiftShip').members.concat(Object.keys(DATA.chess))
+        .filter((id, i, a) => a.indexOf(id) === i && gd.chess(id) && !gd.chess(id).isGolden && !gd.chess(id).isHidden
+          && !gd.chess(id).diyFor && !gd.chess(id).isDiy && gd.chess(id).visible !== false)
+        .filter(pred).sort();
+      const members = pool((id) => gd.chess(id)?.bonds?.includes('swiftShip')).slice(0, 2);
+      const other = pool((id) => gd.chess(id)?.chessType !== 'TOKEN' && !(gd.chess(id)?.bonds || []).includes('swiftShip')
+        && (gd.chess(id)?.bonds || []).length > 0)[0];
+      for (const id of [...members, other]) {
+        const at = freeTile(m, p0, id);
+        p0.board.set(tileKey(at[0], at[1]), p0.newPiece('chess', id, { poolCopies: 0 }));
+      }
+      p0.recompute();
+      p0.layers.swiftShip = layers;
+      const ctx = { gd };
+      return {
+        member: allianceReceived(m, p0, ctx, members[0], 'swiftShip').parts.spMul,
+        other: allianceReceived(m, p0, ctx, other, 'swiftShip').parts.spMul,
+        gain: allianceGainFor(m, p0, ctx, members[0], 'swiftShip').damageMul,
+      };
+    } finally {
+      m.dispose();
+    }
+  };
+  const low = run(GAP_DATA, 0);
+  const high = run(GAP_DATA, bb.power_bond_stack_cnt);
+  assert.ok(low.member > 1, `a member's uptime below the milestone (${low.member})`);
+  assert.equal(low.other, 1, 'a non-member gets nothing below the milestone');
+  assert.ok(high.other > 1, `every operator at the milestone (${high.other})`);
+  assert.ok(high.member > low.member, 'a member rolls both at the milestone');
+  assert.ok(low.gain > 1, 'the member worth reads it (allianceGainFor damageMul)');
+  // a table without the cycle: the refund stays not valued, as before
+  const before = run(undefined, bb.power_bond_stack_cnt);
+  assert.equal(before.member, 1);
+  assert.equal(before.other, 1);
 });
 
 test('PRTS second alliance: a redeploy is a deploy (UV23)', () => {
@@ -336,7 +509,7 @@ test('PRTS second alliance: the round plan keeps the list, the first as `second`
 });
 
 test('PRTS second alliance: no alliance id in the decision modules, and the fixed order is gone', () => {
-  for (const file of ['server/match/botPrtsSecondAlliance.js', 'server/match/botPrtsRedeploy.js']) {
+  for (const file of ['server/match/botPrtsSecondAlliance.js', 'server/match/botPrtsRedeploy.js', 'server/match/botPrtsSkillUptime.js']) {
     const src = readFileSync(path.join(ROOT, file), 'utf8');
     const code = src.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.equal(/['"`][A-Za-z]+Ship['"`]/.test(code), false, `${file}: no alliance id literal`);

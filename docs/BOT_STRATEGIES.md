@@ -282,9 +282,16 @@ in the pool, as many by measured deals as the core's highest threshold that fits
 of damage; and what the core itself gives them, read at face value, a stacking buff at its data maximum), then values
 each live alliance by what its table effects do for those carriers at the stacks she can make for it (her own sources
 and those of the members she would add, averaged over the preps left): ATK and attack speed over what the core already
-gives of the same kind, multipliers as they are, the arts-taken debuff on the arts share, SP on skill end as extra
-casts on the skill share, and, when the core grows on its members' skill starts, that effect in proportion to the extra
-casts; DEF / RES ignore as the ratio of each carrier's measured damage curve (profile `vsDef` / `vsRes`) at the lowered
+gives of the same kind, multipliers as they are, the arts-taken debuff on the arts share, SP refunded on skill end as
+skill uptime (UV28, `botPrtsSkillUptime.js`: the refund rolls that reach a carrier, Swift's own members below its
+40-stack milestone and every operator at it, shorten the charge after each cast; the sim gains no SP while a timed
+skill runs and stops at the cost, so a refund of the cost keeps the skill up all the time; the extra share of time in
+skill is worth the gap between the carrier's measured damage in skill and out of it, a cast skill's extra casts its
+damage per cast less the attack it replaces; passive, toggle and free skills gain nothing; the skill's kind, SP cost,
+seconds per cast and natural SP rate come from the profile table's `skillCycle` cell, version 11, and on a table without
+it the old reading stands, extra casts on the skill share; the same reading is the `spMul` part of the multiplier a
+unit receives, `botPrtsTraits.js` `allianceReceived`, so a Swift member's own buy worth carries it), and, when the core
+grows on its members' skill starts, that effect in proportion to the extra casts; DEF / RES ignore as the ratio of each carrier's measured damage curve (profile `vsDef` / `vsRes`) at the lowered
 armour of the coming wave and the match's boss leader; an effect whose condition her board cannot meet (a milestone out
 of reach, a timed effect) adds nothing. A redeploy is a deploy (UV23): Raid's jump, Resilient's immediate redeploy and
 Aegir's free revive are counted in one probe battle of the coming wave per candidate (`botPrtsRedeploy.js`, cached; only

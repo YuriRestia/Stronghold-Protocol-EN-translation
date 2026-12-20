@@ -109,7 +109,16 @@ import { prtsEnemyTraits, prtsWaveRoutes } from './botPrtsWave.js';
 //    wall's blocked enemies stand, the single target read on DEF / RES grids, the boss probe (last band)
 // 10: the hold of a summoner's summons (`holdsBySummons`: a no-wall lane run for units that field a summon), the boss
 //    damage ranks over the benchmark leaders only (bossBenchmarks: a leader whose mechanics take damage off stays a row)
-export const PRTS_UNIT_PROFILE_VERSION = 10;
+// 11: columns added, nothing measured differently: the skill's cycle in the damage reading (`skillCycle`: kind, SP cost,
+//    charges, seconds per cast, SP rate, attack rate; botPrtsSkillUptime.js) and the heal in / out of skill
+export const PRTS_UNIT_PROFILE_VERSION = 11;
+
+/**
+ * The oldest table version this module still reads: every version since only added columns, so an older table's rows
+ * hold the same numbers and lack the new cells (each reader of a new cell falls back to its reading without it). Raise
+ * it to PRTS_UNIT_PROFILE_VERSION whenever a version changes a probe, a constant or a derived number.
+ */
+export const PRTS_UNIT_PROFILE_READS_FROM = 10;
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -741,7 +750,8 @@ const tableMemo = new WeakMap();
 /**
  * The shipped profile table of `gd`, or null: Node loads every data/*.json into the data (server/data.js loadData), so
  * the table is `gd.raw['prts-unit-profiles']`; a browser Worker has it once its content carries the file (botHost.js
- * BOT_DATA_FILES). A table of another PRTS_UNIT_PROFILE_VERSION is stale and not used.
+ * BOT_DATA_FILES). A table of a version outside PRTS_UNIT_PROFILE_READS_FROM..PRTS_UNIT_PROFILE_VERSION is stale and
+ * not used; one inside it is read by its own columns (a cell it lacks reads as missing).
  */
 export function prtsUnitTable(gd) {
   const src = gd?.matchData || gd;
@@ -749,7 +759,8 @@ export function prtsUnitTable(gd) {
   if (tableMemo.has(src)) return tableMemo.get(src);
   const t = src.raw?.['prts-unit-profiles'];
   let v = null;
-  if (t && t.version === PRTS_UNIT_PROFILE_VERSION && Array.isArray(t.cols) && Array.isArray(t.rows)) {
+  const readable = t && t.version >= PRTS_UNIT_PROFILE_READS_FROM && t.version <= PRTS_UNIT_PROFILE_VERSION;
+  if (readable && Array.isArray(t.cols) && Array.isArray(t.rows)) {
     const ix = Object.fromEntries(t.cols.map((c, i) => [c, i]));
     const byKey = new Map();
     for (const r of t.rows) byKey.set(`${r[ix.id]}|${r[ix.elite]}|${r[ix.band]}`, r);
@@ -1085,6 +1096,9 @@ function watch(b, getOp, { displace = false } = {}) {
     firstCast: null, activeTicks: 0, ticks: 0,
     control: {}, controlSeconds: 0, hardSeconds: 0,
     buffSeconds: 0, shield: 0, buffKeys: [], moved: 0, rangedUnblocked: 0, attacks: 0,
+    // the skill's cycle (version 11, skillCycleOf): ticks off the skill, ticks off the skill with room for SP, the SP
+    // gained on those ticks (read from spTotal, never through a hook), attacks off the skill, and the last tick's state
+    offTicks: 0, chargeTicks: 0, spGained: 0, offAttacks: 0, lastSp: null, lastActive: false,
   };
   const until = new Map();
   b.on('statusApplied', (c) => {
@@ -1105,6 +1119,7 @@ function watch(b, getOp, { displace = false } = {}) {
     const op = getOp();
     if (!op || c?.attacker !== op) return;
     w.attacks++;
+    if (!(op.skill?.active && op.skill.kind !== 'passive')) w.offAttacks++;
     const t = Array.isArray(c.targets) ? c.targets[0] : null;
     if (t && t.side !== 'ally' && !(op.blocking?.length) && Math.hypot(num(t.x) - num(op.x), num(t.y) - num(op.y)) > 1.5) w.rangedUnblocked++;
   }, { priority: -9000, owner: 'prts-unit-profile' });
@@ -1134,8 +1149,22 @@ function watch(b, getOp, { displace = false } = {}) {
     w.ticks++;
     const sk = op?.skill;
     if (!sk) return;
-    if (sk.active && sk.kind !== 'passive') w.activeTicks++;
-    if (w.firstCast == null && (num(sk.activations) > 0 || (sk.active && sk.kind !== 'passive'))) w.firstCast = b.time;
+    const active = !!(sk.active && sk.kind !== 'passive');
+    if (active) w.activeTicks++;
+    if (w.firstCast == null && (num(sk.activations) > 0 || active)) w.firstCast = b.time;
+    // SP gained off the skill (skills.js gainSp: none while a timed skill runs; none once every charge is full): only on
+    // a tick that is off the skill and was off it before, so an activation's drop is never read as a gain
+    const sp = num(sk.spTotal);
+    const room = num(sk.charges) < Math.max(1, num(sk.maxCharges));
+    if (!active && op.alive && op.deployed) {
+      w.offTicks++;
+      if (room && !w.lastActive) {
+        w.chargeTicks++;
+        if (w.lastSp != null && sp > w.lastSp) w.spGained += sp - w.lastSp;
+      }
+    }
+    w.lastSp = sp;
+    w.lastActive = active;
   };
   w.skill = () => {
     const sk = getOp()?.skill;
@@ -1149,9 +1178,36 @@ function watch(b, getOp, { displace = false } = {}) {
     return {
       state, casts, firstCast: w.firstCast, uptime: w.ticks > 0 ? w.activeTicks / w.ticks : 0,
       spEnd: num(sk?.spTotal ?? sk?.sp), spCost: num(sk?.spCost),
+      cycle: skillCycleOf(sk, w, casts),
     };
   };
   return w;
+}
+
+/**
+ * Version 11: the skill's cycle as one probe saw it, what a refund of SP on skill end changes (botPrtsSkillUptime.js):
+ * the sim kind (skills.js: duration / ammo / toggle / instant / charges / passive), SP type, SP cost and charges, the
+ * official manual flag (skills.js `manual`: automatic casts of a MANUAL skill wait AUTO_OP_COOLDOWN), whether the cast
+ * is the unit's next attack (SkillSpec `attack`), the seconds active per cast (a timed skill), the SP gained per second
+ * off the skill while it had room (its natural charge rate, whatever its SP type), attacks per second off the skill,
+ * and the window share in skill. Null without a skill.
+ */
+function skillCycleOf(sk, w, casts) {
+  if (!sk || sk.noSkill) return null;
+  const timed = sk.kind === 'duration' || sk.kind === 'ammo' || sk.kind === 'toggle';
+  return {
+    kind: sk.kind,
+    spType: sk.spType,
+    cost: num(sk.spCost),
+    charges: Math.max(1, num(sk.maxCharges)),
+    manual: sk.manual ? 1 : 0,
+    castAttack: sk.spec?.attack ? 1 : 0,
+    dur: timed && casts > 0 ? (w.activeTicks * TICK) / casts : null,
+    spRate: w.chargeTicks > 0 ? w.spGained / (w.chargeTicks * TICK) : null,
+    atkRate: w.offTicks > 0 ? w.offAttacks / (w.offTicks * TICK) : null,
+    uptime: w.ticks > 0 ? w.activeTicks / w.ticks : 0,
+    casts,
+  };
 }
 
 /** One rung of the hold ladder (header). */
@@ -2690,6 +2746,7 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
   const summonDmg = area ? Object.values(area.bySummon).reduce((n, v) => n + v, 0) : 0;
   const stWin = single ? Math.max(1, seconds - single.t0) : 1;
   const supWin = support ? Math.max(1, seconds - support.t0) : 1;
+  const supUp = num(support?.skill?.uptime);
   // the skill as the probe that let it run most shows it: a hurt-SP skill charges only where it is hit (blocking, or in
   // the hold ladder), a heal-triggered one only fires beside the hurt allies
   const skill = [deal?.skill, first?.skill, support?.skill].filter(Boolean)
@@ -2741,6 +2798,12 @@ export function prtsUnitProfile(m, chessId, { elite = false, round = 1, diy = nu
     stTtk: single?.single?.firstKillAt != null ? single.single.firstKillAt - single.t0 : null,
     stTarget: single?.single ? { key: single.single.key, hp: single.single.hp } : null,
     hps: support ? support.heal / supWin : 0,
+    // version 11: the heal per second of skill time and of the rest, on the support probe's own skill share
+    hpsInSkill: support && supUp > 0 ? support.healInSkill / (supWin * supUp) : 0,
+    hpsOutSkill: support && supUp < 1 ? (support.heal - support.healInSkill) / (supWin * (1 - supUp)) : 0,
+    // version 11: the cycle of the skill in the damage reading's probe (`area`: the one dpsInSkill / dpsOutSkill come
+    // from; watch skillCycleOf), what an SP refund on skill end is read against (botPrtsSkillUptime.js)
+    skillCycle: area?.skill?.cycle ?? null,
     summonHps: support ? Object.values(support.bySummon).reduce((n, v) => n + v, 0) / supWin : 0,
     holdShare: first ? clamp01((end - first.t0) / Math.max(1, seconds - first.t0)) : 0,
     stopShare: first && first.spawned > 0 ? Math.max(0, 1 - first.leaks / first.spawned) : 0,

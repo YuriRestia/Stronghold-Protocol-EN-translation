@@ -15,6 +15,7 @@ import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
 import { prtsLpDanger } from './botPrtsRoles.js';
+import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 
 /** Garrison eventType → the event the reader names (effectsMeta.js GARRISON_HOOK). */
@@ -484,7 +485,9 @@ export function allianceGainFor(m, ps, ctx, id, bondId, opts = {}) {
 // the damage kinds are turned into a multiplier: ATK +% (summed over alliances, the sim's direct-multiply percentages
 // add: support directMods, server/sim/constants.js:318 DIRECT_BONUS_STACKING 'add'), attack speed points (attack rate ×
 // (100 + Σ) / 100 from a base of 100, capped at 600: server/sim/units.js:6-7, 160, 172), damage multipliers (multiply),
-// and an arts-taken debuff (on the unit's arts share of its damage, profile `split`). This is first order: it ignores
+// an arts-taken debuff (on the unit's arts share of its damage, profile `split`), and SP refunded by chance on the unit's
+// own skill end as the extra damage of its added skill uptime (`spMul`, UV28: botPrtsSkillUptime.js on the unit's
+// measured skill cycle; on a table without that cell it stays not valued). This is first order: it ignores
 // the target's DEF / RES (ATK is not damage one for one), the unit's other bonuses (a +12 ASPD on a unit already at
 // +100 is worth less), and how much of its damage is skill damage that does not follow attack speed.
 // Not valued (cover null): effects on an event of the battle with a duration (skill start, deploy, ammo used, a
@@ -658,7 +661,7 @@ function conditionCover(m, gd, bb, e, u, field, members, layers, count, assume) 
  */
 export function allianceReceived(m, ps, ctx, id, bondId, { joining = false, assume = null } = {}) {
   const gd = ctx?.gd || gdOf(m, ps);
-  const parts = { atkPct: 0, aspd: 0, dmgMul: 1, artsMul: 1 };
+  const parts = { atkPct: 0, aspd: 0, dmgMul: 1, artsMul: 1, spMul: 1 };
   const out = { bondId, tier: 0, layers: ps.layers?.[bondId] ?? 0, parts, effects: [], artsShare: 0 };
   const r = allianceRow(bondId);
   const bond = gd.bond(bondId);
@@ -672,7 +675,10 @@ export function allianceReceived(m, ps, ctx, id, bondId, { joining = false, assu
   const member = receivesAsMember(gd, ps, u.rec, bondId);
   const bb = bond.bb || {};
   const L = out.layers;
-  out.artsShare = artsShareOf(roundRow(m, gd, id));
+  const row = roundRow(m, gd, id);
+  out.artsShare = artsShareOf(row);
+  // UV28: the unit's measured skill cycle (null on a table without it: a refund on skill end stays not valued)
+  const cycle = skillCycleFacts(row);
   const read = r.effects.map((e, index) => {
     const on = e.tier <= tier && e.valued;
     const wide = e.params?.wide ? L >= num(bb[e.params.wide], Infinity) : false;
@@ -688,7 +694,9 @@ export function allianceReceived(m, ps, ctx, id, bondId, { joining = false, assu
       const items = assume?.items != null ? Array(assume.items).fill('') : u.items;
       value = items.reduce((s, it) => s + num(bb[e.base]) + (/_b$/.test(it) ? num(bb[e.params.golden]) : 0), 0);
     }
-    const cover = reaches ? conditionCover(m, gd, bb, { ...e, bondId }, u, field, members, L, count, assume) : 0;
+    let cover = reaches ? conditionCover(m, gd, bb, { ...e, bondId }, u, field, members, L, count, assume) : 0;
+    // a refund on the unit's own skill end holds at every cast; how often it casts is the uptime model's (below)
+    if (reaches && cover == null && cycle && isSkillEndRefund(e)) cover = 1;
     return { index, kind: e.kind, reach: e.reach, form: e.form, value, cover, reaches, replaces: e.replaces };
   });
   // an effect that takes another's place holds for its own cover; the replaced one keeps the rest
@@ -704,14 +712,37 @@ export function allianceReceived(m, ps, ctx, id, bondId, { joining = false, assu
     else if (x.kind === 'dmgMul' && x.form === 'mul') parts.dmgMul *= 1 + x.cover * (x.value - 1);
     else if (x.kind === 'artsTaken' && x.form === 'mul') parts.artsMul *= 1 + x.cover * (x.value - 1);
   }
+  // UV28: every refund roll that reaches the unit together (the sim rolls each effect on its own:
+  // server/sim/content/bonds/addon/battle.js:548-561), as the extra damage its added skill uptime gives
+  if (cycle) {
+    const rolls = refundRolls(read.filter((x) => x.reaches && x.cover > 0), {
+      shareOf: (x) => x.cover,
+      valueOf: (x) => x.value,
+      spOf: (x) => num(bb[r.effects[x.index].params?.sp]),
+    });
+    if (rolls.length) {
+      out.spUptime = skillUptimeGain(cycle, rolls);
+      parts.spMul = 1 + num(out.spUptime?.damage);
+    }
+  }
   out.effects = read;
   return out;
+}
+
+/** Battle events that are the receiver's own skill end (botPrtsAllianceTable.js STACK_TRIGGERS). */
+const SKILL_END_EVENTS = Object.freeze(['memberSkillEnd', 'skillEnd']);
+
+/** A table effect that refunds SP by chance on the receiver's skill end (UV28, botPrtsSkillUptime.js). */
+function isSkillEndRefund(e) {
+  return e.kind === 'sp' && e.form === 'prob' && e.condition?.type === 'onEvent'
+    && SKILL_END_EVENTS.includes(e.condition.event);
 }
 
 /** The damage multiplier of summed alliance parts on a unit with arts share `arts` (see the header above). */
 function damageMulOf(parts, arts) {
   const aspd = Math.min(ASPD_MAX, ASPD_BASE + parts.aspd) / ASPD_BASE;
-  return (1 + parts.atkPct) * aspd * parts.dmgMul * (1 + arts * (parts.artsMul - 1));
+  const sp = num(parts.spMul, 1);
+  return (1 + parts.atkPct) * aspd * parts.dmgMul * (1 + arts * (parts.artsMul - 1)) * sp;
 }
 
 /**
@@ -722,7 +753,7 @@ function damageMulOf(parts, arts) {
  */
 export function allianceDamageMul(m, ps, ctx, id, { joining = false, assume = null } = {}) {
   const gd = ctx?.gd || gdOf(m, ps);
-  const sum = { atkPct: 0, aspd: 0, dmgMul: 1, artsMul: 1 };
+  const sum = { atkPct: 0, aspd: 0, dmgMul: 1, artsMul: 1, spMul: 1 };
   const byBond = {};
   const bonds = new Set(Object.keys(ps.bonds || {}));
   if (joining) for (const b of gd.chess(id)?.bonds || []) bonds.add(b);
@@ -732,11 +763,12 @@ export function allianceDamageMul(m, ps, ctx, id, { joining = false, assume = nu
     if (r.tier < 1) continue;
     arts = r.artsShare;
     const p = r.parts;
-    if (p.atkPct || p.aspd || p.dmgMul !== 1 || p.artsMul !== 1) byBond[b] = p;
+    if (p.atkPct || p.aspd || p.dmgMul !== 1 || p.artsMul !== 1 || p.spMul !== 1) byBond[b] = p;
     sum.atkPct += p.atkPct;
     sum.aspd += p.aspd;
     sum.dmgMul *= p.dmgMul;
     sum.artsMul *= p.artsMul;
+    sum.spMul *= p.spMul;
   }
   return { mul: damageMulOf(sum, arts), byBond };
 }

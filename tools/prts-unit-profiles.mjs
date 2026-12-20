@@ -208,7 +208,30 @@ export const COLS = Object.freeze([
   'skillState', 'casts', 'firstCast', 'uptime',
   'conditions', 'supplied', 'suppliesStatus', 'suppliesElement', 'bursts',
   'answers', 'jobs',
+  // version 11 (added last, so an older table's column indices stay valid)
+  'skillCycle', 'hpsInSkill', 'hpsOutSkill',
 ]);
+
+/**
+ * The skill cycle cell (version 11; botPrtsUnitProfile.js skillCycleOf of the damage reading's probe): its numbers
+ * rounded, null without a skill.
+ */
+function cycleCell(c) {
+  if (!c) return null;
+  return {
+    kind: c.kind,
+    spType: c.spType,
+    cost: c.cost,
+    charges: c.charges,
+    manual: c.manual,
+    castAttack: c.castAttack,
+    dur: round2(c.dur),
+    spRate: round4(c.spRate),
+    atkRate: round4(c.atkRate),
+    uptime: round4(c.uptime),
+    casts: c.casts,
+  };
+}
 
 /** One table row of a profile (COLS order). */
 function rowOf(p, band, elite, P) {
@@ -275,6 +298,8 @@ function rowOf(p, band, elite, P) {
     p.supplies.bursts,
     Object.fromEntries(Object.entries(ans).map(([k, v]) => [k, round2(v)])),
     Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, round2(v)])),
+    // version 11: the damage reading's skill cycle and the heal per second in / out of skill
+    cycleCell(p.skillCycle), round2(p.hpsInSkill), round2(p.hpsOutSkill),
   ];
 }
 

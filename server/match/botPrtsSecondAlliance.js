@@ -24,8 +24,13 @@
 //      core members it shares, "bridges", plus the fewest outsiders: members that are not core members; one more
 //      outsider when that one is the stack source a stack milestone needs), its benefit to the centerpiece at its
 //      projected stacks, by kind:
-//        atk / aspd / dmgMul / artsTaken / sp   first order, ATK and attack speed with diminishing returns over what the
+//        atk / aspd / dmgMul / artsTaken        first order, ATK and attack speed with diminishing returns over what the
 //                                               core already gives of the same kind (UV19);
+//        sp                                     SP refunded on skill end as skill uptime (UV28): the rolls that reach a
+//                                               unit (members, everyone at a milestone) on its measured skill cycle,
+//                                               extra time in skill × its damage in skill less out of it, a cast skill's
+//                                               extra casts × its damage per cast (botPrtsSkillUptime.js); on a table
+//                                               without the cycle cell, the extra casts on its skill share as before;
 //        penetrate                              DEF / RES ignore as the damage ratio of each carrier's measured damage
 //                                               curve at the lowered DEF / RES of the coming wave and the match's boss
 //                                               leader (UV26);
@@ -49,14 +54,15 @@
 // Not valued (the table writes them down; listed in the docs): the devour chain and other `valued: false` effects, timed
 // effects on an event of the battle other than SP on skill end, a timed buff on deploy made longer by redeploys, HP, DEF
 // and damage taken (survival is the needs reading's job), revives as survival, summons, control, true damage, the refresh
-// economy, a trait granted to another operator that fires on its deploy. A first-order reading: it ignores how skills
-// scale.
+// economy, a trait granted to another operator that fires on its deploy, healing a refund adds (botPrtsSkillUptime.js
+// reads it; survival is the needs reading's). A first-order reading: it ignores how skills scale.
 
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { NEED_JOB_WORTH } from './botPrtsEconomy.js';
 import { gdOf, isBondBlocked, ownedBandSummary, topBondThreshold } from './botPrtsMacro.js';
 import { prtsRedeployProbe } from './botPrtsRedeploy.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
+import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import {
   deployStackTraits,
   eventFunds,
@@ -125,6 +131,9 @@ function unitFacts(m, gd, id, owned) {
     vsRes: Array.isArray(row?.vsRes) ? row.vsRes : null,
     flat: num(row?.flatPerSec),
     bonds: rec?.bonds || [],
+    // the skill's measured cycle and its output in and out of skill (UV28, botPrtsSkillUptime.js); null on a table
+    // without the version 11 cell
+    cycle: skillCycleFacts(row),
   };
 }
 
@@ -511,6 +520,39 @@ function kindGain(e, v, u, x) {
   return 0;
 }
 
+/** A table effect that refunds SP on skill end by chance (kind 'sp', form 'prob'): read per unit by refundGain. */
+const isRefund = (e) => e.kind === 'sp' && e.form === 'prob';
+
+/**
+ * UV28: what every SP refund effect of alliance row `row` at `tier` gives unit `u` together: { damage (relative gain),
+ * casts (extra casts over its casts without), read ('uptime' | 'casts' | null: no roll reaches it) }. With the unit's
+ * measured skill cycle (unitFacts `cycle`; botPrtsSkillUptime.js skillUptimeGain): the rolls that reach it (reach ×
+ * condition at the projected stacks, each effect one roll as the sim rolls it: addon/battle.js:548-561) as extra time in
+ * skill × its output gap in and out of skill. Without one (a table older than version 11): the reading before UV28, each
+ * effect as the extra casts it buys on the unit's skill share (kindGain, spExtra).
+ */
+function refundGain(row, tier, u, x, replacedFor) {
+  const list = [];
+  row.effects.forEach((e, i) => {
+    if (e.valued && e.tier <= tier && isRefund(e) && !replacedFor(i, u)) list.push(e);
+  });
+  const shareOf = (e) => effectReach(e, u, x) * effectCover(e.condition || { type: 'none' }, x, u);
+  const rolls = refundRolls(list, {
+    shareOf,
+    valueOf: (e) => valueAt(x.bb, e, x.layers),
+    spOf: (e) => num(x.bb[e.params?.sp]),
+  });
+  if (!rolls.length) return { damage: 0, casts: 0, read: null };
+  const model = skillUptimeGain(u.cycle, rolls);
+  if (model) return { damage: model.damage, casts: model.casts, read: 'uptime' };
+  let damage = 0;
+  for (const e of list) {
+    const v = valueAt(x.bb, e, x.layers);
+    if (v != null) damage += shareOf(e) * kindGain(e, v, u, x);
+  }
+  return { damage, casts: damage / Math.max(u.skill, 1e-9), read: 'casts' };
+}
+
 /** Extra casts a chance `p` of `sp` SP on each skill end buys a skill of SP cost `cost` (at most double). */
 function spExtra(p, sp, cost) {
   if (!(cost > 0) || !(p * sp > 0)) return 0;
@@ -711,6 +753,8 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
       econFunds += rep.fundsPerPrep;
       return;
     }
+    // SP refunded on skill end: every such effect of the alliance read together per unit, below (UV28)
+    if (isRefund(e)) return;
     if (v == null) return;
     for (const u of units) {
       if (replacedFor(i, u)) continue;
@@ -722,9 +766,24 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
       }
       parts.damage += u.deals * g;
       addKind(c.type === 'relocated' ? 'deploy' : e.kind, u.deals * g * NEED_JOB_WORTH);
-      if (e.kind === 'sp' && u.bonds.includes(cp.focus)) coreSp += u.casts * g / Math.max(u.skill, 1e-9);
     }
   });
+  // UV28: the refund rolls that reach each unit (members, or everyone at a milestone: the table's reach and condition
+  // at the projected stacks), as skill uptime on its measured cycle, else as extra casts (refundGain); kind 'sp'
+  parts.spUptime = 0;
+  parts.spCasts = 0;
+  for (const u of units) {
+    const r = refundGain(row, tier, u, x, replacedFor);
+    if (r.read) parts[r.read === 'uptime' ? 'spUptime' : 'spCasts']++;
+    if (!(r.damage > 0) && !(r.casts > 0)) continue;
+    if (ownGain.has(u.id)) {
+      ownGain.set(u.id, ownGain.get(u.id) + r.damage);
+      continue;
+    }
+    parts.damage += u.deals * r.damage;
+    addKind('sp', u.deals * r.damage * NEED_JOB_WORTH);
+    if (u.bonds.includes(cp.focus)) coreSp += u.casts * r.casts;
+  }
   // more casts of core members raise the core's own skill-start effect in proportion (its share of their damage)
   if (coreSp > 0 && cp.supply.events.includes('memberSkillStart')) {
     const casts = cp.carriers.reduce((s, u) => s + u.casts, 0);
