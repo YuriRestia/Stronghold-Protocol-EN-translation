@@ -740,9 +740,11 @@ test('PRTS native placement: token pieces respect summonRange and summonExcluded
   }
 });
 
-test('PRTS placement cleanup: no planLayoutSteps import/calls and wave rehearsals carry native lay2 candidates without legacy labels (LAY3)', () => {
+test('PRTS placement cleanup: no planLayoutSteps or legacy boss helper references and wave rehearsals carry native lay2 candidates without legacy labels (LAY3)', () => {
   const src = readFileSync(new URL('../../server/match/botPrtsPlacement.js', import.meta.url), 'utf8');
-  assert.equal(/\bplanLayoutSteps\b/.test(src), false, 'botPrtsPlacement.js has no planLayoutSteps references');
+  for (const name of ['planLayoutSteps', 'leaderChainPlan', 'leaderHoldPlansSteps', 'devourFeedSteps']) {
+    assert.equal(new RegExp(`\\b${name}\\b`).test(src), false, `botPrtsPlacement.js has no ${name} references`);
+  }
 
   for (const stepsFn of [prtsArrangeSteps, prtsNormalSustainArrangeSteps]) {
     const h = makeMatch({

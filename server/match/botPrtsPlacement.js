@@ -6,13 +6,10 @@
 import {
   airflowAtkMul,
   createRehearsalSteps,
-  devourFeedSteps,
   effDps,
   fieldModel,
   LAYOUT_PARAMS,
   LayoutPlan,
-  leaderChainPlan,
-  leaderHoldPlansSteps,
   LEGACY_PREP_ACTIONS,
   PLAN_DIRS,
   positionPlanSteps,
@@ -99,6 +96,222 @@ const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
 const FA_STRIKE_SAFE = 0.5;
 const STRIKE_DPS_FLOOR = 150;
+const FA_FEED_PLANS = 2;
+
+/** The boss-round wave of a player's group and its side ('L' | 'R'), or null (Match.bossGroupOf). */
+function prtsBossWaveOf(m, ps) {
+  const g = typeof m.bossGroupOf === 'function' ? m.bossGroupOf(ps) : null;
+  return g && g.wave ? { wave: g.wave, side: g.side } : null;
+}
+
+/** True when the Final Assault leader of the seat's boss field has a blink skill in its data. */
+function prtsLeaderBlinks(m, ps) {
+  const g = prtsBossWaveOf(m, ps);
+  const sp = g && Array.isArray(g.wave.spawns) ? g.wave.spawns.find((s) => s && s.tag === 'boss') : null;
+  const er = sp ? gdOf(m, ps).enemy(sp.enemyKey) : null;
+  return !!er && Array.isArray(er.skills) && er.skills.some((s) => s && s.prefabKey === 'blink');
+}
+
+/**
+ * Native PRTS boss-round candidate: places blockers on consecutive melee tiles of the leader's route where it passes
+ * most (its loop), facing the way it comes, and re-aims every other unit at those tiles. Ties keep `base`'s tile and
+ * facing.
+ */
+function prtsLeaderChainPlan(m, ps, chosen, base) {
+  if (m.wave || m.round !== m.gd.bossRound || !prtsBossWaveOf(m, ps) || !base) return null;
+  const model = fieldModel(m, ps);
+  const lead = model.routes.find((rt) => !rt.fly && rt.dwell > 0);
+  if (!lead || lead.tiles.length < 2) return null;
+  const pgd = gdOf(m, ps);
+  const deployMap = ps.deployMap();
+  const recs = new Map(chosen.map((p) => [
+    p.uid,
+    p.kind === 'chess' ? rangeRec(ps, pgd.chess(p.id)) : (p.kind === 'token' ? pgd.token(p.id) : null),
+  ]));
+  const classOf = (p) => (p.kind === 'chess' ? placeClass(ps, pgd.chess(p.id)) : positionClass(recs.get(p.uid)));
+  const melee = new Set(legalTiles(deployMap, 'melee').map(([r, c]) => tileKey(r, c)));
+  const visits = new Map();
+  for (const k of lead.tiles) {
+    visits.set(k, (visits.get(k) || 0) + 1);
+  }
+  const order = [];
+  for (const k of lead.tiles) {
+    if (melee.has(k) && !order.includes(k)) order.push(k);
+  }
+  const blockers = chosen.filter((p) => p.kind === 'chess' && isBlockerRec(recs.get(p.uid)) && classOf(p) !== 'ranged');
+  const n = Math.min(blockers.length, order.length);
+  if (!n) return null;
+  let bestAt = 0;
+  let best = -1;
+  for (let i = 0; i + n <= order.length; i++) {
+    const v = order.slice(i, i + n).reduce((s, k) => s + visits.get(k), 0);
+    if (v > best) {
+      best = v;
+      bestAt = i;
+    }
+  }
+  const chain = order.slice(bestAt, bestAt + n);
+  const facing = (key) => {
+    const i = lead.tiles.indexOf(key);
+    const prev = lead.tiles[Math.max(0, i - 1)];
+    const [r, c] = parseKey(key);
+    const [pr, pc] = parseKey(prev);
+    return pr > r ? 'UP' : pr < r ? 'DOWN' : pc < c ? 'LEFT' : 'RIGHT';
+  };
+  const plan = new LayoutPlan();
+  const taken = new Set();
+  const put = (p, key, dir) => {
+    plan.set(p.uid, key);
+    plan.dirs.set(p.uid, dir);
+    taken.add(key);
+  };
+  blockers.slice(0, n).forEach((p, i) => put(p, chain[i], facing(chain[i])));
+  const want = new Set(chain);
+  for (const p of chosen) {
+    if (plan.has(p.uid)) continue;
+    const rec = recs.get(p.uid);
+    let pick = null;
+    let score = -1;
+    if (rec) {
+      for (const [r, c] of legalTiles(deployMap, classOf(p))) {
+        const key = tileKey(r, c);
+        if (taken.has(key)) continue;
+        for (const dir of PLAN_DIRS) {
+          const u = buildUnitSnapshot(rec, key, r, c, dir, model);
+          const hit = [...u.cover].filter((k) => want.has(k)).length;
+          const v = hit * 2 + (base.get(p.uid) === key && base.dirOf(p.uid) === dir ? 1 : 0);
+          if (v > score) {
+            score = v;
+            pick = [key, dir];
+          }
+        }
+      }
+    }
+    if (!pick) {
+      const key = base.get(p.uid);
+      if (!key || taken.has(key)) return null;
+      pick = [key, base.dirOf(p.uid)];
+    }
+    put(p, pick[0], pick[1]);
+  }
+  return plan;
+}
+
+/**
+ * Native PRTS hold candidates against a walking leader whose data includes a blink skill: places blockers (highest
+ * block count first) packed or spaced near the leader route's dead-end checkpoint, then arranges the remaining units
+ * with `prtsPlanLayoutSteps` targeting those tiles and their path neighbours.
+ */
+function* prtsLeaderHoldPlansSteps(m, ps, chosen) {
+  if (m.wave || m.round !== m.gd.bossRound || !prtsLeaderBlinks(m, ps)) return [];
+  const pgd = gdOf(m, ps);
+  const model = fieldModel(m, ps);
+  const lead = model.routes.find((rt) => !rt.fly && rt.lead);
+  if (!lead || lead.tiles.length < 3) return [];
+  const T = lead.tiles;
+  const ends = [];
+  for (let i = 1; i + 1 < T.length; i++) {
+    if (T[i - 1] === T[i + 1] && !ends.includes(T[i])) ends.push(T[i]);
+  }
+  if (!ends.length) return [];
+  const deployMap = ps.deployMap();
+  const melee = new Set(legalTiles(deployMap, 'melee').map(([r, c]) => tileKey(r, c)));
+  const recs = new Map(chosen.map((p) => [
+    p.uid,
+    p.kind === 'chess' ? rangeRec(ps, pgd.chess(p.id)) : (p.kind === 'token' ? pgd.token(p.id) : null),
+  ]));
+  const classOf = (p) => (p.kind === 'chess' ? placeClass(ps, pgd.chess(p.id)) : positionClass(recs.get(p.uid)));
+  const blockCnt = (p) => recs.get(p.uid)?.stats?.blockCnt ?? 1;
+  const blockers = chosen
+    .filter((p) => p.kind === 'chess' && isBlockerRec(recs.get(p.uid)) && classOf(p) !== 'ranged')
+    .sort((a, b) => blockCnt(b) - blockCnt(a) || a.uid - b.uid);
+  if (!blockers.length) return [];
+  const adj = new Map();
+  for (let i = 0; i + 1 < T.length; i++) {
+    if (T[i] === T[i + 1]) continue;
+    if (!adj.has(T[i])) adj.set(T[i], new Set());
+    if (!adj.has(T[i + 1])) adj.set(T[i + 1], new Set());
+    adj.get(T[i]).add(T[i + 1]);
+    adj.get(T[i + 1]).add(T[i]);
+  }
+  const dist = new Map([[ends[0], 0]]);
+  const queue = [ends[0]];
+  while (queue.length) { // loop-cap: the path's tiles
+    const k = queue.shift();
+    for (const n of adj.get(k) || []) {
+      if (!dist.has(n)) {
+        dist.set(n, dist.get(k) + 1);
+        queue.push(n);
+      }
+    }
+  }
+  const near = [...dist.keys()]
+    .filter((k) => melee.has(k))
+    .sort((a, b) => dist.get(a) - dist.get(b) || T.indexOf(a) - T.indexOf(b));
+  const facing = (key) => {
+    const i = T.indexOf(key);
+    const prev = T[Math.max(0, i - 1)];
+    const [r, c] = parseKey(key);
+    const [pr, pc] = parseKey(prev);
+    return pr > r ? 'UP' : pr < r ? 'DOWN' : pc < c ? 'LEFT' : 'RIGHT';
+  };
+  const out = [];
+  for (const spaced of [false, true]) {
+    const chain = (spaced ? near.filter((k) => dist.get(k) % 2 === 0) : near).slice(0, blockers.length);
+    if (!chain.length) continue;
+    const plan = new LayoutPlan();
+    blockers.slice(0, chain.length).forEach((p, i) => {
+      plan.set(p.uid, chain[i]);
+      plan.dirs.set(p.uid, facing(chain[i]));
+    });
+    const hold = new Set(chain);
+    for (const k of chain) {
+      for (const n of adj.get(k) || []) hold.add(n);
+    }
+    const sub = yield* prtsPlanLayoutSteps(
+      m,
+      ps,
+      chosen.filter((p) => !plan.has(p.uid)),
+      { ...LAYOUT_PARAMS, roadPenalty: 0, body: FA_BODY_WEIGHT, holdTiles: hold },
+      { occupied: new Set(chain) },
+    );
+    for (const [uid, key] of sub) {
+      plan.set(uid, key);
+      plan.dirs.set(uid, sub.dirOf(uid));
+    }
+    out.push(plan);
+  }
+  return out;
+}
+
+/**
+ * Native PRTS Final Assault feeding candidates: rates `plans` via `positionPlanSteps` (`feed: true, rate: true`),
+ * rearranges the top two candidates for feed value, copies non-dir metadata, and deduplicates by `planSignature`.
+ */
+function* prtsDevourFeedSteps(m, ps, pieces, plans, ctx) {
+  if (m.wave || m.round !== m.gd.bossRound) return [];
+  const rated = [];
+  for (const plan of plans) {
+    const rate = yield* positionPlanSteps(m, ps, pieces, plan, ctx, { feed: true, rate: true });
+    if (rate != null) rated.push({ plan, rate });
+  }
+  rated.sort((a, b) => b.rate - a.rate);
+  const out = [];
+  const seen = new Set();
+  for (const { plan } of rated) {
+    if (out.length >= FA_FEED_PLANS) break;
+    const fed = yield* positionPlanSteps(m, ps, pieces, plan, ctx, { feed: true });
+    if (!fed) continue;
+    for (const k of Object.keys(plan)) {
+      if (k !== 'dirs') fed[k] = plan[k];
+    }
+    const sig = planSignature(fed);
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(fed);
+  }
+  return out;
+}
 
 function routeCoverage(units) {
   const cover = new Map();
@@ -2492,10 +2705,10 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     }
 
     if (final && m.botRehearsal > 0 && plans.length) {
-      const chain = leaderChainPlan(m, ps, chosen, plans[0]);
+      const chain = prtsLeaderChainPlan(m, ps, chosen, plans[0]);
       if (chain) addPlan(chain, 'leader-chain');
 
-      for (const holdPlan of yield* leaderHoldPlansSteps(m, ps, chosen)) {
+      for (const holdPlan of yield* prtsLeaderHoldPlansSteps(m, ps, chosen)) {
         addPlan(holdPlan, 'leader-hold');
       }
 
@@ -2516,7 +2729,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         if (pos) addPlan(pos, 'position');
       }
       if (plans.length < budget) {
-        for (const variant of yield* devourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
+        for (const variant of yield* prtsDevourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
           addPlan(variant, 'devour-feed');
           if (plans.length >= budget) break;
         }
@@ -3090,7 +3303,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, bodyParams);
   if (basePlan) addPlan(basePlan, 'default');
   if (leadInfo) addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'no-body');
-  if (basePlan) addPlan(leaderChainPlan(m, ps, chosen, basePlan), 'leader-chain');
+  if (basePlan) addPlan(prtsLeaderChainPlan(m, ps, chosen, basePlan), 'leader-chain');
 
   let rehChosen = chosen.slice();
   const known = new Set(rehChosen.map((p) => p.uid));
@@ -3226,7 +3439,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     if (chain) addPlan(chain);
 
     let holdCount = 0;
-    for (const holdPlan of yield* leaderHoldPlansSteps(m, ps, chosen)) {
+    for (const holdPlan of yield* prtsLeaderHoldPlansSteps(m, ps, chosen)) {
       const before = plans.length;
       addPlan(holdPlan);
       if (plans.length > before && ++holdCount >= 2) break;
@@ -3262,7 +3475,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     const st = prtsState(ps);
     const owned = ownedBandSummary(m, ps);
     const devourCtx = { focus: st.focus ?? null, second: st.second ?? null, owned };
-    for (const feedPlan of yield* devourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
+    for (const feedPlan of yield* prtsDevourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
       const before = plans.length;
       addPlan(feedPlan);
       if (plans.length > before) break;
