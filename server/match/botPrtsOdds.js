@@ -7,7 +7,8 @@
 // utilities still imported from bot.js (package 3a moves them to botShared.js). Not wired yet: nothing calls it until
 // package 1c. Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
 
-import { airflowAtkMul, effDps, fieldModel, rangeRec, rangeTiles, routeExposureTiles } from './bot.js';
+import { airflowAtkMul, effDps, fieldModel, rangeRec, rangeTiles } from './bot.js';
+import { prtsRouteExposureTiles } from './botPrtsExposure.js';
 import { basePositionClass, parseKey, pieceDir } from './board.js';
 import { isFlyKey } from './waves.js';
 import { mitigate } from '../sim/attack.js';
@@ -130,6 +131,12 @@ export function prtsBountyKillChance(m, ps, card) {
     units.push(u);
   }
   const { cover, healCover, blockAt } = routeCoverage(units, (u) => u.vs);
-  const exp = routeExposureTiles({ ...route, tileTime }, cover, healCover, blockAt, LAYOUT_PARAMS);
+  const exp = prtsRouteExposureTiles(
+    { ...route, n: 1, tileTime, blockWeight: Math.max(1, e.blockCnt ?? 1) },
+    cover,
+    healCover,
+    blockAt,
+    LAYOUT_PARAMS,
+  );
   return 1 - Math.exp(-exp / (BOUNTY_KILL * hp));
 }

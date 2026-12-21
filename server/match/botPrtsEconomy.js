@@ -3134,7 +3134,8 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
   const free = Math.max(0, ps.shop.freeRefreshes || 0);
   const refreshPrice = Math.max(1, gd.refreshPrice ?? 1);
   const reach = free + Math.floor(Math.max(0, budget) / refreshPrice);
-  const depth = Math.max(0, Math.min(maxDepth, reach, shops ? shops.length : maxDepth));
+  const capped = Math.min(PLAN_MAX_DEPTH, maxDepth);
+  const depth = Math.max(0, Math.min(capped, reach, shops ? shops.length : capped));
   const minBuyScore = full ? 6 : 2;
   const evalOpts = { fillOnly, reserve, boardFull: full, cur: lineup, funds };
   const plan = { horizon: 0, buys: [], total: 0, depth, freezeLook: false };
@@ -3557,13 +3558,17 @@ function planSig(m, ps) {
  * per state; the buy loop passes its own `ctx` and lineup `cur`, built from the same state), or null without
  * foresight (`foresight` defaults to the seat's prtsState(ps).foresight).
  */
-export function prtsCurrentPlan(m, ps, { foresight = null, ctx = null, cur = null } = {}) {
+export function prtsCurrentPlan(m, ps, { foresight = null, ctx = null, cur = null, maxDepth = null } = {}) {
   if (!ps?.shop?.slots) return null;
   if (!(foresight ?? prtsState(ps).foresight !== false)) return null;
-  const sig = planSig(m, ps);
+  const sig = maxDepth == null ? planSig(m, ps) : `${planSig(m, ps)}|d:${maxDepth}`;
   const memo = planMemo.get(ps);
   if (memo?.sig === sig) return memo.plan;
-  const plan = prtsSpendPlan(m, ps, ctx ?? buildContext(m, ps), { reserve: fundsReserveOf(m, ps), cur });
+  const plan = prtsSpendPlan(m, ps, ctx ?? buildContext(m, ps), {
+    reserve: fundsReserveOf(m, ps),
+    cur,
+    ...(maxDepth != null ? { maxDepth } : {}),
+  });
   planMemo.set(ps, { sig, plan });
   return plan;
 }
@@ -3699,7 +3704,11 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     // 3) leaves the funds it holds (`hold`), and the item lines it chose are bought by step 3 on the plan's carrier.
     // (prtsCurrentPlan: the plan of this state, which the paths' hold reads too; its inputs are this loop's)
     const evalOpts = { fillOnly, reserve, boardFull, cur };
-    const plan = foresight ? prtsCurrentPlan(m, ps, { foresight: true, ctx, cur }) : null;
+    const remRefreshes = Math.max(0, maxRefreshes - paidRefreshes) + Math.max(0, ps.shop.freeRefreshes || 0);
+    const maxDepth = !fillOnly && remRefreshes < PLAN_MAX_DEPTH ? remRefreshes : null;
+    const plan = foresight
+      ? prtsCurrentPlan(m, ps, { foresight: true, ctx, cur, ...(maxDepth != null ? { maxDepth } : {}) })
+      : null;
     const hold = plan ? (idx = -1) => prtsPlanHold(m, ps, { idx, plan }) : null;
     const itemHold = plan
       ? (idx) => (plannedOption(plan, idx)?.reads ? Infinity : hold(idx))

@@ -20,9 +20,9 @@ import {
   rangeRec,
   rangeTiles,
   REHEARSAL_VARIANTS,
-  routeExposureTiles,
   runSteps,
 } from './bot.js';
+import { prtsRouteExposureTiles, routeBlockWeights } from './botPrtsExposure.js';
 import {
   basePositionClass,
   FIELD,
@@ -133,13 +133,16 @@ function supportedContactTile(model, units, key, self = null) {
   });
 }
 
-function evalLayoutValue(model, units, params) {
+function evalLayoutValue(model, units, params, routeWeights = null) {
   const { routes } = model;
   const { cover, healCover, blockAt } = routeCoverage(units);
   let total = 0;
 
-  for (const rt of routes) {
-    const exp = routeExposureTiles(rt, cover, healCover, blockAt, params);
+  for (let i = 0; i < routes.length; i++) {
+    const rt = routes[i];
+    const bw = routeWeights?.get(i);
+    const route = bw && bw > 1 ? { ...rt, blockWeight: bw } : rt;
+    const exp = prtsRouteExposureTiles(route, cover, healCover, blockAt, params);
     total += rt.n * (1 - Math.exp(-exp / (params.kill * rt.hp)));
   }
 
@@ -234,6 +237,7 @@ function planSignature(plan) {
 export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { occupied = new Set() } = {}) {
   const gd = gdOf(m, ps);
   const model = fieldModel(m, ps, params.body > 0);
+  const routeWeights = routeBlockWeights(m, gd, model);
   const map = ps.deployMap();
   const infectionTiles = infectionTilesOf(m, ps);
   const recCache = new Map();
@@ -287,10 +291,13 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
 
     let best = null;
     let bestV = -Infinity;
+    let bestLane = -Infinity;
     let bestHigh = null;
     let bestHighV = -Infinity;
+    let bestHighLane = -Infinity;
     let bestRoad = null;
     let bestRoadV = -Infinity;
+    let bestRoadLane = -Infinity;
     let bestSafe = null;
     let bestSafety = -1;
     let bestSafeV = -Infinity;
@@ -312,11 +319,19 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
         seen.add(sig);
 
         units.push(u);
-        const val = evalLayoutValue(model, units, params) + noise;
+        const val = evalLayoutValue(model, units, params, routeWeights) + noise;
         units.pop();
 
-        if (val > bestV) {
+        // Break exact exposure ties using laneScore so corner/blocked tiles never default blindly to PLAN_DIRS[0].
+        let ls = null;
+        const laneOf = () => {
+          if (ls == null) ls = laneScore(model, r0, k, dir);
+          return ls;
+        };
+
+        if (val > bestV + 1e-9 || (Math.abs(val - bestV) <= 1e-9 && laneOf() > bestLane)) {
           bestV = val;
+          bestLane = laneOf();
           best = [k, r, c, dir];
         }
         if (isMedic) {
@@ -341,12 +356,16 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
             bestSafe = [k, r, c, dir];
           }
         }
-        if (preferRoad && model.ground.has(k) && val > bestRoadV) {
+        if (preferRoad && model.ground.has(k)
+          && (val > bestRoadV + 1e-9 || (Math.abs(val - bestRoadV) <= 1e-9 && laneOf() > bestRoadLane))) {
           bestRoadV = val;
+          bestRoadLane = laneOf();
           bestRoad = [k, r, c, dir];
         }
-        if (preferHigh && map.get(k) === 'ranged' && [...u.cover].some((ck) => model.ground.has(ck)) && val > bestHighV) {
+        if (preferHigh && map.get(k) === 'ranged' && [...u.cover].some((ck) => model.ground.has(ck))
+          && (val > bestHighV + 1e-9 || (Math.abs(val - bestHighV) <= 1e-9 && laneOf() > bestHighLane))) {
           bestHighV = val;
+          bestHighLane = laneOf();
           bestHigh = [k, r, c, dir];
         }
       }
@@ -373,13 +392,13 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
     if (supportedContactTile(model, units, key, unit)) continue;
 
     let best = unit;
-    let bestV = evalLayoutValue(model, units, params);
+    let bestV = evalLayoutValue(model, units, params, routeWeights);
     for (const [r, c] of legalTiles(map, placeClass(ps, gd.chess(p.id) || r0))) {
       const k = tileKey(r, c);
       if (taken.has(k) || !model.ground.has(k) || !supportedContactTile(model, units, k, unit)) continue;
       const cand = buildUnitSnapshot(r0, k, r, c, unit.dir, model);
       units[idx] = cand;
-      const v = evalLayoutValue(model, units, params);
+      const v = evalLayoutValue(model, units, params, routeWeights);
       units[idx] = unit;
       if (v >= bestV) {
         best = cand;

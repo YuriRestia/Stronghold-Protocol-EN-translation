@@ -13,8 +13,10 @@ import {
   prtsLayoutRecord,
   prtsNormalSustainArrangeSteps,
   prtsPlanDevour,
+  prtsPlanLayoutSteps,
   prtsRefinedPlans,
 } from '../../server/match/botPrtsPlacement.js';
+import { prtsRouteExposureTiles } from '../../server/match/botPrtsExposure.js';
 import { devourAlliance, devourFactors, devourOfLayout, devourSetup, devourUnits, devourWorth } from '../../server/match/botPrtsDevour.js';
 import { prtsCenterpiece } from '../../server/match/botPrtsSecondAlliance.js';
 import { allianceDamageMul } from '../../server/match/botPrtsTraits.js';
@@ -561,6 +563,62 @@ test('PRTS candidates: Match takes a rehearsal count up to POOL_MAX_CANDIDATES (
   for (const [want, got] of [[6, 6], [8, 8], [12, 12], [40, 40], [99, POOL_MAX_CANDIDATES]]) {
     const h = makeMatch({ mode: 'solo', fake: true, botRehearsal: want });
     assert.equal(h.m.botRehearsal, got, `botRehearsal ${want}`);
+    h.m.dispose();
+  }
+});
+
+test('PRTS route exposure: ground stops at a full blocker, overflows when heavy or crowded, flyers pass through (LAY2)', () => {
+  const params = { hold: 4, secondHold: 0.5, healHold: 0.5, spread: 99 };
+  const route = { tiles: ['0,0', '0,1', '0,2', '0,3'], tileTime: 1, dwell: 0, fly: false, n: 1, blockWeight: 1 };
+  const coverBehind = new Map([['0,3', { g: 100, a: 100 }]]);
+  const coverFront = new Map([['0,0', { g: 100, a: 100 }]]);
+  const coverAtBlocker = new Map([['0,1', { g: 100, a: 100 }]]);
+  const heal = new Map();
+  const fullBlock = new Map([['0,1', 2]]);
+
+  // Full blocker stops single ground enemy (blk 2 >= concurrent 1): tile 0,3 behind it gets 0 exposure.
+  assert.equal(prtsRouteExposureTiles(route, coverBehind, heal, fullBlock, params), 0);
+  // Tile before blocker still receives full walk exposure.
+  assert.equal(prtsRouteExposureTiles(route, coverFront, heal, fullBlock, params), 100);
+  // Blocker tile receives walk + hold exposure (1 + 4 * 2 = 9 s * 100 = 900).
+  assert.equal(prtsRouteExposureTiles(route, coverAtBlocker, heal, fullBlock, params), 900);
+
+  // Heavy enemy (blockWeight 3 > blk 2): heldShare = 2/3, remaining = 1/3 leaks past to 0,3.
+  const heavyExp = prtsRouteExposureTiles({ ...route, blockWeight: 3 }, coverBehind, heal, fullBlock, params);
+  assert.ok(Math.abs(heavyExp - (100 / 3)) < 1e-6, `heavy overflow exposure ${heavyExp}`);
+
+  // Crowded route (n = 9 -> concurrent = 1 + 8*0.25 = 3 > blk 2): 1/3 leaks past to 0,3.
+  const crowdExp = prtsRouteExposureTiles({ ...route, n: 9 }, coverBehind, heal, fullBlock, params);
+  assert.ok(Math.abs(crowdExp - (100 / 3)) < 1e-6, `crowded overflow exposure ${crowdExp}`);
+
+  // Flyers ignore ground blockers and accrue air cover across every tile.
+  const flyExp = prtsRouteExposureTiles({ ...route, fly: true }, coverBehind, heal, fullBlock, params);
+  assert.equal(flyExp, 100);
+});
+
+test('PRTS native placement: front-lane blockers and dealers face incoming ground enemies instead of behind the line (LAY2)', () => {
+  const { h, m, ps } = prepSeat();
+  try {
+    const pool = Object.entries(DATA.chess).filter(([, c]) => c && !c.isGolden && !c.diyFor && c.visible !== false && c.attackKind !== 'heal');
+    const blocker = pool.find(([, c]) => (c.stats?.blockCnt ?? 0) >= 2 && (c.position === 'MELEE' || c.position === 'ALL'));
+    const ranged = pool.filter(([, c]) => c.position === 'RANGED' && (c.rangeGrid?.length || 0) >= 6).slice(0, 2);
+    const chosen = [blocker, ...ranged].filter(Boolean);
+    assert.ok(chosen.length >= 2, 'found blocker and ranged units in data');
+    const pieces = [];
+    for (const [id] of chosen) {
+      const p = give(m, ps, id, 'hand');
+      if (p) pieces.push(p);
+    }
+    assert.ok(pieces.length >= 2, 'placed sample units');
+    const plan = runSteps(prtsPlanLayoutSteps(m, ps, pieces));
+    for (const p of pieces) {
+      const k = plan.get(p.uid);
+      if (k) ps.move(p.uid, { zone: 'board', tile: k, dir: plan.dirs.get(p.uid) || 'RIGHT' });
+    }
+    const rec = prtsLayoutRecord(m, ps, { plans: [plan], best: plan });
+    assert.ok(rec, 'layout record produced');
+    assert.equal(rec.away.length, 0, `expected no unit facing away, got ${JSON.stringify(rec.away)}`);
+  } finally {
     h.m.dispose();
   }
 });

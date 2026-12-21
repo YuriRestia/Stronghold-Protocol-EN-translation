@@ -2425,7 +2425,8 @@ test('Stage 14A-4 merge-first loop keeps bench pairs, R+1 combat sim runs cleanl
     give(h.m, p0, mergePairId, 'hand');
     assert.ok(p0.allChess().length >= p0.deployCap);
 
-    p0.funds = 4;
+    // Leaves refresh budget after the 2g merge so the off-focus T2 pair clears minBuyScore under SP17 arrival-funds valuation.
+    p0.funds = 6;
     p0.shop.frozen = true;
     p0.shop.freeRefreshes = 0;
     p0.shop.slots.fill(null);
@@ -2568,6 +2569,10 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
 
     // 4) Stage 14A-6 prtsBuyLoopSteps does not burn the last 1g on a dead R10 paid refresh with no buyable copy budget.
     h.toPrep(10);
+    // Clear any leftover hand items (e.g. R9 Alliance Coins) so useImmediateConsumables does not raise funds before the 1g check.
+    for (const q of [...p0.hand]) {
+      if (q?.kind === 'item') p0.destroy(q.uid);
+    }
     p0.funds = 1;
     p0.shop.frozen = false;
     p0.shop.freeRefreshes = 0;
