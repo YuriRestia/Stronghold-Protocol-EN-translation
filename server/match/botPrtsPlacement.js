@@ -260,12 +260,9 @@ function* prtsLeaderHoldPlansSteps(m, ps, chosen) {
     const chain = (spaced ? near.filter((k) => dist.get(k) % 2 === 0) : near).slice(0, blockers.length);
     if (!chain.length) continue;
     const plan = new LayoutPlan();
-    const seeded = [];
     blockers.slice(0, chain.length).forEach((p, i) => {
-      const dir = facing(chain[i]);
       plan.set(p.uid, chain[i]);
-      plan.dirs.set(p.uid, dir);
-      seeded.push({ piece: p, key: chain[i], dir });
+      plan.dirs.set(p.uid, facing(chain[i]));
     });
     const hold = new Set(chain);
     for (const k of chain) {
@@ -276,7 +273,7 @@ function* prtsLeaderHoldPlansSteps(m, ps, chosen) {
       ps,
       chosen.filter((p) => !plan.has(p.uid)),
       { ...LAYOUT_PARAMS, roadPenalty: 0, body: FA_BODY_WEIGHT, holdTiles: hold },
-      { occupied: new Set(chain), seeded },
+      { occupied: new Set(chain) },
     );
     for (const [uid, key] of sub) {
       plan.set(uid, key);
@@ -569,7 +566,7 @@ export function* prtsPlanLayoutSteps(
     if (!r0) continue;
 
     const cls = p.kind === 'token' ? positionClass(r0) : placeClass(ps, gd.chess(p.id) || r0);
-    const preferHigh = params.roadPenalty > 0 && cls === 'all' && basePositionClass(r0) === 'melee';
+    const preferHigh = cls === 'all' && basePositionClass(r0) === 'melee';
     const preferRoad = isBlockerRec(r0) && r0.rangeGrid?.length === 1 && r0.rangeGrid[0].every((v) => v === 0);
     const isMedic = isHealerRec(r0);
     const healedNow = new Set(units.filter((u) => u.heal).flatMap((u) => [...u.cover]));
@@ -3315,13 +3312,10 @@ function* buildPrtsLeaderChainSteps(m, ps, chosen) {
 
   const plan = new LayoutPlan();
   const occupied = new Set();
-  const seeded = [];
   blockers.slice(0, n).forEach((p, i) => {
-    const dir = facing(chain[i]);
     plan.set(p.uid, chain[i]);
-    plan.dirs.set(p.uid, dir);
+    plan.dirs.set(p.uid, facing(chain[i]));
     occupied.add(chain[i]);
-    seeded.push({ piece: p, key: chain[i], dir });
   });
 
   const rest = chosen.filter((p) => !plan.has(p.uid));
@@ -3330,7 +3324,7 @@ function* buildPrtsLeaderChainSteps(m, ps, chosen) {
     ps,
     rest,
     { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT, roadPenalty: 0, holdTiles: new Set(chain) },
-    { occupied, seeded },
+    { occupied },
   );
   if (!sub) return null;
   for (const [uid, key] of sub) {
@@ -3379,11 +3373,10 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
 
   const plans = [];
   const seen = new Set();
-  // `kind`: the candidate's label (tagPlan), for the theater's layout record only; the boss path's many generators are
-  // labelled 'boss' unless named here
-  const addPlan = (pl, kind = 'boss') => {
+  // `kind` / `extra`: the candidate's label (tagPlan), for the theater's layout record and R14/R15 traces
+  const addPlan = (pl, kind = 'boss', extra = null) => {
     if (!pl || !pl.size) return;
-    tagPlan(pl, kind);
+    tagPlan(pl, kind, extra);
     const sig = planSignature(pl);
     if (seen.has(sig)) return;
     seen.add(sig);
@@ -3409,14 +3402,14 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         ...bodyParams,
         hold: 6,
         healHold: 3.5,
-      }));
+      }), 'sustain-hold');
     }
 
     if (isGunBossRound(m)) {
-      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'far' }));
-      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'patrol' }));
+      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'far' }), 'decoy-far');
+      addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'patrol' }), 'decoy-patrol');
       if (noTouch && hasChosenSustain) {
-        addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'far', usePrtsRest: true }));
+        addPlan(yield* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams, { edgeMode: 'far', usePrtsRest: true }), 'decoy-sustain');
       }
     }
 
@@ -3437,14 +3430,14 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
           if (altDecoy) {
             altDecoy.lineup = altLineup;
             altDecoy.swaps = healerAlt.swaps;
-            addPlan(altDecoy);
+            addPlan(altDecoy, 'alt-healer-decoy');
           }
         }
         const altMain = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, bodyParams);
         if (altMain) {
           altMain.lineup = altLineup;
           altMain.swaps = healerAlt.swaps;
-          addPlan(altMain);
+          addPlan(altMain, 'alt-healer-main');
         }
         const altHeal = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, {
           ...bodyParams,
@@ -3454,7 +3447,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         if (altHeal) {
           altHeal.lineup = altLineup;
           altHeal.swaps = healerAlt.swaps;
-          addPlan(altHeal);
+          addPlan(altHeal, 'alt-healer-hold');
         }
         for (const q of healerAlt.ins) {
           if (!known.has(q.uid)) {
@@ -3472,21 +3465,21 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       if (altMain) {
         altMain.lineup = altLineup;
         altMain.swaps = alt.swaps;
-        addPlan(altMain);
+        addPlan(altMain, 'alt-dps-main');
       }
       if (isGunBossRound(m)) {
         const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, alt.set, bodyParams, { edgeMode: 'far' });
         if (altDecoy) {
           altDecoy.lineup = altLineup;
           altDecoy.swaps = alt.swaps;
-          addPlan(altDecoy);
+          addPlan(altDecoy, 'alt-dps-decoy');
         }
       }
       const altChain = yield* buildPrtsLeaderChainSteps(m, ps, alt.set);
       if (altChain) {
         altChain.lineup = altLineup;
         altChain.swaps = alt.swaps;
-        addPlan(altChain);
+        addPlan(altChain, 'alt-dps-chain');
       }
       if (m.bossId === 'boss_7' || m.hiddenBossId === 'boss_7') {
         const altColSpread = yield* prtsPlanLayoutSteps(m, ps, alt.set, {
@@ -3496,7 +3489,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         if (altColSpread) {
           altColSpread.lineup = altLineup;
           altColSpread.swaps = alt.swaps;
-          addPlan(altColSpread);
+          addPlan(altColSpread, 'alt-dps-col-spread');
         }
       }
       if (leadInfo?.strike) {
@@ -3509,7 +3502,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         if (altStrike) {
           altStrike.lineup = altLineup;
           altStrike.swaps = alt.swaps;
-          addPlan(altStrike);
+          addPlan(altStrike, 'alt-dps-strike');
         }
       }
       for (const q of alt.ins) {
@@ -3525,17 +3518,17 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       if (addedVariants >= 2) break;
       if (!Object.keys(variant).length) continue;
       const before = plans.length;
-      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }), 'variant', { p: paramsLabel(variant) });
       if (plans.length > before) addedVariants++;
     }
 
     const chain = yield* buildPrtsLeaderChainSteps(m, ps, chosen);
-    if (chain) addPlan(chain);
+    if (chain) addPlan(chain, 'leader-chain-build');
 
     let holdCount = 0;
     for (const holdPlan of yield* prtsLeaderHoldPlansSteps(m, ps, chosen)) {
       const before = plans.length;
-      addPlan(holdPlan);
+      addPlan(holdPlan, 'leader-hold');
       if (plans.length > before && ++holdCount >= 2) break;
     }
 
@@ -3545,33 +3538,33 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         body: FA_BODY_WEIGHT,
         strike: FA_STRIKE_PAIR,
         strikeSafe: FA_STRIKE_SAFE,
-      }));
+      }), 'strike');
     }
 
     addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
       ...bodyParams,
       sameColPenalty: 3.5 * FA_BODY_WEIGHT * STRIKE_DPS_FLOOR,
-    }));
+    }), 'col-spread');
 
     addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
       ...bodyParams,
       spread: 6,
       secondHold: 0.2,
-    }));
+    }), 'spread');
 
     addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
       ...LAYOUT_PARAMS,
       body: FA_BODY_WEIGHT * 0.25,
       hold: 7,
       kill: 2.5,
-    }));
+    }), 'low-body');
 
     const st = prtsState(ps);
     const owned = ownedBandSummary(m, ps);
     const devourCtx = { focus: st.focus ?? null, second: st.second ?? null, owned };
     for (const feedPlan of yield* prtsDevourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
       const before = plans.length;
-      addPlan(feedPlan);
+      addPlan(feedPlan, 'devour-feed');
       if (plans.length > before) break;
     }
   }
@@ -3581,7 +3574,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     for (const variant of REHEARSAL_VARIANTS) {
       if (plans.length >= maxPlans) break;
       if (!Object.keys(variant).length) continue;
-      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }), 'variant', { p: paramsLabel(variant) });
     }
   }
   if (rehChosen.length > chosen.length) {

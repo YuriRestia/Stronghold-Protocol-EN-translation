@@ -11,6 +11,7 @@ import {
   LAYOUT_RECORD_CHARS_MAX,
   prtsArrangeSteps,
   prtsDevourPlan,
+  prtsHiddenCoreArrangeSteps,
   prtsLayoutRecord,
   prtsNormalSustainArrangeSteps,
   prtsPlanDevour,
@@ -852,7 +853,7 @@ test('PRTS native placement: seeded pre-placed blockers let medics pick covering
   }
 });
 
-test('PRTS native placement: preferHigh is disabled when roadPenalty === 0 so all-class melee-base units can take ground holdTiles', () => {
+test('PRTS native placement: preferHigh stays active even when roadPenalty === 0 so all-class melee-base units avoid lethal boss roads', () => {
   const { h, m, ps, model } = prepSeat();
   try {
     const rt = model.routes.filter((r) => !r.fly && r.tiles.length >= 3).sort((a, b) => b.tiles.length - a.tiles.length)[0];
@@ -901,7 +902,7 @@ test('PRTS native placement: preferHigh is disabled when roadPenalty === 0 so al
       [unit],
       { ...LAYOUT_PARAMS, roadPenalty: 0, body: 1000, holdTiles },
     ));
-    assert.equal(zeroPenalty.get(unit.uid), groundKey, 'roadPenalty === 0 disables preferHigh so ground holdTile wins');
+    assert.equal(zeroPenalty.get(unit.uid), highKey, 'roadPenalty === 0 still keeps preferHigh active');
   } finally {
     h.m.dispose();
   }
@@ -1040,4 +1041,23 @@ test('PRTS rehearsal budget: caps R1-R2 at 6 and R3-R5 at 12 under sweep count 4
   }
   const r8 = probeAtRound(8);
   assert.ok(r8.count > 12, `R8 built ${r8.count} plans (expected > 12)`);
+});
+
+test('PRTS boss candidates: prtsHiddenCoreArrangeSteps tags generators explicitly instead of generic boss', () => {
+  const { h, m, p0, gd } = devourSeat(777);
+  try {
+    const bossWave = m.wave;
+    m.round = gd.bossRound;
+    m.wave = null;
+    m.bossId = 'boss_1';
+    m.bossGroupOf = () => ({ wave: bossWave, side: 'L', id: 'g0', players: [p0.playerId] });
+    m.botRehearsal = 16;
+    const job = runSteps(prtsHiddenCoreArrangeSteps(m, p0, { final: true, defer: true }));
+    assert.ok(job && job.plans.length >= 2, 'boss round returned multiple candidates');
+    const kinds = job.plans.map((pl) => pl.label?.k);
+    assert.equal(kinds.includes('boss'), false, `expected no generic 'boss' tag, got: ${kinds.join(', ')}`);
+    assert.ok(kinds.includes('default'), `expected 'default' candidate, got: ${kinds.join(', ')}`);
+  } finally {
+    h.m.dispose();
+  }
 });
