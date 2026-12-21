@@ -401,65 +401,24 @@ test('eco1 fix 6: UV32 tags Investor as economy, enforces payback late, and prio
   }
 });
 
-test('SP14: fundsReserveOf banks 2x capital in healthy R4-R6 preps and releases to 1x at R7 (data-driven)', () => {
-  const { h, gd, p0, field, plainTier } = makeSeat(42014, { round: 1, level: 1, funds: 12, lp: 27, band: 'band_cannot', role: 'hyper' });
+test('SP14: fundsReserveOf keeps 1x interest capital across R1-bossRound and 0 after boss (data-driven)', () => {
+  const { h, gd, p0 } = makeSeat(42014, { round: 1, level: 1, funds: 12, lp: 27, band: 'band_cannot', role: 'hyper' });
   try {
-    const cap = gd.band('band_cannot').buffs.find((b) => b.key === 'coin_carry_over').bb.capital;
-    assert.equal(cap, 5);
+    const buff = gd.band('band_cannot').buffs.find((b) => b.key === 'coin_carry_over').bb;
+    assert.equal(buff.capital, 5);
+    assert.equal(buff.max, 1);
 
     // Non-carry band always returns 0.
     p0.bandId = 'band_justin';
     h.m.round = 5;
     assert.equal(fundsReserveOf(h.m, p0), 0, 'non-carry band keeps no reserve');
 
-    // Carry band round curve in a real harness seat.
+    // Carry band keeps 1x capital (5) across R1..bossRound because interest is capped at max: 1.
     p0.bandId = 'band_cannot';
-    h.m.round = 1;
-    assert.equal(fundsReserveOf(h.m, p0), 0, 'R1 deploys opening board with 0 reserve');
-
-    h.m.round = 2;
-    assert.equal(fundsReserveOf(h.m, p0), cap, 'R2 reserves 1x capital (5)');
-    h.m.round = 3;
-    assert.equal(fundsReserveOf(h.m, p0), cap, 'R3 reserves 1x capital (5)');
-
-    // Healthy R4-R6 with full round-sized board, LP > 14, leaks <= 2 -> bank 2x capital (10).
-    const units = [...plainTier(1), ...plainTier(2)].slice(0, 6);
-    assert.equal(units.length, 6, 'found 6 plain units to field');
-    field(units);
-    assert.equal(p0.board.size, 6, 'all 6 units fielded on board');
-    h.m.lastResults = new Map([[p0.playerId, { leaked: [{ enemyKey: 'e1' }, { enemyKey: 'e2' }] }]]);
-    for (const r of [4, 5, 6]) {
+    for (const r of [1, 2, 3, 4, 5, 6, 7, gd.bossRound]) {
       h.m.round = r;
-      p0.lp = 15;
-      assert.equal(fundsReserveOf(h.m, p0), cap * 2, `healthy R${r} banks 2x capital (10)`);
+      assert.equal(fundsReserveOf(h.m, p0), buff.capital, `R${r} reserves 1x capital (${buff.capital})`);
     }
-
-    // Low LP (<= 14) drops R4-R6 reserve back to 1x capital.
-    h.m.round = 5;
-    p0.lp = 14;
-    assert.equal(fundsReserveOf(h.m, p0), cap, 'low LP (14) in R5 holds 1x capital (5)');
-
-    // Heavy leak (> 2) drops R4-R6 reserve back to 1x capital.
-    p0.lp = 25;
-    h.m.lastResults = new Map([[p0.playerId, { leaked: [{ enemyKey: 'e1' }, { enemyKey: 'e2' }, { enemyKey: 'e3' }] }]]);
-    assert.equal(fundsReserveOf(h.m, p0), cap, 'leaking 3 in R5 holds 1x capital (5)');
-
-    // Under-fielded board (< min(deployCap, round)) drops R4-R6 reserve back to 1x capital.
-    h.m.lastResults = new Map();
-    const removed = [...p0.board.values()][0];
-    p0.sell(removed.uid);
-    h.m.round = 6;
-    assert.equal(p0.board.size, 5);
-    assert.equal(fundsReserveOf(h.m, p0), cap, 'under-fielded R6 (5 < 6) holds 1x capital (5)');
-
-    // R7 releases banked surplus back to 1x capital even when healthy.
-    field([units[0]]);
-    h.m.round = 7;
-    assert.equal(fundsReserveOf(h.m, p0), cap, 'R7 releases back to 1x capital (5)');
-
-    // Boss round keeps 1x capital; R15 (post-boss) returns 0.
-    h.m.round = gd.bossRound;
-    assert.equal(fundsReserveOf(h.m, p0), cap, 'boss round keeps 1x capital (5)');
     h.m.round = gd.bossRound + 1;
     assert.equal(fundsReserveOf(h.m, p0), 0, 'R15 returns 0 reserve');
   } finally {

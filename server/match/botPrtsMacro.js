@@ -1427,13 +1427,8 @@ export function fundsReserveOf(m, ps) {
   const buff = Array.isArray(band?.buffs) ? band.buffs.find((b) => b?.key === 'coin_carry_over') : null;
   const rawCap = Number(buff?.bb?.capital);
   const cap = Number.isFinite(rawCap) && rawCap > 0 ? rawCap : 5;
-  // SP14: Round 1 deploys the opening board; coin carry-over starts from Round 2.
-  if (m.round < 2) return 0;
-  // SP14: bank up to 2x capital during healthy R4-R6 preps for the R7 jump, then release back to 1x at R7.
-  const healthy = (ps.lp ?? 99) > 14
-    && (m.lastResults?.get?.(ps.playerId)?.leaked?.length || 0) <= 2
-    && (ps.board?.size ?? 0) >= Math.min(gd.deployCap ?? 8, m.round);
-  if (m.round >= 4 && m.round <= 6 && healthy) return cap * 2;
+  // data/bands.json coin_carry_over is { capital: 5, interest: 1, max: 1 }: interest caps at 1g total,
+  // so reserving 2x capital in R4-R6 froze dead cash with zero extra interest (sweep 50857179217).
   return cap;
 }
 
