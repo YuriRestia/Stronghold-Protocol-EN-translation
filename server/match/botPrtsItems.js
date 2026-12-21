@@ -22,9 +22,13 @@ import { itemKey } from './gamedata.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 import { morphSlotPolicy, ruleOption } from '../../shared/plugins/rules.js';
 import {
+  bandGrantsMorph,
+  countOwnedEmblemsFor,
+  countOwnedMorphs,
   fundsReserveOf,
   gdOf,
   hasDuckLordLobby,
+  hasFreeBondItem,
   hasInfectionTiles,
   isBondBlocked,
   isHealerRec,
@@ -679,17 +683,19 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
   const st = prtsState(ps);
   const focus = st.focus ?? null;
   const seconds = prtsSecondList(st);
-  const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   const bankReserve = fundsReserveOf(m, ps);
   const counts = copyCountsMap(gd, ps);
   const poolLeftOf = (base) => (typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool)?.left?.(base) ?? 0;
 
-  const hasMorph = ps.allChess().some((c) => (c.items || []).some((it) => gd.item(it.id)?.canGiveBond))
-    || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
+  const morphCount = countOwnedMorphs(gd, ps);
+  const hasMorph = morphCount > 0;
+  const hasHighThreshold = !!focus && topBondThreshold(gd, focus) > (ps.deployCap || gd.deployCap || 8);
+  const hasBridgeAccess = hasMorph || hasFreeBondItem(gd, ps) || bandGrantsMorph(gd, ps.bandId) || hasHighThreshold;
 
   const holdsBondItemFor = (bondId) => [...ps.hand, ...(ps.temp || [])].some(
     (p) => p?.kind === 'item' && !gd.item(p.id)?.canGiveBond && gd.item(p.id)?.giveBondId === bondId
   );
+  const needsAnotherEmblem = (bondId) => !holdsBondItemFor(bondId) || morphCount > countOwnedEmblemsFor(gd, ps, bondId);
 
   let bestSlot = -1;
   let bestPriority = 0;
@@ -713,8 +719,8 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
       if (ps.funds - price >= bankReserve || !bankReserve) priority = 100;
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
       const matchesFocus = rec.giveBondId === focus || (seconds.includes(rec.giveBondId) && hasMorph);
-      if (matchesFocus && (hasMorph || ownEffect === 'band_damaztic' || focus === 'yanShip')
-        && !holdsBondItemFor(rec.giveBondId) && ps.funds - price >= Math.max(bankReserve, 4)) {
+      if (matchesFocus && hasBridgeAccess
+        && needsAnotherEmblem(rec.giveBondId) && ps.funds - price >= Math.max(bankReserve, 4)) {
         priority = 86;
       }
     } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
@@ -821,7 +827,6 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
   const st = prtsState(ps);
   const focus = st.focus ?? null;
   const seconds = prtsSecondList(st);
-  const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   const reserve = fundsReserveOf(m, ps);
   const freeHandCount = countFree(ps.hand);
 
@@ -834,12 +839,14 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
   };
   const hasOffFactionT6Diy = ps.allChess().some(isOffFactionT6Diy);
 
-  const hasMorph = ps.allChess().some((c) => (c.items || []).some((it) => gd.item(it.id)?.canGiveBond))
-    || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
+  const morphCount = countOwnedMorphs(gd, ps);
+  const hasMorph = morphCount > 0;
+  const hasHighThreshold = !!focus && topBondThreshold(gd, focus) > (ps.deployCap || gd.deployCap || 8);
 
   const holdsBondItemFor = (bondId) => [...ps.hand, ...(ps.temp || [])].some(
     (p) => p?.kind === 'item' && !gd.item(p.id)?.canGiveBond && gd.item(p.id)?.giveBondId === bondId
   );
+  const needsAnotherEmblem = (bondId) => !holdsBondItemFor(bondId) || morphCount > countOwnedEmblemsFor(gd, ps, bondId);
 
   const hasEquippedBondItemFor = (bondId) => ps.allChess().some(
     (c) => (c.items || []).some((it) => {
@@ -886,13 +893,13 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
         && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
       if (hasCarrier) priority = 88;
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 5 && m.round <= gd.bossRound) {
-      const hasBridgeReady = hasMorph || hasOffFactionT6Diy || ownEffect === 'band_damaztic' || focus === 'yanShip';
+      const hasBridgeReady = hasMorph || hasOffFactionT6Diy || hasFreeBondItem(gd, ps) || bandGrantsMorph(gd, ps.bandId) || hasHighThreshold;
       const matchesBridge = rec.giveBondId === focus
         || (hasMorph && (seconds.includes(rec.giveBondId)
           || (!!gd.bond(rec.giveBondId)?.isCore && !!ps.bonds?.[rec.giveBondId]?.active)));
       const matchesSpeculative = spareOnly && m.round < gd.bossRound && rec.giveBondId === focus && !hasEquippedBondItemFor(rec.giveBondId);
       const minHandFree = m.round === gd.bossRound && hasOffFactionT6Diy ? 1 : 2;
-      if (freeHandCount >= minHandFree && !holdsBondItemFor(rec.giveBondId) && ps.funds - price >= reserve + 4
+      if (freeHandCount >= minHandFree && needsAnotherEmblem(rec.giveBondId) && ps.funds - price >= reserve + 4
         && ((hasBridgeReady && matchesBridge) || matchesSpeculative)) {
         priority = 84;
       }
@@ -949,7 +956,16 @@ function scoreMorphBridgeTarget(m, ps, piece, targetBond, focus, model) {
   });
   const count = currentBonds[targetBond]?.count || 0;
   const th = gd.bond(targetBond)?.thresholds || [];
-  if (th.includes(count + 1)) score += 30;
+  const maniBondId = pb.find((b) => gd.bond(b)?.activeType === 'MANI' && !isBondBlocked(m, gd, b));
+  const maniWasActive = maniBondId ? !!currentBonds[maniBondId]?.active : false;
+  const addsHarmony = !!maniBondId && !maniWasActive;
+  const bump = addsHarmony && !!gd.bond(targetBond)?.isCore ? 2 : 1;
+  if (th.some((t) => t > count && t <= count + bump)) score += 30;
+  const harmonyHitsCore = addsHarmony && (
+    !!gd.bond(targetBond)?.isCore
+    || Object.entries(currentBonds).some(([b, st]) => gd.bond(b)?.isCore && (st?.count || 0) >= 1)
+  );
+  if (harmonyHitsCore) score += 15;
   return score;
 }
 
@@ -1042,8 +1058,12 @@ function equipDamaztiBridges(m, ps) {
     let bestExistingScore = -Infinity;
     for (const p of allOwned) {
       const items = p.items || [];
-      const existingBondItem = items.map((it) => gd.item(it.id)).find((r) => r?.giveBondId && !r?.canGiveBond);
+      const nativeBonds = gd.chess(p.id)?.bonds || [];
+      const existingBondItem = items
+        .map((it) => gd.item(it.id))
+        .find((r) => r?.giveBondId && !r?.canGiveBond && !nativeBonds.includes(r.giveBondId));
       if (!existingBondItem) continue;
+      if (pieceBonds(gd, p, m.rules).includes(existingBondItem.giveBondId)) continue;
       if (items.some((it) => gd.item(it.id)?.canGiveBond)) continue;
       if (itemForbidsDiy(morphRec) && chessIsDiy(gd.chess(p.id))) continue;
       const isT6Diy = !!gd.chess(p.id)?.diyFor && (gd.tierOf(p.id) || 1) >= 6;

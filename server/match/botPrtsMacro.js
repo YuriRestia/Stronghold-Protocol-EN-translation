@@ -5,8 +5,10 @@
 // deriveSeed streams), JSON state on ps.botStrategyState.
 
 import { diyRecord, diySlot } from '../../shared/diy.js';
+import { modZOf } from '../../shared/modZ.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { planOf } from './aiPlan.js';
+import { pieceBonds } from './bondsMeta.js';
 import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { prtsBandFactor, prtsBandWorth } from './botPrtsDraft.js';
 import { engineOpportunity } from './botPrtsEngine.js';
@@ -535,17 +537,96 @@ export function poolReachCount(m, gd, bondId, ownedBases = null, maxTier = 6) {
   return count;
 }
 
+/** Count owned morph items (`canGiveBond`) across equipped items, hand, and temp. */
+export function countOwnedMorphs(gd, ps) {
+  if (!gd || !ps) return 0;
+  let n = 0;
+  for (const piece of ps.allChess?.() || []) {
+    for (const it of piece.items || []) {
+      if (gd.item?.(it.id)?.canGiveBond) n++;
+    }
+  }
+  for (const p of [...(ps.hand || []), ...(ps.temp || [])]) {
+    if (p?.kind === 'item' && gd.item?.(p.id)?.canGiveBond) n++;
+  }
+  return n;
+}
+
+/** Count owned non-morph emblem items (`giveBondId === bondId`) across equipped items, hand, and temp. */
+export function countOwnedEmblemsFor(gd, ps, bondId) {
+  if (!gd || !ps || !bondId) return 0;
+  let n = 0;
+  for (const piece of ps.allChess?.() || []) {
+    for (const it of piece.items || []) {
+      const rec = gd.item?.(it.id);
+      if (rec && !rec.canGiveBond && rec.giveBondId === bondId) n++;
+    }
+  }
+  for (const p of [...(ps.hand || []), ...(ps.temp || [])]) {
+    if (p?.kind !== 'item') continue;
+    const rec = gd.item?.(p.id);
+    if (rec && !rec.canGiveBond && rec.giveBondId === bondId) n++;
+  }
+  return n;
+}
+
+/** True if the seat holds at least one morph item (`canGiveBond`), equipped or loose. */
+export function hasOwnedMorph(gd, ps) {
+  return countOwnedMorphs(gd, ps) > 0;
+}
+
+/** True if the seat owns a piece whose active module grants free emblem bonding (`isoFree`). */
+export function hasFreeBondItem(gd, ps) {
+  if (!gd || !ps) return false;
+  return (ps.allChess?.() || []).some((p) => {
+    if (!p || p.kind !== 'chess') return false;
+    const rec = gd.chess?.(p.id);
+    return !!(rec && rec.module && rec.module.active && modZOf(rec.module.id)?.isoFree);
+  });
+}
+
+/** True if the band's own data grants a morph (`canGiveBond`) item. */
+export function bandGrantsMorph(gd, bandId) {
+  const band = gd?.band?.(bandId);
+  if (!band) return false;
+  const buffs = Array.isArray(band.buffs) ? band.buffs : [];
+  if (buffs.some((b) => !!gd.item?.(b?.bbStr?.chess)?.canGiveBond)) return true;
+  return !!gd.item?.(band.params?.chess)?.canGiveBond;
+}
+
 export function ownedBandSummary(m, ps) {
   const gd = gdOf(m, ps);
   const counts = new Map();
   const bases = new Set();
+  const bondsByBase = new Map();
+  let hasMani = false;
   for (const piece of ps.allChess()) {
     const base = gd.baseIdOf(piece.id);
-    if (bases.has(base)) continue;
     bases.add(base);
-    const rec = gd.chess(piece.id);
-    for (const bondId of rec?.bonds || []) {
+    let set = bondsByBase.get(base);
+    if (!set) {
+      set = new Set();
+      bondsByBase.set(base, set);
+    }
+    for (const bondId of pieceBonds(gd, piece, m.rules)) {
+      if (!bondId) continue;
+      set.add(bondId);
+      if (gd.bond?.(bondId)?.activeType === 'MANI' && !isBondBlocked(m, gd, bondId)) {
+        hasMani = true;
+      }
+    }
+  }
+  for (const set of bondsByBase.values()) {
+    for (const bondId of set) {
       counts.set(bondId, (counts.get(bondId) || 0) + 1);
+    }
+  }
+  // Harmony rule (bondsMeta.js:121-127): +1 total to every unblocked core bond with >= 1 member.
+  if (hasMani) {
+    for (const [bondId, count] of counts.entries()) {
+      if (count >= 1 && gd.bond?.(bondId)?.isCore && !isBondBlocked(m, gd, bondId)) {
+        counts.set(bondId, count + 1);
+      }
     }
   }
   return { counts, bases };
@@ -942,11 +1023,11 @@ export function pickPrtsCard(m, ps, cards, available) {
   const st = prtsState(ps);
   const focus = st.focus || null;
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
-  const ownEffect = bandEffectId(gd, ps.bandId);
   const role = prtsRoleOf(m, ps);
   const hyperBonus = role === 'hyper' ? 8 : 0;
-  const holdsMorph = ps.allChess().some((c) => (c.items || []).some((it) => gd.item(it.id)?.canGiveBond))
-    || [...ps.hand, ...(ps.temp || [])].some((p) => p?.kind === 'item' && gd.item(p.id)?.canGiveBond);
+  const holdsMorph = hasOwnedMorph(gd, ps);
+  const hasHighThreshold = !!focus && topBondThreshold(gd, focus) > (ps.deployCap || gd.deployCap || 8);
+  const hasMorphReady = holdsMorph || hasFreeBondItem(gd, ps) || bandGrantsMorph(gd, ps.bandId) || hasHighThreshold;
 
   const tracing = !!m?.onBotTrace && typeof m.recordBotTrace === 'function' && !m._botPrtsPlanning;
   const traceRows = tracing ? [] : null;
@@ -971,7 +1052,7 @@ export function pickPrtsCard(m, ps, cards, available) {
         s = 30;
       } else if (effKey === 'use_equip_reward_special_goods_char_chess') {
         s = 26;
-      } else if (rec.giveBondId && rec.giveBondId === focus && (holdsMorph || ownEffect === 'band_damaztic' || focus === 'yanShip')) {
+      } else if (rec.giveBondId && rec.giveBondId === focus && hasMorphReady) {
         s = 26;
       } else {
         s = 10 + (card.tier || rec.tier || 1) * 5;

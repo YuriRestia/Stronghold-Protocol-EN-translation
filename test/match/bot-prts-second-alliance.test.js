@@ -17,7 +17,7 @@ import path from 'node:path';
 
 import { FIELD, canPlace, placeClass, tileKey } from '../../server/match/board.js';
 import { allianceRow } from '../../server/match/botPrtsAllianceTable.js';
-import { buildPrtsRoundPlan, prtsState } from '../../server/match/botPrtsMacro.js';
+import { buildPrtsRoundPlan, ownedBandSummary, prtsState } from '../../server/match/botPrtsMacro.js';
 import {
   PROBE_BATTLES_PER_PREP,
   prtsProbeBattles,
@@ -936,4 +936,115 @@ test('PRTS second alliance: no alliance id in the decision modules, and the fixe
   }
   const macro = readFileSync(path.join(ROOT, 'server/match/botPrtsMacro.js'), 'utf8');
   assert.equal(/ADDON_ENGINE_ORDER/.test(macro), false, 'the fixed second-alliance order is retired');
+});
+
+test('UV9: MANI is valued positively when unlocking a core tier, and non-positive when it cannot', () => {
+  // sargonShip thresholds are [3, 6], deployCap = 8.
+  // With 5 native members on board (tier 1), Muelsyse (maniShip) unlocks tier 2 via +1 harmony.
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: false, seed: 90101, seats: botSeats(4), botStrategy: 'prts' });
+  try {
+    h.start();
+    h.toPrep(1);
+    const m = h.m;
+    const gd = m.gd;
+    const p0 = m.order[0];
+    m.round = ROUND;
+    m.disabledBonds = [];
+    m.wave = buildNormalWave(gd, m.rngWaves, m.factions, ROUND);
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (q?.kind === 'chess') p0.sell(q.uid);
+      else if (q?.kind === 'item') p0.destroy(q.uid);
+    }
+    p0.shop.level = 5;
+    p0.botStrategyState = { prts: { role: 'anchor', foresight: true } };
+
+    const sargonMembers = gd.bond('sargonShip').members
+      .filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor)
+      .slice(0, 6);
+    assert.equal(sargonMembers.length, 6, 'need 6 distinct sargonShip members');
+
+    const place = (id) => {
+      const piece = p0.newPiece('chess', id, { poolCopies: 0 });
+      const at = freeTile(m, p0, id);
+      if (at) p0.board.set(tileKey(at[0], at[1]), piece);
+      else p0.hand[p0.hand.findIndex((x) => x == null)] = piece;
+      return piece;
+    };
+
+    for (let i = 0; i < 5; i++) place(sargonMembers[i]);
+    // Restrict pool so prtsCenterpiece only sees the 5 owned Sargon members + Muelsyse (maniShip)
+    const allowedBases = new Set([...sargonMembers.slice(0, 5), 'chess_char_6_11_a'].map((id) => gd.baseIdOf(id)));
+    for (const [base, entry] of m.pool.entries) {
+      if (!allowedBases.has(base)) entry.left = 0;
+    }
+    p0.recompute();
+
+    const readUnlock = prtsSecondAlliances(m, p0, 'sargonShip');
+    const maniUnlock = readUnlock.ranked.find((o) => o.id === 'maniShip');
+    assert.ok(maniUnlock, 'maniShip should be evaluated with 5/6 Sargon members and 3 free slots');
+    assert.ok(maniUnlock.kinds.memberCount > 0, `expected memberCount benefit > 0, got ${JSON.stringify(maniUnlock.kinds)}`);
+    assert.ok(maniUnlock.worth > 0, `expected maniShip worth > 0 when unlocking tier 2, got ${maniUnlock.worth}`);
+
+    // Add 6th native member: Sargon is now already at tier 2 (max tier), so MANI unlocks no higher tier.
+    place(sargonMembers[5]);
+    const entry6 = m.pool.entries.get(gd.baseIdOf(sargonMembers[5]));
+    if (entry6) entry6.left = 1;
+    p0.recompute();
+
+    const readFull = prtsSecondAlliances(m, p0, 'sargonShip');
+    const maniFull = readFull.ranked.find((o) => o.id === 'maniShip');
+    assert.ok(maniFull, 'maniShip still evaluated with 6/6 Sargon members');
+    assert.equal(maniFull.kinds.memberCount || 0, 0, 'no memberCount benefit when core cannot reach a higher tier');
+    assert.ok(maniFull.worth <= 0, `expected maniShip worth <= 0 when core is at max tier, got ${maniFull.worth}`);
+    assert.equal(readFull.picked.includes('maniShip'), false, 'maniShip not picked when it unlocks no tier');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('UV9: prtsCenterpiece factors bondCountBonus and morphed immigrants into core tier', () => {
+  const { h, m, gd, p0 } = seat(90102, null, { role: 'anchor' });
+  try {
+    const sargonMembers = gd.bond('sargonShip').members
+      .filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor)
+      .slice(0, 5);
+    const allowedBases = new Set(sargonMembers.map((id) => gd.baseIdOf(id)));
+    for (const [base, entry] of m.pool.entries) {
+      if (!allowedBases.has(base)) entry.left = 0;
+    }
+    for (const id of sargonMembers) {
+      const piece = p0.newPiece('chess', id, { poolCopies: 0 });
+      const at = freeTile(m, p0, id);
+      if (at) p0.board.set(tileKey(at[0], at[1]), piece);
+    }
+    p0.bondCountBonus = { sargonShip: 0 };
+    p0.recompute();
+    assert.equal(prtsCenterpiece(m, p0, 'sargonShip').tier, 1, '5 members without bonus is tier 1');
+
+    p0.bondCountBonus = { sargonShip: 1 };
+    assert.equal(prtsCenterpiece(m, p0, 'sargonShip').tier, 2, '5 members with bondCountBonus +1 reaches tier 2');
+
+    // Remove bonus, add a morphed non-member wearing Sargon emblem -> immigrant counts as 6th member.
+    p0.bondCountBonus = {};
+    const outsiderId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor && !(r.bonds || []).includes('sargonShip')
+        && !(r.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI');
+    });
+    const outsider = p0.newPiece('chess', outsiderId, { poolCopies: 0 });
+    outsider.items = [
+      p0.newPiece('item', 'chess_item_6_09_e_a', { poolCopies: 0 }),
+      p0.newPiece('item', 'chess_item_2_04_e_a', { poolCopies: 0 }),
+    ];
+    p0.hand[0] = outsider;
+    p0.recompute();
+
+    const cp = prtsCenterpiece(m, p0, 'sargonShip');
+    assert.ok(cp.fieldable.some((u) => u.base === gd.baseIdOf(outsiderId) && u.immigrant), 'morphed outsider appears as immigrant');
+    assert.equal(cp.tier, 2, '5 native + 1 morphed immigrant reaches tier 2');
+    const summary = ownedBandSummary(m, p0);
+    assert.equal(summary.counts.get('sargonShip'), 6, 'ownedBandSummary counts the morphed immigrant');
+  } finally {
+    h.m.dispose();
+  }
 });

@@ -71,6 +71,7 @@
 // (botPrtsSkillUptime.js reads it; survival is the needs reading's). A first-order reading: it ignores how skills scale.
 
 import { allianceRow, isEconomyAlliance } from './botPrtsAllianceTable.js';
+import { pieceBonds } from './bondsMeta.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { NEED_JOB_WORTH } from './botPrtsEconomy.js';
 import {
@@ -129,7 +130,7 @@ const round2 = (x) => Math.round(x * 100) / 100;
  * statuses it supplies, its damage per second over DEF and RES (vsDef / vsRes / flatPerSec), and from its record the
  * skill's SP cost, position and alliances.
  */
-function unitFacts(m, gd, id, owned) {
+function unitFacts(m, gd, id, owned, ownedEntry = null) {
   const rec = gd.chess(id);
   const round = Number.isInteger(m?.round) && m.round > 0 ? m.round : 1;
   const row = prtsUnitRow(gd, id, { round });
@@ -160,7 +161,8 @@ function unitFacts(m, gd, id, owned) {
     vsDef: Array.isArray(row?.vsDef) ? row.vsDef : null,
     vsRes: Array.isArray(row?.vsRes) ? row.vsRes : null,
     flat: num(row?.flatPerSec),
-    bonds: rec?.bonds || [],
+    bonds: ownedEntry ? ownedEntry.bonds : (rec?.bonds || []),
+    items: ownedEntry ? ownedEntry.items : [],
     // the skill's measured cycle and its output in and out of skill (UV28, botPrtsSkillUptime.js); null on a table
     // without the version 11 cell
     cycle: skillCycleFacts(row, rec),
@@ -177,19 +179,41 @@ function poolBases(m, gd) {
   return out;
 }
 
-/** Her owned operators by base: the piece id she holds (an elite form before a normal one). */
-function ownedByBase(gd, ps) {
+/**
+ * Her owned operators by base: preferred piece id (elite before normal), piece reference, items,
+ * and effective `pieceBonds` unioned across duplicate copies of the same baseId.
+ */
+function ownedByBase(m, gd, ps) {
   const out = new Map();
   for (const p of ps.allChess?.() || []) {
     const base = gd.baseIdOf(p.id);
-    if (!out.has(base) || gd.isGolden?.(p.id)) out.set(base, p.id);
+    const pb = pieceBonds(gd, p, m?.rules);
+    const cur = out.get(base);
+    if (!cur) {
+      out.set(base, {
+        id: p.id,
+        piece: p,
+        bonds: pb.slice(),
+        items: Array.isArray(p.items) ? p.items : [],
+      });
+    } else {
+      for (const b of pb) {
+        if (!cur.bonds.includes(b)) cur.bonds.push(b);
+      }
+      if (!gd.isGolden?.(cur.id) && gd.isGolden?.(p.id)) {
+        cur.id = p.id;
+        cur.piece = p;
+        cur.items = Array.isArray(p.items) ? p.items : [];
+      }
+    }
   }
   return out;
 }
 
 /**
- * The members of `bondId` she can field: an owned base as the form she holds, else a normal form with copies in the
- * pool; no custom (自选) slot. Sorted owned first, then by deals, then by id (deterministic).
+ * The members of `bondId` she can field: an owned base as the form she holds (native or morphed/granted immigrant),
+ * else a normal form with copies in the pool; no custom (自选) slot for unowned pool lookups.
+ * Sorted owned first, then by deals, then by id (deterministic).
  */
 function fieldableMembers(m, gd, env, bondId) {
   const out = [];
@@ -200,9 +224,16 @@ function fieldableMembers(m, gd, env, bondId) {
     const base = gd.baseIdOf(id);
     if (seen.has(base)) continue;
     seen.add(base);
-    const ownedId = env.owned.get(base);
-    if (ownedId) out.push(unitFacts(m, gd, ownedId, true));
+    const ownedEntry = env.owned.get(base);
+    if (ownedEntry) out.push(unitFacts(m, gd, ownedEntry.id, true, ownedEntry));
     else if (!rec.isGolden && (!env.pool || env.pool.has(base))) out.push(unitFacts(m, gd, id, false));
+  }
+  for (const [base, entry] of env.owned) {
+    if (seen.has(base) || !entry.bonds.includes(bondId)) continue;
+    const rec = gd.chess(entry.id);
+    if (!rec) continue;
+    seen.add(base);
+    out.push({ ...unitFacts(m, gd, entry.id, true, entry), immigrant: true });
   }
   return out.sort((a, b) => (b.owned - a.owned) || (b.deals - a.deals) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -407,10 +438,16 @@ function readingEnv(m, ps, ctx) {
   const leakedLast = Array.isArray(lastRes?.leaked) ? lastRes.leaked.length : 0;
   // UV32 (c): an anchor that leaked last round or sits at critical LP prioritizes combat power over economy assembly
   const leaking = leakedLast > 0 || (ps.lp ?? 99) <= 14;
+  const owned = ownedByBase(m, gd, ps);
+  const hasOwnedMani = [...owned.values()].some((entry) =>
+    entry.bonds.some((b) => gd.bond(b)?.activeType === 'MANI' && !isBondBlocked(m, gd, b))
+  );
   const env = {
     gd,
     ctx: ctx?.gd ? ctx : { gd, owned: ctx?.owned || ownedBandSummary(m, ps) },
-    owned: ownedByBase(gd, ps),
+    owned,
+    bondCountBonus: ps.bondCountBonus || {},
+    hasOwnedMani,
     pool: poolBases(m, gd),
     preps,
     role,
@@ -475,20 +512,31 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
   let layers = 0;
   let projection = null;
   let devour = null;
+  let countBonus = 0;
+  let harmonyBonus = 0;
   if (focus && gd.bond(focus) && !isBondBlocked(m, gd, focus)) {
     all = fieldableMembers(m, gd, e, focus);
-    // the highest threshold of the core that fits her board (a top threshold above the board size is not played)
-    const fits = (gd.bond(focus).thresholds || []).filter((t) => t <= e.deployCap);
+    const focusBond = gd.bond(focus);
+    countBonus = num(e.bondCountBonus?.[focus]);
+    const maxExtra = countBonus + (focusBond.isCore && e.hasOwnedMani ? 1 : 0);
+    // the highest threshold of the core that fits her board (accounting for count bonuses and harmony)
+    const fits = (focusBond.thresholds || []).filter((t) => t <= e.deployCap + maxExtra);
     const top = fits.length ? fits[fits.length - 1] : e.deployCap;
+    const carryCap = Math.min(e.deployCap, top);
     carriers = all.slice().sort((a, b) => (b.deals - a.deals) || (b.owned - a.owned) || (a.id < b.id ? -1 : 1))
-      .slice(0, top);
-    tier = tierAt(gd.bond(focus), carriers.length);
+      .slice(0, carryCap);
+    const maniInCarriers = carriers.some((u) =>
+      u.bonds.some((b) => gd.bond(b)?.activeType === 'MANI' && !isBondBlocked(m, gd, b))
+    );
+    harmonyBonus = (focusBond.isCore && e.hasOwnedMani && carriers.length >= 1
+      && (maniInCarriers || carriers.length < e.deployCap)) ? 1 : 0;
+    tier = tierAt(focusBond, carriers.length + countBonus + harmonyBonus);
     projection = projectedStacks(m, ps, e, focus, carriers);
     layers = projection.layers;
     devour = centerpieceDevour(m, ps, gd, focus, tier, carriers);
     if (devour) carriers = carriers.map((u) => ({ ...u, deals: u.deals * (devour.factors.get(u.id) ?? 1) }));
   } else {
-    carriers = [...e.owned.values()].map((id) => unitFacts(m, gd, id, true))
+    carriers = [...e.owned.values()].map((entry) => unitFacts(m, gd, entry.id, true, entry))
       .sort((a, b) => (b.deals - a.deals) || (a.id < b.id ? -1 : 1)).slice(0, e.deployCap);
   }
   const supply = focus ? coreSupply(gd, focus, tier, layers, e.deployCap, carriers)
@@ -504,6 +552,8 @@ export function prtsCenterpiece(m, ps, focus, { ctx = null, env = null } = {}) {
     fieldable: all,
     coreBonds: new Set(all.flatMap((u) => u.bonds)),
     tier,
+    countBonus,
+    harmonyBonus,
     layers,
     // UV29: the core's stacks battle by battle until the boss round (null with no focus)
     projection,
@@ -1037,6 +1087,49 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     if (!e.valued || e.tier > tier) return;
     const c = e.condition || { type: 'none' };
     const v = valueAt(bb, e, stacks.layers);
+    if (e.kind === 'memberCount') {
+      const coreBond = cp.focus ? gd.bond(cp.focus) : null;
+      if (!coreBond?.isCore || isBondBlocked(m, gd, cp.focus)) return;
+      const baseCount = carriers.length + num(cp.countBonus);
+      const extra = Math.max(0, Math.round(num(v, 1)));
+      const harmonyAdd = baseCount >= 1 ? Math.min(1, extra) : 0;
+      const tierWithout = tierAt(coreBond, baseCount);
+      const tierWith = tierAt(coreBond, baseCount + harmonyAdd);
+      if (e.reach === 'activeAlliances') {
+        if (tierWith > tierWithout) {
+          const supBefore = coreSupply(gd, cp.focus, tierWithout, cp.layers, env.deployCap, carriers);
+          const supAfter = coreSupply(gd, cp.focus, tierWith, cp.layers, env.deployCap, carriers);
+          const mulBefore = (1 + supBefore.atkPct) * ((ASPD_BASE + supBefore.aspd) / ASPD_BASE) * supBefore.dmgMul;
+          const mulAfter = (1 + supAfter.atkPct) * ((ASPD_BASE + supAfter.aspd) / ASPD_BASE) * supAfter.dmgMul;
+          const relGain = mulBefore > 0 ? Math.max(0, mulAfter / mulBefore - 1) : 0;
+          if (relGain > 0) {
+            const dmgGain = cp.deals * relGain;
+            parts.damage += dmgGain;
+            addKind('memberCount', dmgGain * NEED_JOB_WORTH);
+          }
+        }
+        return;
+      }
+      if (e.reach === 'members' && tierWith >= 1) {
+        const supAfter = coreSupply(gd, cp.focus, tierWith, cp.layers, env.deployCap, carriers);
+        const coreMul = (1 + supAfter.atkPct) * ((ASPD_BASE + supAfter.aspd) / ASPD_BASE) * supAfter.dmgMul;
+        const g = Math.max(0, coreMul - 1);
+        if (g > 0) {
+          for (const u of members) {
+            if (u.bonds.includes(cp.focus)) continue;
+            if (ownGain.has(u.id)) {
+              ownGain.set(u.id, ownGain.get(u.id) + g);
+            } else {
+              const dmgGain = u.deals * g;
+              parts.damage += dmgGain;
+              addKind('memberCount', dmgGain * NEED_JOB_WORTH);
+            }
+          }
+        }
+        return;
+      }
+      return;
+    }
     if (e.kind === 'stacks' && e.reach === 'activeAlliances' && cp.focus) {
       // stacks added to every active alliance each prep (its tier 2 value from its upper field): the core's share
       const per = tier >= 2 && e.params?.upper ? num(bb[e.params.upper]) : num(v);
@@ -1373,7 +1466,14 @@ export function secondAllianceWorth(m, ps, cp, bondId, { ctx = null, env = null,
       const swapCost = swapOuts.slice(0, k).reduce((s, u, j) => s + Math.max(0, u.deals - ins[j].deals), 0);
       const swap = { carriers, swapCost, swaps: ins.map((u) => u.id) };
       const br = [...bridges, ...ins];
-      const need = Math.max(0, n - br.length);
+      const rawBonus = num(e.bondCountBonus?.[bondId]);
+      const useHarmony = bond.isCore && e.hasOwnedMani && bondId !== cp.focus;
+      let need;
+      if (useHarmony && br.length === 0) {
+        need = n - rawBonus <= 0 ? 0 : Math.max(1, n - rawBonus - 1);
+      } else {
+        need = Math.max(0, n - br.length - rawBonus - (useHarmony ? 1 : 0));
+      }
       if (need > slots || need > pool.length) continue;
       reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, pool.slice(0, need), swap));
       if (need) reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, bySupply.slice(0, need), swap));

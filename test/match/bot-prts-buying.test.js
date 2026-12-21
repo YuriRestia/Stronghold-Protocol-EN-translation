@@ -15,6 +15,7 @@ import {
   prtsCurrentPlan,
   prtsFillBuySteps,
   prtsMainBuySteps,
+  prtsMaybeFreeze,
   prtsNeedTerms,
   prtsPlanHold,
   prtsPlanHoldFn,
@@ -23,6 +24,8 @@ import {
 } from '../../server/match/botPrtsEconomy.js';
 import {
   buyNeededCoopHealer,
+  buyPriorityMorphOrProjection,
+  equipPrtsItemsFull,
   findBestPrtsShopItem,
   readItemResults,
   sustainNeedOf,
@@ -594,6 +597,99 @@ test('PRTS buying: a seat without a first-buy price plans as before (alliance st
     assert.equal(plan.token, undefined, 'no token');
     assert.deepEqual(plan.options.map((o) => o.price), [0, 1, 2].map((i) => p0.priceOf(p0.shop.slots[i])));
     assert.ok(plan.held <= 7 && plan.buys.length === 2, 'two of the three 3-fund cards fit in 7 funds');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('HY8: equipDamaztiBridges never pairs a morph onto a native member wearing a matching emblem', () => {
+  const s = seat(20501, { round: 8, level: 5, funds: 10 });
+  const { h, gd, p0, field } = s;
+  try {
+    p0.bandId = 'band_justin';
+    p0.botStrategyState.prts.focus = 'yanShip';
+    const yanNativeId = gd.bond('yanShip').members.find((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor);
+    const outsiderId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor && !(r.bonds || []).includes('yanShip')
+        && !(r.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI');
+    });
+    assert.ok(yanNativeId && outsiderId);
+    field([yanNativeId, outsiderId]);
+    const nativePiece = [...p0.board.values()].find((p) => p.id === yanNativeId);
+    const outsiderPiece = [...p0.board.values()].find((p) => p.id === outsiderId);
+    // Native Yan member already holds a Yan emblem (wrong carrier).
+    nativePiece.items = [p0.newPiece('item', 'chess_item_3_04_e_a', { poolCopies: 0 })];
+    // Hand holds a morph (and no loose emblem yet, so bestExisting is the only match).
+    p0.hand[0] = p0.newPiece('item', MORPH, { poolCopies: 0 });
+    p0.recompute();
+
+    equipPrtsItemsFull(h.m, p0);
+    assert.equal(
+      (nativePiece.items || []).some((it) => gd.item(it.id)?.canGiveBond),
+      false,
+      'morph must NOT be paired onto a native member of the emblem alliance',
+    );
+    assert.equal(
+      (outsiderPiece.items || []).some((it) => gd.item(it.id)?.canGiveBond),
+      false,
+      'without an emblem on the non-member, morph stays unequipped rather than wasted on the native member',
+    );
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('HY8: shop buying allows a 2nd emblem copy when holding a spare morph, and freezeReasonOf freezes focus emblem', () => {
+  const s = seat(20502, { round: 8, level: 5, funds: 20 });
+  const { h, gd, p0, field, setShop } = s;
+  try {
+    const focus = 'victoriaShip';
+    const emblem = 'chess_item_1_01_e_a';
+    p0.bandId = 'band_justin';
+    p0.botStrategyState.prts.focus = focus;
+    const nonMembers = Object.keys(DATA.chess).filter((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor && !(r.bonds || []).includes(focus)
+        && !(r.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI');
+    });
+    field([nonMembers[0], nonMembers[1]]);
+    const [u1, u2] = [...p0.board.values()];
+    // u1 already has morph + emblem (1 morph, 1 emblem).
+    u1.items = [
+      p0.newPiece('item', MORPH, { poolCopies: 0 }),
+      p0.newPiece('item', emblem, { poolCopies: 0 }),
+    ];
+    // Hand holds 1 spare morph, 0 loose emblems; shop shows a 2nd emblem.
+    p0.hand[0] = p0.newPiece('item', MORPH, { poolCopies: 0 });
+    setShop([], emblem);
+    // With 2 morphs and 1 emblem, buying the 2nd emblem IS allowed.
+    const bestWithSpare = findBestPrtsShopItem(h.m, p0);
+    assert.ok(bestWithSpare && p0.shop.slots[bestWithSpare.slotIdx].id === emblem, '2nd emblem is prioritized with spare morph');
+
+    // Now place a 1st loose emblem in hand too (2 morphs, 2 emblems) -> no 3rd copy bought.
+    p0.hand[1] = p0.newPiece('item', emblem, { poolCopies: 0 });
+    const bestMatched = findBestPrtsShopItem(h.m, p0);
+    assert.equal(bestMatched, null, 'no redundant emblem bought when morphs === emblems');
+
+    // Verify buyPriorityMorphOrProjection buys the 2nd emblem with 2 morphs and 1 emblem in hand.
+    p0.hand[1] = null;
+    u1.items = [];
+    u2.items = [];
+    p0.hand[0] = p0.newPiece('item', MORPH, { poolCopies: 0 });
+    p0.hand[1] = p0.newPiece('item', MORPH, { poolCopies: 0 });
+    p0.hand[2] = p0.newPiece('item', emblem, { poolCopies: 0 });
+    setShop([], emblem);
+    assert.equal(buyPriorityMorphOrProjection(h.m, p0, { spareOnly: false }), true, 'priority buy takes 2nd emblem for spare morph');
+
+    // Freeze: holding a morph and cannot afford focus emblem (price 1 > funds 0) -> freezes shop for focus emblem.
+    p0.hand.fill(null);
+    p0.hand[0] = p0.newPiece('item', MORPH, { poolCopies: 0 });
+    p0.shop.frozen = false;
+    setShop([], emblem);
+    p0.funds = 0;
+    prtsMaybeFreeze(h.m, p0);
+    assert.equal(p0.shop.frozen, true, 'prtsMaybeFreeze freezes focus emblem when holding a morph');
   } finally {
     h.m.dispose();
   }

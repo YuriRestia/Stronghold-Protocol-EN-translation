@@ -23,10 +23,14 @@ import {
   bandEffectId,
   buildPrtsRoundPlan,
   collectPublicTeammateClaims,
+  countOwnedEmblemsFor,
+  countOwnedMorphs,
   emitPrtsTrace,
   fundsReserveOf,
   gdOf,
   hasDuckLordLobby,
+  hasFreeBondItem,
+  hasOwnedMorph,
   hasTeamMedic,
   isBondBlocked,
   isHealerRec,
@@ -1509,7 +1513,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     const top = bond.thresholds[bond.thresholds.length - 1];
     const mani = top > cap ? seed.find((p) => isManiRec(gd, gd.chess(p.id))) : null;
     if (mani) {
-      const hasBondItem = (mani.items || []).some((it) => gd.item(it.id)?.giveBondId === id);
+      const hasBondItem = pieceBonds(gd, mani, m.rules).includes(id);
       const need = top - 1 - (hasBondItem ? 1 : 0);
       if (need >= 1 && need + 1 <= cap && members.length >= need) {
         const pick = [mani, ...members.slice(0, need)];
@@ -4215,7 +4219,22 @@ function nextPrepFunds(m, ps) {
 function freezeReasonOf(m, ps, slot) {
   if (!slot || slot.sold) return null;
   const gd = gdOf(m, ps);
-  if (slot.kind === 'item') return gd.item(slot.id)?.canGiveBond ? 'bondItem' : null;
+  if (slot.kind === 'item') {
+    const itemRec = gd.item(slot.id);
+    if (!itemRec) return null;
+    if (itemRec.canGiveBond) return 'bondItem';
+    const focus = prtsState(ps).focus ?? null;
+    if (focus && itemRec.giveBondId === focus) {
+      const cap = ps.deployCap || gd.deployCap || 8;
+      const emblemCount = countOwnedEmblemsFor(gd, ps, focus);
+      const morphCount = countOwnedMorphs(gd, ps);
+      const needsCopy = emblemCount === 0 || morphCount > emblemCount;
+      if (needsCopy && (hasOwnedMorph(gd, ps) || hasFreeBondItem(gd, ps) || topBondThreshold(gd, focus) > cap)) {
+        return 'bondItem';
+      }
+    }
+    return null;
+  }
   const rec = gd.chess(slot.id);
   if (!rec) return null;
   if (prtsMergesNow(m, ps, slot.id)) return 'merge';

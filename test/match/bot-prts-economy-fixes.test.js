@@ -24,6 +24,7 @@ import {
   buildPrtsRoundPlan,
   fundsReserveOf,
   hasTeamMedic,
+  ownedBandSummary,
   prtsCurveLevelPrice,
   prtsLevelWant,
   prtsState,
@@ -459,6 +460,102 @@ test('SP14: fundsReserveOf banks 2x capital in healthy R4-R6 preps and releases 
     assert.equal(fundsReserveOf(h.m, p0), cap, 'boss round keeps 1x capital (5)');
     h.m.round = gd.bossRound + 1;
     assert.equal(fundsReserveOf(h.m, p0), 0, 'R15 returns 0 reserve');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('HY8: ownedBandSummary deduplicates native+emblem, unions duplicates, and applies MANI harmony once', () => {
+  const { h, gd, p0 } = makeSeat(42020, { round: 8, level: 5, funds: 10 });
+  const m = h.m;
+  try {
+    const coreBond = 'yanShip';
+    const coreEmblem = 'chess_item_3_04_e_a';
+    const morphItem = 'chess_item_6_09_e_a';
+    const nativeId = gd.bond(coreBond).members.find((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor);
+    const nonMembers = Object.keys(DATA.chess).filter((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor && !(r.bonds || []).includes(coreBond)
+        && !(r.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI');
+    });
+    const outA = nonMembers[0];
+    const outB = nonMembers[1];
+    assert.ok(nativeId && outA && outB);
+
+    // 1. Native member + morph + matching emblem = count 1 (no double-count).
+    const pNative = give(m, p0, nativeId, 'hand');
+    pNative.items = [p0.newPiece('item', morphItem, { poolCopies: 0 }), p0.newPiece('item', coreEmblem, { poolCopies: 0 })];
+    assert.equal(ownedBandSummary(m, p0).counts.get(coreBond), 1, 'native + morph + matching emblem counts once');
+
+    // 2. Non-member duplicate (unmorphed first, morphed second) = +1; 2nd different baseId = +2.
+    give(m, p0, outA, 'hand');
+    const pOutAMorphed = give(m, p0, outA, 'hand');
+    pOutAMorphed.items = [p0.newPiece('item', morphItem, { poolCopies: 0 }), p0.newPiece('item', coreEmblem, { poolCopies: 0 })];
+    assert.equal(ownedBandSummary(m, p0).counts.get(coreBond), 2, 'duplicate copies of same baseId union to +1');
+
+    const pOutB = give(m, p0, outB, 'hand');
+    pOutB.items = [p0.newPiece('item', morphItem, { poolCopies: 0 }), p0.newPiece('item', coreEmblem, { poolCopies: 0 })];
+    assert.equal(ownedBandSummary(m, p0).counts.get(coreBond), 3, 'morphed copy on different baseId adds another +1');
+
+    // 3. MANI unit + 1 core member = +1 harmony; two MANI units = still +1; MANI + morph + core emblem = +2.
+    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
+      if (q?.kind === 'chess') p0.sell(q.uid);
+    }
+    p0.hand.fill(null);
+    give(m, p0, nativeId, 'hand');
+    const mani1 = give(m, p0, 'chess_char_6_11_a', 'hand');
+    assert.equal(ownedBandSummary(m, p0).counts.get(coreBond), 2, '1 core + 1 MANI = 2 (harmony +1)');
+
+    give(m, p0, 'chess_char_1_15_a', 'hand');
+    assert.equal(ownedBandSummary(m, p0).counts.get(coreBond), 2, 'two MANI units still cap harmony at +1');
+
+    // Clear native member; give mani1 morph + core emblem -> +1 member + +1 harmony = 2.
+    const nativePiece = p0.allChess().find((p) => gd.baseIdOf(p.id) === gd.baseIdOf(nativeId));
+    p0.sell(nativePiece.uid);
+    mani1.items = [p0.newPiece('item', morphItem, { poolCopies: 0 }), p0.newPiece('item', coreEmblem, { poolCopies: 0 })];
+    assert.equal(ownedBandSummary(m, p0).counts.get(coreBond), 2, 'MANI + morph + core emblem = +1 member + +1 harmony = 2');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('HY8: prtsChooseLineup only reduces MANI need when the emblem is actually active via pieceBonds', () => {
+  const { h, gd, p0, field } = makeSeat(42021, { round: 10, level: 5, funds: 10 });
+  const m = h.m;
+  try {
+    // yanShip thresholds [3, 6, 9] -> top (9) > deployCap (8).
+    // With 7 Yan members + 1 MANI + 1 strong filler (9 units for 8 slots):
+    // - Emblem only (no morph): need = 9 - 1 - 0 = 8 -> cannot fit MANI + 8 Yan -> MANI not forced by top-9 branch.
+    // - Morph + emblem: need = 9 - 1 - 1 = 7 -> MANI + 7 Yan = 8 -> reaches 9 Yan (tier 3) -> MANI IS picked!
+    p0.botStrategyState.prts.focus = 'yanShip';
+    const yanMembers = gd.bond('yanShip').members
+      .filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor)
+      .slice(0, 7);
+    assert.equal(yanMembers.length, 7);
+    const strongFiller = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      return r && r.isGolden && !r.diyFor && (gd.tierOf(id) || 1) >= 6
+        && !(r.bonds || []).includes('yanShip')
+        && !(r.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI');
+    });
+    assert.ok(strongFiller);
+    field(yanMembers);
+    const filler = give(m, p0, strongFiller, 'hand');
+    const mani = give(m, p0, 'chess_char_1_15_a', 'hand');
+    mani.items = [p0.newPiece('item', 'chess_item_3_04_e_a', { poolCopies: 0 })];
+    p0.recompute();
+
+    const withoutMorph = prtsChooseLineup(m, p0, buildContext(m, p0), { fast: true });
+    assert.ok(withoutMorph.set.some((p) => p.uid === filler.uid), 'strong T6 elite filler stays without morphed 9-Yan line');
+    assert.equal(withoutMorph.set.filter((p) => yanMembers.includes(p.id)).length, 6, 'emblem-only MANI does NOT trigger 7-Yan + MANI (9-Yan) start');
+
+    // Now add morph onto mani so pieceBonds includes yanShip -> need drops from 8 to 7.
+    mani.items.push(p0.newPiece('item', 'chess_item_6_09_e_a', { poolCopies: 0 }));
+    p0.recompute();
+    const withMorph = prtsChooseLineup(m, p0, buildContext(m, p0), { fast: true });
+    assert.ok(withMorph.set.some((p) => p.uid === mani.uid), 'morphed MANI with core emblem is chosen for 9-Yan lineup');
+    const yanCount = withMorph.set.filter((p) => yanMembers.includes(p.id)).length;
+    assert.equal(yanCount, 7, 'all 7 Yan members accompany morphed MANI to reach 9 Yan');
   } finally {
     h.m.dispose();
   }
