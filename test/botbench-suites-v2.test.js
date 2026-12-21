@@ -22,6 +22,26 @@ test('v2 pack: ownpicks, topteams and duck32; all3 stays as it was', () => {
   assert.deepEqual(v2[2], all3[1]);
 });
 
+test('v2-smoke pack: ownpicks 32 and topteams 32 on abyss-duck32 with valid 4-band lineups', () => {
+  const smoke = resolveSuitePack('v2-smoke');
+  assert.deepEqual(smoke.map((e) => e.id), ['ownpicks', 'topteams']);
+  const duck32 = resolveSeedList('abyss-duck32');
+  assert.equal(duck32.length, 32);
+  assert.equal(smoke[0].seedSuite, 'abyss-duck32');
+  assert.equal(smoke[0].band, '');
+  assert.equal(smoke[1].seedSuite, 'abyss-duck32');
+  assert.deepEqual(
+    Object.keys(smoke[1].bandBySeed).map(Number).sort((a, b) => a - b),
+    [...duck32].sort((a, b) => a - b),
+  );
+  duck32.forEach((seed, k) => {
+    const lineup = smoke[1].bandBySeed[seed];
+    assert.equal(lineup.length, 4);
+    assert.equal(new Set(lineup).size, 4);
+    assert.equal(lineup, TOP_TEAM_LINEUPS[k % TOP_TEAM_LINEUPS.length]);
+  });
+});
+
 test('topteams: 64 seeds, each with a valid 4-band lineup, cycling the 43 lineups in a fixed order', () => {
   assert.equal(TOP_TEAM_LINEUPS.length, 43);
   assert.equal(new Set(TOP_TEAM_LINEUPS.map((l) => l.join('+'))).size, 42);

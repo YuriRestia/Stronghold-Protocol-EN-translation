@@ -135,6 +135,22 @@ export const BOTBENCH_SUITE_PACKS = Object.freeze({
       shardScale: 0.5,
     }),
   ]),
+  // v2-smoke: fast balanced check (ownpicks 32 + topteams 32) on abyss-duck32 for slice-by-slice iteration
+  'v2-smoke': Object.freeze([
+    Object.freeze({
+      id: 'ownpicks',
+      seedSuite: 'abyss-duck32',
+      band: '',
+      shardScale: 1,
+    }),
+    Object.freeze({
+      id: 'topteams',
+      seedSuite: 'abyss-duck32',
+      band: '',
+      bandBySeed: topTeamsBandBySeed(BOTBENCH_SUITES['abyss-duck32']),
+      shardScale: 1,
+    }),
+  ]),
 });
 
 /**
@@ -192,7 +208,7 @@ export function resolveSeedList(spec) {
 }
 
 /**
- * Resolve a named multi-suite CI pack (`all3`, `v2`).
+ * Resolve a named multi-suite CI pack (`all3`, `v2`, `v2-smoke`).
  */
 export function resolveSuitePack(packName) {
   const key = String(packName || '').trim();

@@ -61,7 +61,7 @@ on:
         default: ''
         type: string
       suite_pack:
-        description: 'Optional multi-suite pack (v2 = ownpicks 64 + topteams 64 + Duck Lord 32; all3 = 0-Touch 64 + Duck Lord 32 + 1-Touch 64; overrides band/seed_suite)'
+        description: 'Optional multi-suite pack (v2 = ownpicks 64 + topteams 64 + Duck Lord 32; v2-smoke = ownpicks 32 + topteams 32 balanced smoke pack; all3 = 0-Touch 64 + Duck Lord 32 + 1-Touch 64; overrides band/seed_suite)'
         required: false
         default: ''
         type: string
@@ -174,9 +174,7 @@ jobs:
                 if (suiteSeeds) {
                   const nShards = Math.min(targetShards, suiteSeeds.length);
                   for (let i = 0; i < nShards; i++) {
-                    const start = Math.floor((i * suiteSeeds.length) / nShards);
-                    const end = Math.floor(((i + 1) * suiteSeeds.length) / nShards);
-                    const chunk = suiteSeeds.slice(start, end);
+                    const chunk = suiteSeeds.filter((_, idx) => idx % nShards === i);
                     if (!chunk.length) continue;
                     include.push({
                       suite: entry.id,
