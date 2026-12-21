@@ -70,7 +70,7 @@
 // the refresh economy, a trait granted to another operator that fires on its deploy, healing a refund adds
 // (botPrtsSkillUptime.js reads it; survival is the needs reading's). A first-order reading: it ignores how skills scale.
 
-import { allianceRow } from './botPrtsAllianceTable.js';
+import { allianceRow, isEconomyAlliance } from './botPrtsAllianceTable.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { NEED_JOB_WORTH } from './botPrtsEconomy.js';
 import {
@@ -110,8 +110,11 @@ const LAYER_CAP = 999;
 /** Bot tuning: the most entries one trace line lists, and its length. */
 const TRACE_ROWS = 8;
 const TRACE_MAX = 400;
-/** Benefit kinds that are economy, not combat (UV24). */
-const ECON_KINDS = Object.freeze(['funds']);
+/**
+ * Benefit kinds that are economy, not combat (UV24). UV32 (a): one kind, 'economy', holds everything an economy-reach
+ * effect of the alliance table yields (funds, a stack-gated discount, the core stacks of an obtain repeat).
+ */
+const ECON_KINDS = Object.freeze(['economy']);
 
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const round2 = (x) => Math.round(x * 100) / 100;
@@ -395,6 +398,10 @@ function readingEnv(m, ps, ctx) {
   const gd = ctx?.gd || gdOf(m, ps);
   const preps = Math.max(0, num(gd.bossRound) - num(m?.round, 1));
   const role = designatedPrtsRole(m, ps);
+  const lastRes = m.lastResults instanceof Map ? m.lastResults.get(ps.playerId) : null;
+  const leakedLast = Array.isArray(lastRes?.leaked) ? lastRes.leaked.length : 0;
+  // UV32 (c): an anchor that leaked last round or sits at critical LP prioritizes combat power over economy assembly
+  const leaking = leakedLast > 0 || (ps.lp ?? 99) <= 14;
   const env = {
     gd,
     ctx: ctx?.gd ? ctx : { gd, owned: ctx?.owned || ownedBandSummary(m, ps) },
@@ -402,6 +409,8 @@ function readingEnv(m, ps, ctx) {
     pool: poolBases(m, gd),
     preps,
     role,
+    leakedLast,
+    leaking,
     // UV24: the buy score counts a fund a round as POINTS_PER_FUND points (botPrtsEconomy.js prtsBuyScore,
     // estGoldPerRound × 3.5): an anchor turns a fund it gets into board strength for the round it spends it, so an
     // economy payout is worth its funds a prep; a hyper reinvests what it earns until the boss round (the engine's
@@ -1038,8 +1047,11 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     if (e.kind === 'traitRepeat' && e.reach === 'economy') {
       if (replacedFor(i, null) || !(effectCover(c, x) > 0)) return;
       const rep = repeatBenefit(m, ps, env, cp, num(v) + num(e.plus), [...units, ...bridges]);
-      parts.stacks += rep.points;
-      addKind('stacks', rep.points);
+      // UV32 (a): what an economy-reach effect yields, the core stacks of its repeat included, is economy: its own kind,
+      // counted over the role's horizon (econPoints) like the funds, so the anchor rule below sees it
+      const pts = rep.points * (env.preps > 0 ? env.horizon / env.preps : 0);
+      parts.stacks += pts;
+      parts.econStacks = (parts.econStacks || 0) + pts;
       econFunds += rep.fundsPerPrep;
       return;
     }
@@ -1151,7 +1163,38 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     }
   }
   parts.econ = econPoints(env, econFunds);
-  addKind('funds', parts.econ);
+  parts.econFunds = econFunds;
+  const rawEcon = parts.econ + (parts.econStacks || 0);
+  const isEconOnly = (rawEcon > 0)
+    && Object.keys(kinds).every((k) => ECON_KINDS.includes(k));
+  const isUnactivatedEcon = !ps.bonds?.[bondId]?.active && (isEconomyAlliance(bondId) || isEconOnly || rawEcon > 0);
+  let econPayback = rawEcon;
+  let late = false;
+  if (isUnactivatedEcon) {
+    // UV32 (b): an unactivated economy alliance must pay back its activation cost (missing members' prices + search
+    // cost) within the preps left after assembly delay. Total payback compares all preps left against total cost;
+    // the score amortizes that cost over the role's horizon (env.horizon / env.preps) so an anchor (horizon 1) is
+    // weighed consistently with its single-prep benefit while a hyper (horizon = preps) bears the full upfront cost.
+    const missing = [...off, ...bridges].filter((u) => !u.owned);
+    const missingCount = missing.length;
+    const buyCost = missing.reduce((s, u) => s + Math.max(0, num(gd.chessPrice?.(u.id), num(u.rec?.price, 1))), 0);
+    const searchCost = missingCount * 2;
+    const commitFunds = buyCost + searchCost;
+    const totalCommitPoints = commitFunds * POINTS_PER_FUND;
+    const delayPreps = Math.min(env.preps, Math.ceil(missingCount / 2));
+    const paybackPreps = Math.max(0, env.preps - delayPreps);
+    const scale = env.preps > 0 ? paybackPreps / env.preps : 0;
+    const horizonFactor = env.preps > 0 ? env.horizon / env.preps : 0;
+    const totalRawEcon = horizonFactor > 0 ? rawEcon / horizonFactor : 0;
+    if (paybackPreps <= 0 || totalRawEcon * scale <= totalCommitPoints) {
+      late = true;
+    }
+    const amortizedCommit = totalCommitPoints * horizonFactor;
+    econPayback = rawEcon * scale - amortizedCommit;
+    parts.commit = round2(amortizedCommit);
+    parts.paybackPreps = paybackPreps;
+  }
+  addKind('economy', Math.max(0, econPayback));
   // a slot an outsider takes costs what its own worth there (its deals with what this alliance gives it) falls short of
   // the weakest unit she would field in it; a stronger member costs nothing, but is no benefit of the alliance. UV22: a
   // benefit bought only with outsiders (none of the core members she can field belongs to the alliance) pays each
@@ -1163,7 +1206,9 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   }
   parts.cost += swapCost;
   const benefit = Object.values(kinds).reduce((s, p) => s + p, 0);
-  const worth = benefit - parts.cost * NEED_JOB_WORTH;
+  const economy = benefit > 0 && Object.keys(kinds).every((k) => ECON_KINDS.includes(k));
+  const leakingAnchorBlock = env.role !== 'hyper' && env.leaking && !ps.bonds?.[bondId]?.active && isEconOnly;
+  const worth = leakingAnchorBlock ? Math.min(0, benefit - parts.cost * NEED_JOB_WORTH) : benefit - parts.cost * NEED_JOB_WORTH;
   return {
     id: bondId,
     tier,
@@ -1177,7 +1222,8 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     members: off.map((u) => u.id),
     swaps,
     slots: off.length,
-    economy: benefit > 0 && Object.keys(kinds).every((k) => ECON_KINDS.includes(k)),
+    economy,
+    late,
     kinds,
     parts,
   };
@@ -1421,7 +1467,19 @@ export function prtsSecondAlliances(m, ps, focus, { ctx = null, prev = [] } = {}
     chosen.push(opt);
     free -= opt.slots;
   }
-  return { centerpiece: cp, ranked: reads.map((r) => r.best), picked, chosen, role: env.role };
+  const lateIds = reads.filter((r) => r.best?.late).map((r) => r.id);
+  const readIds = new Set(reads.map((r) => r.id));
+  for (const id of gd.bondIds || []) {
+    if (readIds.has(id) || !isEconomyAlliance(id) || id === cp.focus
+      || isBondBlocked(m, gd, id) || ps.bonds?.[id]?.active) continue;
+    const th0 = gd.bond(id)?.thresholds?.[0] ?? 0;
+    const ownedCount = env.ctx?.owned?.counts?.get(id) || 0;
+    const missingCount = Math.max(0, th0 - ownedCount);
+    const delayPreps = Math.min(env.preps, Math.ceil(missingCount / 2));
+    const paybackPreps = Math.max(0, env.preps - delayPreps);
+    if (th0 > 0 && paybackPreps <= 0) lateIds.push(id);
+  }
+  return { centerpiece: cp, ranked: reads.map((r) => r.best), picked, chosen, role: env.role, late: lateIds };
 }
 
 /**

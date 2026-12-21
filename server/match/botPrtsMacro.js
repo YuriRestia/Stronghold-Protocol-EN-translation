@@ -7,6 +7,7 @@
 import { diyRecord, diySlot } from '../../shared/diy.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { planOf } from './aiPlan.js';
+import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { prtsBandFactor, prtsBandWorth } from './botPrtsDraft.js';
 import { engineOpportunity } from './botPrtsEngine.js';
 import { prtsBountyKillChance } from './botPrtsOdds.js';
@@ -16,8 +17,6 @@ import {
   designatedPrtsRole,
   effectivePrtsRole,
   HYPER_BAND_ORDER,
-  INVESTOR_BOND,
-  isAssemblingInvestor,
   isCarrySuited,
   isHyperLeaningBand,
   levelTargetsOf,
@@ -604,6 +603,35 @@ export function hasTeamMedic(m, gd = null) {
 }
 
 /**
+ * True when a team-medic strategy (a band whose `auto_chess_change_map` buffs upgrade to a team healer on a
+ * golden-chess count condition, `data/bands.json`) actually covers seat `ps`: the seat holds at least the required
+ * count of elite/golden operators (`cnt` read from the band's buff data, never hard-coded). If a lobby has the band
+ * with no `*_ge` golden-chess condition, it covers every seat unconditionally.
+ */
+export function teamMedicCoversSeat(m, ps, gd = null) {
+  if (!m || !ps) return false;
+  const data = gd || gdOf(m, ps);
+  if (!hasTeamMedic(m, data)) return false;
+  let minElites = null;
+  for (const p of m.order || []) {
+    if (!p?.bandId) continue;
+    const band = data.band?.(p.bandId);
+    const ref = band?.effectRef ? data.band(band.effectRef) : null;
+    for (const buff of [...(band?.buffs || []), ...(ref?.buffs || [])]) {
+      if (buff?.key !== 'auto_chess_change_map') continue;
+      const cond = String(buff?.bbStr?.common_condition || '');
+      if (/golden_chess_ge$/.test(cond)) {
+        const cnt = Math.max(0, Math.trunc(Number(buff?.bb?.cnt) || 0));
+        minElites = minElites == null ? cnt : Math.min(minElites, cnt);
+      }
+    }
+  }
+  if (minElites == null) return true;
+  const elites = ps.allChess().filter((piece) => piece?.kind === 'chess' && data.isGolden(piece.id)).length;
+  return elites >= minElites;
+}
+
+/**
  * True when any co-op teammate drafted Duck Lord (`band_ducklord`), which replaces random
  * wave units across all players' boards with stealth/heavy Duck units from Round 5 onward.
  */
@@ -1129,8 +1157,8 @@ function secondDetailOf(round, read) {
  * (botPrtsEconomy.js prtsPrepPreamble), from the seat as it stands, so a seat handed to the AI mid-match gets one on
  * its first prep. The second alliances are every one whose benefit to the core's centerpiece pays for its board slots
  * (playbook UV19, botPrtsSecondAlliance.js prtsSecondAlliances; one `SECOND` trace line states the reading); the
- * designated hyper seat assembling Investor plays Investor first (the assembly of botPrtsRoles.js
- * isAssemblingInvestor). Never writes legacy's focus memory (`_botFocus`, `_botFocusId`).
+ * designated hyper seat assembling its engine alliance (botPrtsAllianceTable.js obtainRepeatAlliance) plays it first
+ * while its payback reading still pays (UV32). Never writes legacy's focus memory (`_botFocus`, `_botFocusId`).
  */
 export function buildPrtsRoundPlan(m, ps) {
   if (!ps) return null;
@@ -1175,10 +1203,14 @@ export function buildPrtsRoundPlan(m, ps) {
   const prev = st.focus === focus ? prtsSecondList(st) : [];
   const read = prtsSecondAlliances(m, ps, focus, { ctx: { gd, owned }, prev });
   let seconds = read.picked.slice();
-  // the designated hyper seat assembling Investor plays it as its first second alliance (botPrtsRoles.js
-  // isAssemblingInvestor: the engine role's own assembly, not a worth reading)
-  if (focus !== INVESTOR_BOND && isAssemblingInvestor(m, ps, designatedPrtsRole(m, ps))) {
-    seconds = [INVESTOR_BOND, ...seconds.filter((id) => id !== INVESTOR_BOND)];
+  // the designated hyper seat assembling its engine alliance plays it as its first second alliance (the engine role's
+  // own assembly, not a worth reading). Playbook UV32 (e): the engine alliance is read from the alliance table (the
+  // economy-reach alliance that repeats obtain traits, obtainRepeatAlliance), not named; (b): not once its payback
+  // reading says it can no longer pay for itself (`late`)
+  const engineBond = obtainRepeatAlliance(gd);
+  if (engineBond && focus !== engineBond && designatedPrtsRole(m, ps) === 'hyper' && !isBondBlocked(m, gd, engineBond)
+    && m.round < gd.bossRound && !ps.bonds?.[engineBond]?.active && !(read.late || []).includes(engineBond)) {
+    seconds = [engineBond, ...seconds.filter((id) => id !== engineBond)];
   }
 
   st.focus = focus;
@@ -1291,9 +1323,7 @@ export function prtsCurveLevelPrice(m, ps, { role = null } = {}) {
   // row 8d: the shop level her re-trigger engine's operator first shows at (botPrtsTraits.js engineLevelTarget)
   const engineLv = engineLevelTarget(m, ps);
   const target = Math.max(targets[Math.min(targets.length - 1, r)], engineLv);
-  const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
-  const bleedingWeak = curLv + 1 >= 4 && ps.lp <= 14 && eliteCount < 2 && price > 4;
-  return !bleedingWeak && curLv < target ? price : 0;
+  return curLv < target ? price : 0;
 }
 
 /**
@@ -1384,9 +1414,10 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
       }
       const hasT6Pair = [...t6Counts.values()].some((c) => c >= 2);
       const visiL = ps.layers?.visiShip || 0;
-      const invL = ps.layers?.investShip || 0;
-      const investActive = !!ps.bonds?.investShip?.active;
-      const investMissing = !isBondBlocked(m, gd, 'investShip') && !investActive;
+      const engineBond = obtainRepeatAlliance(gd);
+      const invL = engineBond ? (ps.layers?.[engineBond] || 0) : 0;
+      const investActive = !!engineBond && !!ps.bonds?.[engineBond]?.active;
+      const investMissing = !!engineBond && !isBondBlocked(m, gd, engineBond) && !investActive;
       let allowL6 = false;
       if (policy.allowFastL6 && r >= 9 && r < gd.bossRound) {
         if (investMissing && r <= 11) {
@@ -1420,22 +1451,24 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
       }
       if (!allowL6) return -1;
     } else {
-      const bleedingWeak = nextLv >= 4 && ps.lp <= 14 && eliteCount < 2 && price > 4;
-      let want = false;
-      if (!bleedingWeak && curLv < target && (boardReady || r >= 6)) want = true;
-      // row 6o: the spending plan weighed this level-up against this prep's buys and kept it (botPrtsEconomy.js
-      // prtsSpendPlan `levelChoice`): it is taken without the full-board proxy, toward the curve's or engine's target
       const choice = prtsState(ps).levelChoice;
-      if (!want && !bleedingWeak && choice?.kept && choice.round === r && choice.level === curLv
-        && curLv < Math.max(target, engineLevelTarget(m, ps))) want = true;
+      const decidedHere = !!choice && choice.round === r && choice.level === curLv;
+      // row 6o: when the spending plan weighed this level-up against a specific live-shop buy and rejected it,
+      // do not override that decision before the spare pass
+      if (!spare && decidedHere && !choice.kept) return -1;
+      let want = false;
+      if (decidedHere && choice.kept && curLv < Math.max(target, engineLevelTarget(m, ps))) {
+        want = true;
+      }
+      if (!want && curLv < target && (boardReady || r >= 6)) want = true;
       // row 8d: her re-trigger engine's operator first shows at a higher shop level (engineLevelTarget, reserve kept)
-      if (!want && !bleedingWeak && curLv < engineLevelTarget(m, ps) && ps.funds >= price + reserve) want = true;
+      if (!want && curLv < engineLevelTarget(m, ps) && ps.funds >= price + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && nextLv === 5 && r >= 8
         && ps.lp >= 20 && eliteCount >= 2 && ps.funds >= price + 6 + reserve) want = true;
       if (!want && spare && curLv < target + 1 && curLv < 4 && boardReady
         && price <= 4 && ps.funds >= price + 4 + reserve) want = true;
-      if (!want && !bleedingWeak && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
+      if (!want && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
       if (!want) return -1;
     }
     return price;

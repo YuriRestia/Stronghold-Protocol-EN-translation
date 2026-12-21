@@ -14,6 +14,7 @@ import {
   refreshLayers,
 } from './bot.js';
 import { basePositionClass, countFree, freeSlot } from './board.js';
+import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { HOVER_KEYS } from '../sim/content/enemies.js';
 import { planProtected } from './aiEconomy.js';
@@ -36,10 +37,12 @@ import {
   prtsHoldMerge,
   prtsLeftoverLevelPrice,
   prtsLevelUp,
+  prtsLevelWant,
   prtsMergesNow,
   prtsSecondList,
   prtsState,
   syncPrtsState,
+  teamMedicCoversSeat,
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
@@ -132,11 +135,12 @@ import {
   engineTarget,
   ownedSupplyMap,
   POINTS_PER_FUND,
+  prtsPriceToken,
   recurringSupply,
   stackSupplyPoints,
   traitBuyValues,
-  traitsOf,
 } from './botPrtsTraits.js';
+export { prtsPriceToken };
 
 const SILENCE_BASE = 'chess_char_2_02_a';
 const BAGPIPE_BASE = 'chess_char_4_07_a';
@@ -184,6 +188,33 @@ function poolLeftOf(m, ps, base) {
 function poolHas(m, ps, base) {
   const pool = typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool;
   return pool?.has?.(base) ?? false;
+}
+
+/**
+ * Smallest threshold of `bondId` strictly above `currentCount` that fits on the seat's board (deployCap + bonus),
+ * or 0 when none is reachable. Used so every step between thresholds (e.g. 3 -> 4 -> 5 -> 6) gets value.
+ */
+function nextReachableBondThreshold(gd, ps, bondId, currentCount) {
+  if (!bondId) return 0;
+  const th = gd.bond?.(bondId)?.thresholds;
+  if (!Array.isArray(th) || !th.length) return 0;
+  const cap = (gd.deployCap || 8) + (ps.deployCapBonus || 0);
+  for (const t of th) {
+    if (t > currentCount && t <= cap) return t;
+  }
+  return 0;
+}
+
+/**
+ * True when a held pair still has realistic third-copy odds: copies >= 2 (still short of merge), pool holds copies
+ * (or has no entry), and its tier can roll at the current or next shop level. Replaces the hard `round <= 6` cut.
+ */
+function hasPairCopyOdds(m, ps, gd, base, copies, need) {
+  if (copies < 2 || copies >= need) return false;
+  if (poolHas(m, ps, base) && poolLeftOf(m, ps, base) <= 0) return false;
+  const tier = gd.tierOf(base) || 1;
+  const maxReachTier = Math.min(gd.maxShopLevel || 6, (ps.shop?.level || 1) + 1);
+  return tier <= maxReachTier;
 }
 
 export function investorMultiplier(ps) {
@@ -417,7 +448,7 @@ export function buildContext(m, ps, cachedModel = null) {
     fly: flyTotal,
     mateClaims,
     roles: { blockers, antiAir, healers, sustain, total: ps.allChess().length },
-    hasTeamMedic: typeof m.teamMedicGranted === 'function' && m.teamMedicGranted(),
+    hasTeamMedic: teamMedicCoversSeat(m, ps, gd),
     // playbook UV4, UV16-UV18: what her fielded board supplies per job against the coming wave, from the shipped profile
     // table only; null without a table (every need term then plays as before the table existed)
     needs: prtsBoardNeedGrades(m, ps, gd),
@@ -1849,7 +1880,11 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
     const focusCount = focus ? (ctx.owned.counts.get(focus) || 0) : 0;
     const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
     if (inFocus && focusCount < focusTop) {
-      s += 36 + (m.round < gd.bossRound && engineFor(m, rec, focus) ? 10 : 0);
+      const nextTh = nextReachableBondThreshold(gd, ps, focus, focusCount);
+      const stepBonus = nextTh > 0 && focusCount >= 3
+        ? Math.round(8 * ((focusCount + 1) / nextTh))
+        : 0;
+      s += 36 + stepBonus + (m.round < gd.bossRound && engineFor(m, rec, focus) ? 10 : 0);
     }
     for (const b of rec.bonds || []) {
       const bond = gd.bond(b);
@@ -1976,7 +2011,7 @@ function activeBoardAndDeckDrop(gd, ps, piece) {
 // Bot tuning (row 6s): junk bench units sold per prep by the bench trim, from round 5.
 const BENCH_TRIM_MAX = 4;
 
-export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, singleFromRound = 9 } = {}) {
+export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
   const ctx = buildContext(m, ps);
@@ -2022,7 +2057,8 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
       const activeEngines = (rec.bonds || []).filter((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b));
       if (!activeEngines.length) continue;
       const base = gd.baseIdOf(p.id);
-      const rank = (activeEngines.includes('investShip') ? 300 : 0)
+      const engineBond = obtainRepeatAlliance(gd);
+      const rank = (engineBond && activeEngines.includes(engineBond) ? 300 : 0)
         + (activeEngines.includes('visiShip') ? 150 : 0)
         + (activeEngines.includes('miraShip') ? 80 : 0)
         + (gd.isGolden(p.id) ? 100 : 0)
@@ -2044,30 +2080,56 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     lockedUids.add(uid);
   }
 
+  // Protect any owned copy whose base matches an unsold frozen-shop target from last round so a frozen merge pair is
+  // never broken before prtsBuyFrozenTargets can buy it.
+  const st = prtsState(ps);
+  const fz = st.freeze;
+  if (fz && fz.round === m.round - 1 && Array.isArray(fz.ids) && fz.ids.length && ps.shop?.slots) {
+    const frozenBases = new Set();
+    for (const s of ps.shop.slots) {
+      if (s && !s.sold && s.kind === 'chess' && fz.ids.includes(s.id)) {
+        frozenBases.add(gd.baseIdOf(s.id));
+      }
+    }
+    if (frozenBases.size) {
+      for (const p of ps.allChess()) {
+        if (p?.kind === 'chess' && frozenBases.has(gd.baseIdOf(p.id))) lockedUids.add(p.uid);
+      }
+    }
+  }
+
+  const bankedSet = new Set(Array.isArray(st.bankedUids) ? st.bankedUids : []);
+  if (bankedSet.size) {
+    const live = new Set(ps.allChess().map((p) => p.uid));
+    st.bankedUids = [...bankedSet].filter((uid) => live.has(uid));
+  }
+
   const jesicaBases = new Set();
   const keepBases = new Set();
   for (const id of Array.isArray(plan?.keep) ? plan.keep : []) {
     if (id && !gd.isGolden(id)) keepBases.add(gd.baseIdOf(id));
   }
   for (const p of ps.board.values()) {
-    if (p?.kind === 'chess') keepBases.add(gd.baseIdOf(p.id));
+    if (p?.kind === 'chess' && !gd.isGolden(p.id)) keepBases.add(gd.baseIdOf(p.id));
   }
-  const keepTierMin = (ps.shop?.level || 1) - 1;
+  // UV33: do not blindly protect every benched unit of tier >= shop.level - 1; bench units stay only for a real
+  // reason below (focus step, active second alliance, live pair with odds, board need, engine/trait, or plan keep).
   for (const p of ps.allChess()) {
     if (!p || p.kind !== 'chess') continue;
     const c = gd.chess(p.id);
     if (!c) continue;
     const bList = c.bonds || [];
     if ((ctx.focus && bList.includes(ctx.focus))
-      || bList.some((b) => isPrtsSecond(ctx, b))
-      || (gd.tierOf(p.id) || 1) >= keepTierMin) {
+      || bList.some((b) => isPrtsSecond(ctx, b))) {
       keepBases.add(gd.baseIdOf(p.id));
     }
   }
 
-  const keep = [];
   const junk = [];
   const sellList = Array.isArray(plan?.sell) ? plan.sell : [];
+  const focusNextTh = ctx.focus
+    ? nextReachableBondThreshold(gd, ps, ctx.focus, ctx.owned.counts.get(ctx.focus) || 0)
+    : 0;
 
   for (const p of bench) {
     if (!p || p.kind !== 'chess') continue;
@@ -2091,7 +2153,12 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     const copies = c.isGolden ? 0 : (ctx.copies.get(base) || 0);
     const need = gd.mergeCount(base) || 3;
     const pairLive = copies + 1 >= need && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base));
+    const pairOdds = hasPairCopyOdds(m, ps, gd, base, copies, need);
     const coreReady = bonds.some((b) => gd.bond(b)?.isCore && (ctx.owned.counts.get(b) || 0) >= 4);
+    const inFocus = !!ctx.focus && bonds.includes(ctx.focus);
+    const focusStep = inFocus && focusNextTh > 0;
+    const fillsNeed = !!ctx.needs && prtsNeedGain(m, ps, ctx, p.id).fills.length > 0;
+    const fillsSustain = wantCount > 0 && isTeamSustainRec(c);
     const keeperOrActive = keepBases.has(base);
     const soldByPlan = sellList.some((s) => s === p.id || s === base);
     // row 6s: a bench unit whose trait pays while it is held is no junk whatever its tier: a stack source with one of
@@ -2101,57 +2168,37 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor', maxSingleTier = 2, 
     const stacksLive = benchEcon.stackPerRound > 0 && [...(benchEcon.stackBonds || [])].some((b) => ps.bonds?.[b]?.active);
     const paysHeld = m.round < gd.bossRound && (stacksLive || benchEcon.benchPassive
       || benchEcon.gainCountLive || benchEcon.isRefreshEngine);
+    // UV33: unified buy/sell valuation — keep anything that is protected, a live pair with real odds, fills a board
+    // need or sustain slot, advances the focus or holds an active core/second alliance, pays while held, or sustains an
+    // active BOARD_AND_DECK bond. Pure fund-banking leftovers from last prep only leave when none of those still hold.
     const useful = !soldByPlan && (
       isProtected
       || pairLive
+      || pairOdds
       || keeperOrActive
+      || focusStep
       || coreReady
+      || fillsNeed
+      || fillsSustain
       || paysHeld
-      || (copies >= 2 && m.round <= 6)
       || activeBoardAndDeckDrop(gd, ps, p)
     );
-    const tierBonus = soldByPlan
-      ? 0
-      : pairLive
-        ? 400
-        : c.isGolden
-          ? 350
-          : (p.items || []).length > 0
-            ? 300
-            : useful
-              ? 150
-              : 0;
+    if (useful) continue;
+    const tierBonus = soldByPlan ? 0 : bankedSet.has(p.uid) ? -50 : 0;
     const score = unitStandAloneScore(m, ps, p, ctx)
       + (nnueUnitPrior(base).hcLift || 0) * 20
       + tierBonus;
-    (useful ? keep : junk).push({ p, v: score, useful, protected: isProtected });
+    junk.push({ p, v: score, protected: isProtected, banked: bankedSet.has(p.uid) });
   }
 
-  const budget = m.isSolo ? 6 : 4;
-  const all = keep.concat(junk).sort((a, b) => b.v - a.v || a.p.uid - b.p.uid);
-  for (const entry of all.slice(budget)) {
-    if (!entry.protected) tryAction(() => ps.sell(entry.p.uid));
-  }
-  // row 6s, the bench trim: from round 5 at most BENCH_TRIM_MAX junk units a prep, the least valuable first (junk: tier
-  // below shop level - 1, no live pair, outside the focus and second alliance and off the board, nothing paying while
-  // held; see `useful` above)
-  if (m.round >= 5) {
+  // UV33: no blind bench-slot cap and no blanket low-tier singles sale. Only true dead weight (junk) is trimmed,
+  // least valuable first (from round 5 up to BENCH_TRIM_MAX, or whenever the hand has no free slots left).
+  const trimLimit = freeSlot(ps.hand) < 0 ? Math.max(1, BENCH_TRIM_MAX) : (m.round >= 5 ? BENCH_TRIM_MAX : 0);
+  if (trimLimit > 0) {
     let trimmed = 0;
     for (const entry of junk.slice().sort((a, b) => a.v - b.v || a.p.uid - b.p.uid)) {
-      if (trimmed >= BENCH_TRIM_MAX) break;
+      if (trimmed >= trimLimit) break;
       if (!entry.protected && ps.find(entry.p.uid) && tryAction(() => ps.sell(entry.p.uid))) trimmed++;
-    }
-  }
-
-  if (m.round >= singleFromRound) {
-    const postCopies = copyCountsMap(gd, ps);
-    for (const p of ps.hand) {
-      if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) continue;
-      if ((gd.tierOf(p.id) || 0) > maxSingleTier) continue;
-      const base = gd.baseIdOf(p.id);
-      if ((postCopies.get(base) || 0) >= 2) continue;
-      if ((p.items || []).length > 0 || lockedUids.has(p.uid) || planProtected(m, ps, p)) continue;
-      tryAction(() => ps.sell(p.uid));
     }
   }
 }
@@ -2548,7 +2595,8 @@ export function prtsSellJunk(m, ps) {
       const bond = gd.bond(b);
       if (bond?.countMode !== 'BOARD_AND_DECK' || isBondBlocked(m, gd, b)) return false;
       if (m.round >= gd.bossRound) return ps.bonds?.[b]?.active && (ps.layers?.[b] || 0) >= 20;
-      return isPrtsSecond(ctx, b) || (b === 'investShip' && effRole === 'hyper') || ps.bonds?.[b]?.active;
+      // the hyper's engine alliance, read from the alliance table (playbook UV32 (e): no alliance id here)
+      return isPrtsSecond(ctx, b) || (b === obtainRepeatAlliance(gd) && effRole === 'hyper') || ps.bonds?.[b]?.active;
     }) && isUniqueBase;
     const needInvBridge = !isBondBlocked(m, gd, 'investShip')
       && (rec.bonds || []).includes('investShip')
@@ -2837,13 +2885,14 @@ function evalShopChess(m, ps, slot, ctx, {
   const at = copyOfferAt(ctx, slot.id, shopAt);
   const parts = {};
   let sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt: at, parts }) - netPrice;
+  const focusNextTh = ctx.focus ? nextReachableBondThreshold(gd, ps, ctx.focus, focusCount) : 0;
   const forceBuy = merges
-    || (focusNew && (focusCount < 3 || focusCount + 1 >= focusTop))
+    || (focusNew && (focusCount < 3 || focusNextTh > 0))
     || (isFocusDiy && ownedCopies === 0 && funds >= price + 4)
     || (m.round < gd.bossRound && econ.gainMorph > 0);
 
   const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
-  const deployedSustain = cur.set.filter((p) => isTeamSustainRec(gd.chess(p.id))).length;
+  const ownedSustain = ps.allChess().filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id))).length;
   const wantSustain = sustainNeedOf(m, ps).wantCount;
   if (boardFull && !forceBuy) {
     // a role need lets a card past the full-board gate: with the profile table, a short holding need or an unanswered
@@ -2852,7 +2901,7 @@ function evalShopChess(m, ps, slot, ctx, {
       ? prtsNeedGain(m, ps, ctx, slot.id).role
       : (isBlockerRec(rec) && ctx.roles.blockers < 2) || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2);
     const needRole = classRole
-      || (isTeamSustainRec(rec) && !ctx.hasTeamMedic && deployedSustain < wantSustain);
+      || (isTeamSustainRec(rec) && !ctx.hasTeamMedic && ownedSustain < wantSustain);
     if (ownedCopies === 0) {
       // the lineup gain depends only on the lineup `cur` (rebuilt whenever what she owns changes), so it is kept on it:
       // the spending plan asks for the same cards in every shop it peeks
@@ -2962,64 +3011,6 @@ export function prtsNeedTerms(m, ps, ctx) {
       : 0;
     return Math.max(0, SUSTAIN_NEED_WORTH - counted);
   };
-}
-
-// ---- once-per-round price token (alliance step 4) ------------------------------------------------------------------
-//
-// A strategy buff with key FIRST_BUY_PRICE_KEY (data/bands.json buffs; run by server/sim/content/bands/meta.js
-// first_buy_in_round_char_price_change) prices every operator of alliance bbStr.bond at min(price, bb.price) until her
-// first shop buy of one in the round; free picks do not use it (onBuy only). ps.priceOf shows every such card at the
-// discounted price while it is unused, so a plan of several of them reads each at that price. The spending plan
-// instead prices them at their price without it and spends the token once.
-const FIRST_BUY_PRICE_KEY = 'first_buy_in_round_char_price_change';
-
-/** The dearest operator price in the data (chess.json price via gd.chessPrice), memoised per data. */
-const dearestMemo = new WeakMap();
-function dearestChessPrice(gd) {
-  if (dearestMemo.has(gd)) return dearestMemo.get(gd);
-  let best = 0;
-  for (const id of gd.visibleChess || []) best = Math.max(best, Number(gd.chessPrice(id)) || 0);
-  dearestMemo.set(gd, best);
-  return best;
-}
-
-/**
- * The seat's once-per-round price token, or null when her strategy (or the one it inherits, effectRef) has none.
- * { bond, price, unused, qualifies(id), basePrice(slot) }:
- *   price      bb.price (the handler's int(p.price, 1));
- *   unused     the token still applies this round: a probe card of that alliance priced at `probe` (the dearest
- *              operator's price twice over plus the token price, so no other price effect of the data — Foresight's
- *              1-fund discount, a trait's own fixed price — brings it down to the token price) reads at most the token
- *              price through ps.priceOf (the handler's min);
- *   basePrice  a qualifying slot's price without the token: its base price moved by the price effects every operator
- *              gets (measured on a probe of a non-qualifying operator with no price trait), plus its SPA-CC extra.
- *              A price effect that names one operator would be missed for a qualifying card while the token is on
- *              (none of the data's: garrison_04 / garrison_13 belong to operators outside Kjerag).
- */
-export function prtsPriceToken(m, ps, gd = gdOf(m, ps)) {
-  const band = gd.band?.(ps.bandId);
-  const ref = band?.effectRef ? gd.band(band.effectRef) : null;
-  const buff = [...(band?.buffs || []), ...(ref?.buffs || [])].find((b) => b?.key === FIRST_BUY_PRICE_KEY);
-  const bond = buff?.bbStr?.bond;
-  if (!bond || typeof ps.priceOf !== 'function') return null;
-  const price = Math.trunc(Number(buff.bb?.price ?? 1)) || 0;
-  const qualifies = (id) => (gd.chess(id)?.bonds || []).includes(bond);
-  const probePrice = price + 2 * dearestChessPrice(gd);
-  const extra = (slot) => (typeof ps.riskPriceExtra === 'function' ? ps.riskPriceExtra(slot) : 0);
-  const member = (gd.bond(bond)?.members || []).find((id) => gd.chess(id));
-  const probe = member ? { kind: 'chess', id: member, basePrice: probePrice, frozen: false, sold: false } : null;
-  const unused = !!probe && ps.priceOf(probe) - extra(probe) <= price;
-  let shift = 0;
-  if (unused) {
-    const plain = (gd.visibleChess || []).find((id) => !qualifies(id)
-      && !traitsOf(gd, gd.chess(id)).some((t) => t.kind === 'price'));
-    if (plain) {
-      const p = { kind: 'chess', id: plain, basePrice: probePrice, frozen: false, sold: false };
-      shift = Math.min(0, ps.priceOf(p) - extra(p) - probePrice);
-    }
-  }
-  const basePrice = (slot) => Math.max(0, (Number(slot.basePrice) || 0) + shift) + extra(slot);
-  return { bond, price, unused, qualifies, basePrice };
 }
 
 /** True when the slots hold a card worth freezing: a copy that completes a merge, or a missing focus member. */
@@ -3152,11 +3143,12 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
   const ownedCounts = new Map();
   const ownedInvestBases = new Set();
   let ownedSwire304 = 0;
+  const engineBond = obtainRepeatAlliance(gd);
   for (const piece of ps.allChess()) {
     const pb = gd.baseIdOf(piece.id);
     if (!gd.isGolden(piece.id)) ownedCounts.set(pb, (ownedCounts.get(pb) || 0) + 1);
     if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
-    if ((gd.chess(piece.id)?.bonds || []).includes('investShip')) ownedInvestBases.add(pb);
+    if (engineBond && (gd.chess(piece.id)?.bonds || []).includes(engineBond)) ownedInvestBases.add(pb);
   }
   const snipeOpts = { role, focus: ctx.focus, ownedCounts, ownedInvestBases, ownedSwire304 };
   // row 6o: the needs of her field (the co-op sustain need) are value terms of the cards that fill them
@@ -3517,7 +3509,8 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     plan.freezeLook = holdsFreezeTarget(m, ps, ctx, next?.slots);
   }
   if (levelWorth) {
-    // what the level opens: the best card of the next tier in the first shop at the new level (prtsSpendPlan)
+    // what the level opens: the best card of the next tier in the first shop at the new level (prtsSpendPlan),
+    // falling back to the best higher-odds card if the seat holds a live pair (merge reward tier lifts to lv + 1)
     const lv = ps.shop.level + 1;
     const nextShop = peekFutureShops(m, ps, 1, { level: lv })[0];
     let worth = 0;
@@ -3525,6 +3518,14 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       if (!slot || slot.kind !== 'chess' || gd.tierOf(slot.id) !== lv) continue;
       const c = valueOf(slot);
       if (c && c.v > worth) worth = c.v;
+    }
+    if (worth === 0 && ctx.pairs > 0) {
+      for (const slot of nextShop?.slots || []) {
+        if (!slot || slot.kind !== 'chess') continue;
+        const c = valueOf(slot);
+        if (c && c.v > worth) worth = c.v;
+      }
+      worth *= 0.5;
     }
     plan.levelWorth = worth;
   }
@@ -4086,9 +4087,16 @@ export function prtsLeftoverSpend(m, ps) {
   const level = prtsLeftoverLevelPrice(m, ps);
   if (level > 0 && tryAction(() => ps.levelUp())) note.level = level;
   for (let guard = 0; guard < LEFTOVER_MAX_BUYS && ps.funds > 0; guard++) {
+    const beforeUids = new Set(ps.allChess().map((p) => p.uid));
     const best = bestLeftoverCard(m, ps, buildContext(m, ps));
     if (!best || !tryAction(() => ps.buy(best.idx))) break;
     note.buys.push({ id: best.id, price: best.price, score: Math.round(best.score * 10) / 10 });
+    // UV33: tag pure fund-banking purchases so next prep's bench trim can liquidate them if still unwanted
+    const newly = ps.allChess().find((p) => !beforeUids.has(p.uid) && p.id === best.id);
+    if (newly) {
+      const banked = Array.isArray(st.bankedUids) ? st.bankedUids : [];
+      if (!banked.includes(newly.uid)) st.bankedUids = [...banked, newly.uid].slice(-12);
+    }
     // a copy that completed a merge opens its reward offer: taken now, as every buy path does
     prtsTakeOffers(m, ps);
   }
@@ -4142,14 +4150,18 @@ function freezeReasonOf(m, ps, slot) {
  * Returns how many she bought.
  * @param {{ reserve?: number }} [opts]
  */
-export function prtsBuyFrozenTargets(m, ps, { reserve = 0, hold = null } = {}) {
+export function prtsBuyFrozenTargets(m, ps, { reserve = 0, hold = null, markTried = true } = {}) {
   const fz = prtsState(ps).freeze;
   if (!fz || fz.round !== m.round - 1 || !Array.isArray(fz.ids) || !fz.ids.length || fz.tried === m.round) return 0;
-  fz.tried = m.round;
   let bought = 0;
+  let blockedByHand = false;
   // each purchase marks one slot sold, so the shop's slot count bounds the loop
   for (let guard = 0; guard < ps.shop.slots.length; guard++) {
-    if (freeSlot(ps.hand) < 0) break;
+    if (freeSlot(ps.hand) < 0) {
+      blockedByHand = ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess' && fz.ids.includes(s.id)
+        && ps.priceOf(s) <= ps.funds - reserve && freezeReasonOf(m, ps, s));
+      break;
+    }
     // row 6o: a frozen card is bought first only from the funds this prep's plan does not hold for better buys
     const idx = ps.shop.slots.findIndex((s, i) => s && !s.sold && s.kind === 'chess' && fz.ids.includes(s.id)
       && ps.priceOf(s) <= ps.funds - reserve && freezeReasonOf(m, ps, s)
@@ -4158,6 +4170,7 @@ export function prtsBuyFrozenTargets(m, ps, { reserve = 0, hold = null } = {}) {
     bought++;
     prtsTakeOffers(m, ps);
   }
+  if (markTried && !blockedByHand) fz.tried = m.round;
   return bought;
 }
 
@@ -4737,6 +4750,8 @@ export function prtsPrepPreamble(m, ps, { stance = 'auto', foresight = true } = 
 export function prtsSellBench(m, ps, { role = 'anchor' } = {}) {
   protectInvestorMembers(m, ps);
   protectPrtsBenchDiy(m, ps);
+  // Buy affordable frozen targets before selling the bench so a frozen merge pair completes instead of being sold.
+  prtsBuyFrozenTargets(m, ps, { reserve: fundsReserveOf(m, ps), hold: prtsPlanHoldFn(m, ps), markTried: false });
   prtsNativeSellJunk(m, ps, { role });
 }
 
@@ -4866,6 +4881,9 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
   const hold = prtsPlanHoldFn(m, ps, { foresight: useForesight });
   const held = () => (hold ? Math.max(reserve, hold()) : reserve);
   useImmediateConsumables(m, ps);
+  if (ps.shop.level < 6 && prtsLevelWant(m, ps, { role }) > 0) {
+    prtsLevelUp(m, ps, { role, hold: hold ? prtsPlanHold(m, ps, { foresight: useForesight, levelUp: true }) : 0 });
+  }
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(m, ps, { reserve, hold })) break;
     yield;

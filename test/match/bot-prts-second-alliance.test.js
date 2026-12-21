@@ -78,6 +78,11 @@ const NOT_REACHED = Object.freeze({
   // ground operator from the knock-outs of her real battle with the game's own redeploy time, its SP on a knock-out as
   // skill uptime, and the knock-out stack traits' stacks enter the projection
   'siracusaShip+miraShip': "Foresight's funds per slot displace it on two seeds; its refresh chance is not valued",
+  // UV32 (2026-12-21): an unactivated economy alliance must pay back its activation cost after assembly delay; on this
+  // round 10 anchor fixture with 0 Investor members owned and no fund-granting obtain traits, its repeat benefit does
+  // not cover the two missing members and search cost (marked late)
+  'yanShip+investShip': 'UV32 payback: at round 10 with 0 Investor members owned and 0 econFunds, repeat stacks do not repay activation cost',
+  'kjeragShip+investShip': 'UV32 payback: at round 10 with 0 Investor members owned and 0 econFunds, repeat stacks do not repay activation cost',
 });
 
 const SEEDS = [777, 42, 1234];
@@ -247,7 +252,9 @@ test('PRTS second alliance: a pairing at 6% or less of the records is at or near
     const raid = worthOf(yan, 'raidShip') ?? 0;
     assert.ok(!yan.picked.includes('raidShip'), `seed ${seed} Yan + Raid not picked`);
     for (const [id, share] of Object.entries(RECORDS.yanShip)) {
-      if (share >= 50) assert.ok(worthOf(yan, id) > raid, `seed ${seed} Yan: ${id} above Raid (${raid})`);
+      if (share >= 50 && !NOT_REACHED[`yanShip+${id}`]) {
+        assert.ok(worthOf(yan, id) > raid, `seed ${seed} Yan: ${id} above Raid (${raid})`);
+      }
     }
   }
 });
@@ -435,7 +442,7 @@ test('PRTS second alliance: an anchor ranks economy after the combat alliances i
   try {
     const anchor = prtsSecondAlliances(a.m, a.p0, 'kjeragShip').ranked.find((o) => o.id === 'visiShip');
     const hyper = prtsSecondAlliances(b.m, b.p0, 'kjeragShip').ranked.find((o) => o.id === 'visiShip');
-    assert.ok(anchor && hyper && hyper.kinds.funds > anchor.kinds.funds, 'a hyper counts the funds over the preps left');
+    assert.ok(anchor && hyper && hyper.kinds.economy > anchor.kinds.economy, 'a hyper counts the economy over the preps left');
   } finally {
     a.m.dispose();
     b.m.dispose();
@@ -454,7 +461,7 @@ test('PRTS second alliance: Foresight\'s stack-gated step is read with its 2 mem
     const after = secondAllianceWorth(m, p0, cp, 'visiShip', { slots: 2 }).best;
     assert.equal(after.tier, 1);
     assert.equal(after.bridges.length + after.members.length, first, 'the step needs no more members');
-    assert.ok(after.kinds.funds > before.kinds.funds, `the discount counts: ${before.kinds.funds} -> ${after.kinds.funds}`);
+    assert.ok(after.kinds.economy > before.kinds.economy, `the discount counts: ${before.kinds.economy} -> ${after.kinds.economy}`);
   } finally {
     m.dispose();
   }

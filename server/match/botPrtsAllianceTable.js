@@ -431,3 +431,20 @@ export const ALLIANCE_TABLE = Object.freeze({
 export function allianceRow(bondId) {
   return Object.prototype.hasOwnProperty.call(ALLIANCE_TABLE, bondId) ? ALLIANCE_TABLE[bondId] : null;
 }
+
+/** True when the alliance's row has an effect that reaches the owner's economy (reach 'economy'; playbook UV32). */
+export function isEconomyAlliance(bondId) {
+  return !!allianceRow(bondId)?.effects.some((e) => e.reach === 'economy');
+}
+
+/**
+ * The hyper role's engine alliance, read from the table instead of an id (playbook UV32 (e)): the first alliance of the
+ * data's order (gd.bondIds) with an economy-reach effect that repeats the owner's obtain traits (kind 'traitRepeat').
+ * null when the data holds none.
+ */
+export function obtainRepeatAlliance(gd) {
+  for (const id of gd?.bondIds || []) {
+    if (allianceRow(id)?.effects.some((e) => e.reach === 'economy' && e.kind === 'traitRepeat')) return id;
+  }
+  return null;
+}

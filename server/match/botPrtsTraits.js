@@ -2098,3 +2098,61 @@ export function engineLineupPoints(m, ps, ctx, piece) {
   }
   return funds * POINTS_PER_FUND * Math.min(ENGINE_LINEUP_ROUNDS, plan.rounds);
 }
+
+// ---- once-per-round price token (alliance step 4) ------------------------------------------------------------------
+//
+// A strategy buff with key FIRST_BUY_PRICE_KEY (data/bands.json buffs; run by server/sim/content/bands/meta.js
+// first_buy_in_round_char_price_change) prices every operator of alliance bbStr.bond at min(price, bb.price) until her
+// first shop buy of one in the round; free picks do not use it (onBuy only). ps.priceOf shows every such card at the
+// discounted price while it is unused, so a plan of several of them reads each at that price. The spending plan
+// instead prices them at their price without it and spends the token once, and buy-and-sell cycling prices them at
+// basePrice so a consumed discount is never treated as free profit.
+const FIRST_BUY_PRICE_KEY = 'first_buy_in_round_char_price_change';
+
+/** The dearest operator price in the data (chess.json price via gd.chessPrice), memoised per data. */
+const dearestMemo = new WeakMap();
+function dearestChessPrice(gd) {
+  if (dearestMemo.has(gd)) return dearestMemo.get(gd);
+  let best = 0;
+  for (const id of gd.visibleChess || []) {
+    best = Math.max(best, Number(gd.chessPrice(id)) || 0);
+  }
+  dearestMemo.set(gd, best);
+  return best;
+}
+
+/**
+ * The seat's once-per-round price token, or null when her strategy (or the one it inherits, effectRef) has none.
+ * { bond, price, unused, qualifies(id), basePrice(slot) }:
+ *   price      bb.price (the handler's int(p.price, 1));
+ *   unused     the token still applies this round: a probe card of that alliance priced at `probe` (the dearest
+ *              operator's price twice over plus the token price, so no other price effect of the data brings it down to
+ *              the token price) reads at most the token price through ps.priceOf (the handler's min);
+ *   basePrice  a qualifying slot's price without the token: its base price moved by the price effects every operator
+ *              gets (measured on a probe of a non-qualifying operator with no price trait), plus its SPA-CC extra.
+ */
+export function prtsPriceToken(m, ps, gd = gdOf(m, ps)) {
+  const band = gd.band?.(ps.bandId);
+  const ref = band?.effectRef ? gd.band(band.effectRef) : null;
+  const buff = [...(band?.buffs || []), ...(ref?.buffs || [])].find((b) => b?.key === FIRST_BUY_PRICE_KEY);
+  const bond = buff?.bbStr?.bond;
+  if (!bond || typeof ps.priceOf !== 'function') return null;
+  const price = Math.trunc(Number(buff.bb?.price ?? 1)) || 0;
+  const qualifies = (id) => (gd.chess(id)?.bonds || []).includes(bond);
+  const probePrice = price + 2 * dearestChessPrice(gd);
+  const extra = (slot) => (typeof ps.riskPriceExtra === 'function' ? ps.riskPriceExtra(slot) : 0);
+  const member = (gd.bond(bond)?.members || []).find((id) => gd.chess(id));
+  const probe = member ? { kind: 'chess', id: member, basePrice: probePrice, frozen: false, sold: false } : null;
+  const unused = !!probe && ps.priceOf(probe) - extra(probe) <= price;
+  let shift = 0;
+  if (unused) {
+    const plain = (gd.visibleChess || []).find((id) => !qualifies(id)
+      && !traitsOf(gd, gd.chess(id)).some((t) => t.kind === 'price'));
+    if (plain) {
+      const p = { kind: 'chess', id: plain, basePrice: probePrice, frozen: false, sold: false };
+      shift = Math.min(0, ps.priceOf(p) - extra(p) - probePrice);
+    }
+  }
+  const basePrice = (slot) => Math.max(0, (Number(slot.basePrice) || 0) + shift) + extra(slot);
+  return { bond, price, unused, qualifies, basePrice };
+}

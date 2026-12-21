@@ -7,7 +7,7 @@ import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
-import { traitBuyValues } from './botPrtsTraits.js';
+import { prtsPriceToken, traitBuyValues } from './botPrtsTraits.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
@@ -503,14 +503,19 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   // `floor`: funds the buy must leave whatever comes back (row 6o: the spending plan's, botPrtsEconomy.js prtsPlanHold;
   // a cycled unit may be kept, so its sale is not counted on).
   if (floor > 0 && ps.funds - price < floor) return -1;
-  const tv = traitBuyValues(m, ps, { gd, owned: ownedBandSummary(m, ps) }, slot.id, price);
+  // A once-per-round strategy price token is a scarce resource: if cycling this slot would burn it,
+  // price the cycle at its undiscounted base price so the discount is never treated as free buy-and-sell profit.
+  const token = prtsPriceToken(m, ps, gd);
+  const usesToken = !!token?.unused && token.qualifies(slot.id);
+  const basePrice = usesToken ? Math.max(price, token.basePrice(slot)) : price;
+  const tv = traitBuyValues(m, ps, { gd, owned: ownedBandSummary(m, ps) }, slot.id, basePrice);
   if (!(tv.buySell > 1e-9)) return -1;
   let cashBack = 0;
   for (const r of tv.rewards) {
     if (r.on !== 'hold' && (r.kind === 'funds' || r.kind === 'refresh')) cashBack += r.funds;
   }
-  if (profitOnly && !(cashBack > price + 1e-9)) return -1;
-  if (price > ps.funds - (cashBack >= price ? 0 : reserve)) return -1;
+  if (profitOnly && !(cashBack > basePrice + 1e-9)) return -1;
+  if (price > ps.funds - (cashBack >= basePrice ? 0 : reserve)) return -1;
   return 640 + Math.min(610, tv.buySell * 60);
 }
 

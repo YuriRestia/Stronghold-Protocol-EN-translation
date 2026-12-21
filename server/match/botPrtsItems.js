@@ -25,7 +25,6 @@ import {
   fundsReserveOf,
   gdOf,
   hasDuckLordLobby,
-  hasTeamMedic,
   isBondBlocked,
   isHealerRec,
   isPrtsSecond,
@@ -34,6 +33,7 @@ import {
   PRTS_LEVEL_TARGET,
   prtsSecondList,
   prtsState,
+  teamMedicCoversSeat,
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
@@ -1724,7 +1724,7 @@ export function sustainNeedOf(m, ps) {
   if (!ps || !m || m.isSolo) return { wantCount: 0, minRound: 99, isInfection: false };
   const gd = gdOf(m, ps);
   if (!m.wave && m.round !== gd.bossRound) return { wantCount: 0, minRound: 99, isInfection: false };
-  if (hasTeamMedic(m, gd)) return { wantCount: 0, minRound: 99, isInfection: false };
+  if (teamMedicCoversSeat(m, ps, gd)) return { wantCount: 0, minRound: 99, isInfection: false };
   const isInfection = hasInfectionTiles(m);
   const minRound = isInfection ? 3 : 4;
   if (m.round < minRound || m.round > gd.bossRound) {
