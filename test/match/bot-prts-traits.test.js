@@ -38,6 +38,7 @@ import {
   compareSupplyLines,
   defeatStackTraits,
   enablerDeals,
+  expectedRoundCounters,
   neighbourStackTraits,
   obtainRepeat,
   POINTS_PER_FUND,
@@ -896,6 +897,46 @@ test('PRTS stack projection: a milestone is reached only when the sources suppor
     } finally {
       h2.m.dispose();
     }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS stack projection: fresh R10 Dusk seat projects substantial Yan and Arcane stacks and values counter makers at prep start (UV29)', () => {
+  const DUSK = 'chess_char_5_12_a'; // Yan, Arcane; garrison_119_a: prep end, +2 active Yan / Arcane per operator obtained
+  const { h, gd, p0, field } = seat(777, { round: 10, level: 5, funds: 0 });
+  try {
+    p0.stats = { ...(p0.stats || {}), buys: 0, refreshes: 0 };
+    field([DUSK]);
+
+    const counters = expectedRoundCounters(h.m, p0, gd);
+    assert.equal(counters.spent, gd.income(10));
+    assert.equal(counters.refreshes, 0, 'never fabricate refreshes when none occurred');
+    assert.ok(counters.obtained > 2.4 && counters.obtained < 3.5, `expected ~2.5-3 buys/prep on 12g L5, got ${counters.obtained}`);
+
+    // Yan is inactive with only Dusk fielded, so prep-start supply points for Dusk and Grain Buds are 0.
+    assert.equal(p0.bonds.yanShip?.active, false, 'yanShip inactive with only Dusk');
+    assert.equal(stackSupplyPoints(h.m, p0, buildContext(h.m, p0), DUSK).points, 0, 'Dusk supply is 0 while Yan is inactive');
+    assert.equal(stackSupplyPoints(h.m, p0, buildContext(h.m, p0), GRAIN_BUDS).points, 0, 'Grain Buds supply is 0 while Yan is inactive');
+
+    // Projection uses litContext + expectedRoundCounters, so fresh R10 Dusk projects substantial Yan and Arcane stacks.
+    const yanProj = prtsStackProjection(h.m, p0, { gd }, 'yanShip');
+    const arcProj = prtsStackProjection(h.m, p0, { gd }, 'arcaneShip');
+    assert.ok(yanProj.boss > 15, `yanShip boss projection should be > 15 (got ${yanProj.boss})`);
+    assert.ok(arcProj.boss > 15, `arcaneShip boss projection should be > 15 (got ${arcProj.boss})`);
+
+    // Activate Yan: prep-start supply points must be > 0 before the first buy of the round (ps.round.gainedChess === 0).
+    const yanThreshold = gd.bond('yanShip').thresholds[0];
+    const yanFillers = gd.bond('yanShip').members
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && id !== DUSK && id !== GRAIN_BUDS)
+      .slice(0, Math.max(0, yanThreshold - 1));
+    field(yanFillers);
+    assert.equal(p0.bonds.yanShip?.active, true, 'yanShip active once threshold is met');
+    assert.equal(p0.round?.gainedChess ?? 0, 0, 'still at prep start before first buy');
+    assert.ok(stackSupplyPoints(h.m, p0, buildContext(h.m, p0), DUSK).points > 0, 'Dusk supply > 0 when Yan is active');
+    assert.ok(stackSupplyPoints(h.m, p0, buildContext(h.m, p0), GRAIN_BUDS).points > 0, 'Grain Buds supply > 0 when Yan is active');
+    assert.equal(recurringSupply(h.m, p0, buildContext(h.m, p0), gd.chess(DUSK)).get('yanShip') || 0, 0,
+      'direct recurringSupply with counters = null stays raw (0 at prep start)');
   } finally {
     h.m.dispose();
   }

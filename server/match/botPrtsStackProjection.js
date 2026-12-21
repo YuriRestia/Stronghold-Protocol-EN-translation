@@ -49,6 +49,7 @@ import { allianceRow } from './botPrtsAllianceTable.js';
 import { topBondThreshold } from './botPrtsMacro.js';
 import {
   allianceEventEffects,
+  expectedRoundCounters,
   neighbourStackTraits,
   obtainRepeat,
   obtainStackGains,
@@ -162,15 +163,9 @@ function offBoardSources(gd, bondId) {
   return out;
 }
 
-/** Her expected round counters a prep `step` preps from now (projectedCount in botPrtsTraits.js). */
+/** Her expected round counters a prep `step` preps from now (expectedRoundCounters in botPrtsTraits.js). */
 function countersAt(m, ps, gd, step) {
-  const round = Math.max(1, num(m?.round, 1));
-  const past = Math.max(1, round - 1);
-  return {
-    spent: num(gd.income?.(round + step)),
-    refreshes: num(ps.stats?.refreshes) / past,
-    obtained: num(ps.stats?.buys) / past,
-  };
+  return expectedRoundCounters(m, ps, gd, { roundOffset: step });
 }
 
 /** Stacks a prep any alliance she plays gains from the alliance-wide stack effects of the alliances active on her board. */
@@ -218,10 +213,10 @@ export function prtsStackProjection(m, ps, ctx, bondId, { lineup = [], perBattle
     const k = `${id}|${from}`;
     sources.set(k, { id, from, stacks: (sources.get(k)?.stacks || 0) + n });
   };
-  // a source's supply depends on the step only through the expected counters (the round's income): read once per value
+  // a source's supply depends on the step only through the expected counters: read once per value
   const supplyOf = (rec, fielded, only, step) => {
     const counters = countersAt(m, ps, gd, step);
-    const key = `${bondId}|${rec.chessId ?? rec.id}|${fielded ? 1 : 0}|${only}|${counters.spent}`;
+    const key = `${bondId}|${rec.chessId ?? rec.id}|${fielded ? 1 : 0}|${only}|${counters.spent}|${counters.obtained}|${counters.refreshes}`;
     if (!supplied.has(key)) {
       supplied.set(key, num(recurringSupply(m, ps, lit, rec, { fielded, only, counters }).get(bondId)));
     }

@@ -1361,6 +1361,54 @@ function hasGrantReceiver(ctx, ps, rec, t) {
 }
 
 /**
+ * Average shop unit price at shop level `level`, copy-weighted over the pool's remaining entries of tiers up to `level`
+ * (matching `shopRollChance`). Falls back to `min(max(1, level), 4)` when the match has no pool or no copies left.
+ */
+function avgUnitPrice(m, gd, level) {
+  const lv = Math.max(1, num(level, 1));
+  if (m?.pool?.entries && typeof gd?.chessPrice === 'function') {
+    let total = 0;
+    let cost = 0;
+    for (const [id, e] of m.pool.entries) {
+      if (e.tier <= lv && e.left > 0) {
+        total += e.left;
+        cost += e.left * gd.chessPrice(id);
+      }
+    }
+    if (total > 0) return cost / total;
+  }
+  return Math.min(lv, 4);
+}
+
+/**
+ * Expected round counters for a typical prep `roundOffset` rounds from now (playbook UV29).
+ * `spent` reads the round's income; `refreshes` and `histBuys` come from match stats (never fabricating refreshes when
+ * none occurred). Before the seat has any recorded buy history (`ps.stats.buys === 0`, e.g. R1 or a fresh seat),
+ * `obtained` falls back to `spent / (avgUnitPrice + 1)`.
+ */
+export function expectedRoundCounters(m, ps, gd, { roundOffset = 0 } = {}) {
+  const round = Math.max(1, num(m?.round, 1));
+  const past = Math.max(1, round - 1);
+  const targetRound = round + Math.max(0, num(roundOffset, 0));
+  const spent = Math.max(0, num(gd?.income?.(targetRound), num(ps?.round?.spent, 0)));
+  const refreshes = num(ps?.stats?.refreshes) / past;
+  const histBuys = num(ps?.stats?.buys) / past;
+  const avgPrice = avgUnitPrice(m, gd, ps?.shop?.level);
+  const obtained = (ps?.stats?.buys ?? 0) > 0 ? histBuys : (spent / (avgPrice + 1));
+  return { spent, refreshes, obtained };
+}
+
+/** Current-round counters floored at expectedRoundCounters so prep-start buy scoring values counter-driven makers. */
+function prepSupplyCounters(m, ps, gd) {
+  const expected = expectedRoundCounters(m, ps, gd);
+  return {
+    spent: Math.max(num(ps?.round?.spent, 0), expected.spent),
+    obtained: Math.max(num(ps?.round?.gainedChess, 0), expected.obtained),
+    refreshes: Math.max(num(ps?.round?.refreshes, 0), expected.refreshes),
+  };
+}
+
+/**
  * The count a counter-driven stack trait fires with in a typical prep to come (playbook UV29, the stack projection):
  * `counters` holds the seat's expected round counters ({ spent, refreshes, obtained }: funds spent, refreshes and
  * operators gained a prep); a counter it does not hold, or one that is not a round counter (shop level, hand, rows),
@@ -1431,6 +1479,7 @@ export function ownedSupplyMap(m, ps, ctx) {
   if (ctx._traitSupply) return ctx._traitSupply;
   const gd = ctx.gd;
   const out = new Map();
+  const counters = prepSupplyCounters(m, ps, gd);
   const onBoard = new Set(boardPieces(ps).map((p) => p.uid));
   const seen = new Set();
   for (const p of ps.allChess()) {
@@ -1438,7 +1487,7 @@ export function ownedSupplyMap(m, ps, ctx) {
     const key = `${base}|${onBoard.has(p.uid) ? 1 : 0}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    for (const [b, n] of recurringSupply(m, ps, ctx, gd.chess(p.id), { fielded: onBoard.has(p.uid) })) {
+    for (const [b, n] of recurringSupply(m, ps, ctx, gd.chess(p.id), { fielded: onBoard.has(p.uid), counters })) {
       if (!(n > 0)) continue;
       if (!out.has(b)) out.set(b, new Map());
       out.get(b).set(base, Math.max(out.get(b).get(base) || 0, n));
@@ -1464,7 +1513,8 @@ export function stackSupplyPoints(m, ps, ctx, id) {
   const base = gd.baseIdOf(id);
   const preps = Math.max(0, gd.bossRound - m.round);
   const supply = ownedSupplyMap(m, ps, ctx);
-  for (const [b, per] of recurringSupply(m, ps, ctx, rec)) {
+  const counters = prepSupplyCounters(m, ps, gd);
+  for (const [b, per] of recurringSupply(m, ps, ctx, rec, { counters })) {
     const others = [...(supply.get(b)?.keys() || [])].filter((x) => x !== base);
     const otherPer = others.reduce((s, x) => s + (supply.get(b).get(x) || 0), 0);
     const stacks = per * preps;
