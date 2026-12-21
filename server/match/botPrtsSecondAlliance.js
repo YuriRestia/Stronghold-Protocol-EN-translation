@@ -110,6 +110,8 @@ const LAYER_CAP = 999;
 /** Bot tuning: the most entries one trace line lists, and its length. */
 const TRACE_ROWS = 8;
 const TRACE_MAX = 400;
+/** Bot tuning: modest non-DPS support/control skill uptime credit. */
+const SUPPORT_UPTIME_WEIGHT = 0.35;
 /**
  * Benefit kinds that are economy, not combat (UV24). UV32 (a): one kind, 'economy', holds everything an economy-reach
  * effect of the alliance table yields (funds, a stack-gated discount, the core stacks of an obtain repeat).
@@ -144,6 +146,9 @@ function unitFacts(m, gd, id, owned) {
     rec,
     owned,
     deals: num(row?.jobs?.deals),
+    heals: num(row?.jobs?.heals),
+    support: num(row?.jobs?.support),
+    control: num(row?.jobs?.control),
     arts: all > 0 ? num(split.arts) / all : 0,
     skill,
     casts: num(row?.casts),
@@ -158,7 +163,7 @@ function unitFacts(m, gd, id, owned) {
     bonds: rec?.bonds || [],
     // the skill's measured cycle and its output in and out of skill (UV28, botPrtsSkillUptime.js); null on a table
     // without the version 11 cell
-    cycle: skillCycleFacts(row),
+    cycle: skillCycleFacts(row, rec),
   };
 }
 
@@ -575,7 +580,14 @@ function effectReach(e, u, x) {
 function kindGain(e, v, u, x) {
   const core = u.bonds.includes(x.focus) ? x.supply : null;
   if (e.kind === 'atk' && e.form === 'pct') return v / (1 + (core ? core.atkPct : 0));
-  if (e.kind === 'aspd' && e.form === 'points') return v / (ASPD_BASE + (core ? core.aspd : 0));
+  if (e.kind === 'aspd' && e.form === 'points') {
+    const aspdGain = v / (ASPD_BASE + (core ? core.aspd : 0));
+    if (u.cycle?.spType === 'attack' && u.cycle.spRate > 0) {
+      const up = skillUptimeGain(u.cycle, [], { rate: u.cycle.spRate * aspdGain });
+      return aspdGain + (up?.damage || 0);
+    }
+    return aspdGain;
+  }
   if (e.kind === 'dmgMul' && e.form === 'mul') return Math.max(0, v - 1);
   if (e.kind === 'artsTaken' && e.form === 'mul') return u.arts * Math.max(0, v - 1);
   if (e.kind === 'sp' && e.form === 'prob') return u.skill * spExtra(Math.min(1, v), num(x.bb[e.params?.sp]), u.spCost);
@@ -607,15 +619,15 @@ function refundGain(row, tier, u, x, replacedFor) {
     valueOf: (e) => valueAt(x.bb, e, x.layers),
     spOf: (e) => num(x.bb[e.params?.sp]),
   });
-  if (!rolls.length) return { damage: 0, casts: 0, read: null };
+  if (!rolls.length) return { damage: 0, heal: 0, utility: 0, casts: 0, read: null };
   const model = skillUptimeGain(u.cycle, rolls);
-  if (model) return { damage: model.damage, casts: model.casts, read: 'uptime' };
+  if (model) return { damage: model.damage, heal: model.heal, utility: model.utility || 0, casts: model.casts, read: 'uptime' };
   let damage = 0;
   for (const e of list) {
     const v = valueAt(x.bb, e, x.layers);
     if (v != null) damage += shareOf(e) * kindGain(e, v, u, x);
   }
-  return { damage, casts: damage / Math.max(u.skill, 1e-9), read: 'casts' };
+  return { damage, heal: 0, utility: 0, casts: damage / Math.max(u.skill, 1e-9), read: 'casts' };
 }
 
 /** Extra casts a chance `p` of `sp` SP on each skill end buys a skill of SP cost `cost` (at most double). */
@@ -1089,12 +1101,13 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
         if (replacedFor(i, u)) continue;
         const g = weight * effectReach(e, u, x) * effectCover(c, x, u) * kindGain(e, v, u, x);
         if (!(g > 0)) continue;
+        const k = c.type === 'relocated' ? 'deploy' : e.kind;
         if (ownGain.has(u.id)) {
           ownGain.set(u.id, ownGain.get(u.id) + g);
           continue;
         }
         parts.damage += u.deals * g;
-        addKind(c.type === 'relocated' ? 'deploy' : e.kind, u.deals * g * NEED_JOB_WORTH);
+        addKind(k, u.deals * g * NEED_JOB_WORTH);
       }
     }
     // UV28: the refund rolls that reach each unit (members, or everyone at a milestone: the table's reach and condition
@@ -1102,13 +1115,26 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     for (const u of units) {
       const r = refundGain(row, tier, u, x, replacedFor);
       if (r.read && step === 0) parts[r.read === 'uptime' ? 'spUptime' : 'spCasts']++;
-      if (!(r.damage > 0) && !(r.casts > 0)) continue;
+      if (!(r.damage > 0) && !(r.heal > 0) && !(r.utility > 0) && !(r.casts > 0)) continue;
       if (ownGain.has(u.id)) {
         ownGain.set(u.id, ownGain.get(u.id) + weight * r.damage);
         continue;
       }
       parts.damage += weight * u.deals * r.damage;
       addKind('sp', weight * u.deals * r.damage * NEED_JOB_WORTH);
+      if (r.heal > 0 && u.heals > 0) {
+        const healGain = weight * u.heals * r.heal;
+        parts.heal = round2((parts.heal || 0) + healGain);
+        addKind('sp', healGain * NEED_JOB_WORTH);
+      }
+      if (r.utility > 0 && (u.support > 0 || u.control > 0)) {
+        const utilJob = Math.min(1, u.support + u.control);
+        const utilGain = weight * utilJob * Math.min(1, r.utility) * SUPPORT_UPTIME_WEIGHT;
+        if (utilGain > 0) {
+          parts.utility = round2((parts.utility || 0) + utilGain);
+          addKind('sp', utilGain * NEED_JOB_WORTH);
+        }
+      }
       if (u.bonds.includes(cp.focus)) coreSp += weight * u.casts * r.casts;
     }
   });

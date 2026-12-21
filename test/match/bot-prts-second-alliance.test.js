@@ -33,6 +33,7 @@ import {
   expectedRefund,
   refundOutcomes,
   skillCycle,
+  skillCycleFacts,
   skillUptimeGain,
 } from '../../server/match/botPrtsSkillUptime.js';
 import { allianceGainFor, allianceReceived, defeatStackTraits, recurringSupply } from '../../server/match/botPrtsTraits.js';
@@ -345,12 +346,125 @@ test('PRTS second alliance: high in-skill carriers make Swift worth more than fl
     `members only below ${ms} (${low.swift.parts.spUptime}), every unit at it (${gap.swift.parts.spUptime})`);
 });
 
+test('PRTS second alliance: pure healer with hpsInSkill > hpsOutSkill earns positive sp worth from refund uptime (UV28)', () => {
+  const t = DATA['prts-unit-profiles'];
+  const at = Object.fromEntries(t.cols.map((c, i) => [c, i]));
+  const rows = t.rows.map((r) => {
+    const x = [...r];
+    x[at.dps] = 0;
+    x[at.dpsInSkill] = 0;
+    x[at.dpsOutSkill] = 0;
+    x[at.hps] = 100;
+    x[at.hpsInSkill] = 250;
+    x[at.hpsOutSkill] = 50;
+    x[at.jobs] = { ...(x[at.jobs] || {}), deals: 0, heals: 100 };
+    x[at.skillCycle] = { ...CYCLE };
+    return x;
+  });
+  const healerData = { ...DATA, 'prts-unit-profiles': { ...t, version: PRTS_UNIT_PROFILE_VERSION, rows } };
+  const ms = DATA.bonds.swiftShip.bb.power_bond_stack_cnt;
+  const read = swiftRead(777, 'sargonShip', healerData, ms);
+  assert.ok(read.swift.parts.spUptime > 0, 'healer read on its measured skill cycle');
+  assert.ok(read.swift.parts.heal > 0, `pure healer earns positive heal uptime worth (${read.swift.parts.heal})`);
+  assert.ok(read.swift.kinds.sp > 0, `heal uptime contributes to sp kind worth (${read.swift.kinds.sp})`);
+});
+
+test('PRTS second alliance: aspd alliance scores higher on attack-SP carriers than time-SP carriers (UV28)', () => {
+  const aspdData = (spType) => {
+    const t = DATA['prts-unit-profiles'];
+    const at = Object.fromEntries(t.cols.map((c, i) => [c, i]));
+    const rows = t.rows.map((r) => {
+      const x = [...r];
+      const dps = Number(x[at.dps]) || 0;
+      x[at.dpsInSkill] = dps * 2.5;
+      x[at.dpsOutSkill] = dps * 0.5;
+      x[at.skillCycle] = { ...CYCLE, spType };
+      return x;
+    });
+    return { ...DATA, 'prts-unit-profiles': { ...t, version: PRTS_UNIT_PROFILE_VERSION, rows } };
+  };
+  const readAgile = (spType) => {
+    const { m, p0 } = seat(777, 'yanShip', { data: aspdData(spType) });
+    try {
+      const r = prtsSecondAlliances(m, p0, 'yanShip');
+      return r.ranked.find((o) => o.id === 'skillfulShip') || null;
+    } finally {
+      m.dispose();
+    }
+  };
+  const atk = readAgile('attack');
+  const time = readAgile('time');
+  assert.ok(atk && time, 'Agile candidate evaluated under both SP types');
+  assert.ok(atk.parts.damage > time.parts.damage,
+    `attack-SP damage gain (${atk.parts.damage}) above time-SP (${time.parts.damage})`);
+  assert.ok(atk.worth > time.worth,
+    `attack-SP worth (${atk.worth}) strictly above time-SP (${time.worth})`);
+});
+
+test('PRTS skill uptime: duration fallback from rec.skill.duration restores timed heal gain (UV28 fix #1)', () => {
+  const row = {
+    skillCycle: { ...CYCLE, dur: null },
+    dps: 0, dpsInSkill: 0, dpsOutSkill: 0, skillDmgPerCast: 0,
+    hps: 100, hpsInSkill: 250, hpsOutSkill: 50,
+  };
+  const withoutRec = skillCycleFacts(row);
+  assert.equal(withoutRec.dur, 0, 'without rec, dur stays 0');
+  assert.equal(skillUptimeGain(withoutRec, [{ p: 1, sp: 30 }]).heal, 0, 'dur 0 still yields no heal gain');
+  const withRec = skillCycleFacts(row, { skill: { duration: 10 } });
+  assert.equal(withRec.dur, 10, 'duration skill falls back to rec.skill.duration');
+  const g = skillUptimeGain(withRec, [{ p: 1, sp: 30 }]);
+  assert.ok(g.heal > 0, `restored duration yields positive heal gain (${g.heal})`);
+  close(g.heal, (0.75 * 200) / (0.25 * 250 + 0.75 * 50), 'steady-state timed heal gain');
+});
+
+test('PRTS skill uptime: steady-state baseDps avoids initialSp dilution (UV28 fix #2)', () => {
+  // Steady-state baseDps = 0.25 * 250 + 0.75 * 50 = 100; inflated f.dps = 180 (e.g. high initialSp)
+  const f = facts({ dps: 180, dpsIn: 250, dpsOut: 50 });
+  const g = skillUptimeGain(f, [{ p: 1, sp: 30 }]);
+  const expected = (0.75 * (250 - 50)) / 100;
+  close(g.damage, expected, 'uses steady-state baseDps instead of inflated f.dps');
+  assert.ok(g.damage > (0.75 * (250 - 50)) / 180, 'strictly larger than initialSp-diluted denominator');
+});
+
+test('PRTS skill uptime & second alliance: charge healers earn heal and non-DPS support earns utility (UV28 fix #3b)', () => {
+  const chargeHealer = facts({
+    kind: 'charges', cost: 10, dur: 0, atkRate: 1,
+    dps: 0, dpsIn: 0, dpsOut: 0, perCast: 0,
+    hps: 100, hpsIn: 220, hpsOut: 40,
+  });
+  const hg = skillUptimeGain(chargeHealer, [{ p: 1, sp: 10 }]);
+  assert.ok(hg.heal > 0, `charge healer gains positive heal (${hg.heal})`);
+  close(hg.heal, hg.casts * ((100 - 40) / 100), 'charge heal scales by skill heal share');
+  assert.equal(hg.utility, hg.casts, 'cast skill utility equals extra casts');
+
+  const t = DATA['prts-unit-profiles'];
+  const at = Object.fromEntries(t.cols.map((c, i) => [c, i]));
+  const rows = t.rows.map((r) => {
+    const x = [...r];
+    x[at.dps] = 0;
+    x[at.dpsInSkill] = 0;
+    x[at.dpsOutSkill] = 0;
+    x[at.hps] = 0;
+    x[at.hpsInSkill] = 0;
+    x[at.hpsOutSkill] = 0;
+    x[at.jobs] = { ...(x[at.jobs] || {}), deals: 0, heals: 0, support: 1, control: 0 };
+    x[at.skillCycle] = { ...CYCLE };
+    return x;
+  });
+  const supData = { ...DATA, 'prts-unit-profiles': { ...t, version: PRTS_UNIT_PROFILE_VERSION, rows } };
+  const ms = DATA.bonds.swiftShip.bb.power_bond_stack_cnt;
+  const read = swiftRead(777, 'sargonShip', supData, ms);
+  assert.ok((read.swift.parts.utility || 0) > 0, `support unit earns positive utility (${read.swift.parts.utility})`);
+  assert.ok((read.swift.kinds.sp || 0) > 0, `utility contributes to kinds.sp (${read.swift.kinds.sp})`);
+});
+
 test('PRTS second alliance: a table without the skill cycle keeps the extra-casts reading (UV28 fallback)', () => {
   // rebuilt 2026-12-20 with the same intent: the committed table is version 11 now, so the table without the cycle is
   // constructed (V10_DATA) rather than read from the commit
   const now = swiftRead(777, 'sargonShip', V10_DATA, DATA.bonds.swiftShip.bb.power_bond_stack_cnt);
   assert.equal(now.swift.parts.spUptime, 0, 'no unit read on a cycle');
   assert.ok(now.swift.parts.spCasts > 0, 'the reading before UV28');
+  assert.equal(now.swift.parts.heal || 0, 0, 'fallback reading adds no heal worth');
   assert.ok(now.swift.worth > worthOf(now.r, 'skillfulShip'), 'stackable Swift above Agile as before');
   // the same state on the cycle table twice gives the same list
   const a = swiftRead(42, 'sargonShip', GAP_DATA, 20);

@@ -68,18 +68,25 @@ export function expectedRefund(rolls, cost) {
 
 /**
  * The cycle facts of a profile row (data/prts-unit-profiles.json through botPrtsUnitProfile.js prtsUnitRow), or null
- * when the row has no `skillCycle` cell (a table older than version 11, or a unit with no skill).
+ * when the row has no `skillCycle` cell (a table older than version 11, or a unit with no skill). When a `duration`
+ * skill row omits a measured `dur`, falls back to `rec.skill.duration` when available.
  */
-export function skillCycleFacts(row) {
+export function skillCycleFacts(row, rec = null) {
   const c = row?.skillCycle;
   if (!c || typeof c !== 'object') return null;
+  const kind = String(c.kind ?? '');
+  const rawDur = num(c.dur);
+  const dur = rawDur > 0
+    ? rawDur
+    : (kind === 'duration' && num(rec?.skill?.duration) > 0 ? num(rec.skill.duration) : 0);
   return {
-    kind: String(c.kind ?? ''),
+    kind,
+    spType: String(c.spType ?? ''),
     cost: num(c.cost),
     charges: Math.max(1, num(c.charges, 1)),
     manual: !!c.manual,
     castAttack: !!c.castAttack,
-    dur: num(c.dur),
+    dur,
     spRate: num(c.spRate),
     atkRate: num(c.atkRate),
     dps: num(row.dps),
@@ -120,9 +127,11 @@ export function skillCycle(f, rolls = [], { rate = 0 } = {}) {
 }
 
 /**
- * What refund `rolls` add to a unit with cycle facts `f`, relative to its measured average output: { damage (extra
- * damage over its damage per second), heal (the same of healing; timed skills only, the profile has no heal per
- * cast), casts (extra casts over the casts without), uptime: [without, with], refund (expected SP a cast uses) }.
+ * What refund `rolls` add to a unit with cycle facts `f`, relative to its measured steady-state output: { damage (extra
+ * damage over its steady-state damage per second, falling back to `dps`), heal (extra healing over steady-state
+ * healing for timed skills, or cast share for charge/instant skills), utility (relative uptime or cast gain for
+ * non-DPS support/control skills), casts (extra casts over the casts without), uptime: [without, with], refund
+ * (expected SP a cast uses) }.
  * Timed: (uptime with − without) × (output in skill − out of it); a skill whose output in skill is lower adds nothing.
  * Cast kinds: extra casts per second × the damage per cast, less the normal attack the cast takes the place of (a cast
  * that is the next attack). Null without facts (the caller's reading without the model); zeros when the refund cannot
@@ -130,7 +139,7 @@ export function skillCycle(f, rolls = [], { rate = 0 } = {}) {
  */
 export function skillUptimeGain(f, rolls, { rate = 0 } = {}) {
   if (!f) return null;
-  const zero = { damage: 0, heal: 0, casts: 0, uptime: [0, 0], refund: 0 };
+  const zero = { damage: 0, heal: 0, utility: 0, casts: 0, uptime: [0, 0], refund: 0 };
   const before = skillCycle(f, []);
   const after = skillCycle(f, rolls, { rate });
   if (!before || !after) return zero;
@@ -142,13 +151,26 @@ export function skillUptimeGain(f, rolls, { rate = 0 } = {}) {
   };
   if (before.timed) {
     const more = Math.max(0, after.uptime - before.uptime);
-    if (f.dps > 0) out.damage = (more * Math.max(0, f.dpsIn - f.dpsOut)) / f.dps;
-    if (f.hps > 0) out.heal = (more * Math.max(0, f.hpsIn - f.hpsOut)) / f.hps;
-  } else if (f.dps > 0) {
-    const attack = f.castAttack && f.atkRate > 0 ? f.dpsOut / f.atkRate : 0;
-    const net = Math.max(0, f.perCast - attack);
-    out.damage = (Math.max(0, after.castsPerSec - before.castsPerSec) * net) / f.dps;
+    const baseDps = before.uptime * f.dpsIn + (1 - before.uptime) * f.dpsOut;
+    const dpsDenom = baseDps > 0 ? baseDps : f.dps;
+    if (dpsDenom > 0) out.damage = (more * Math.max(0, f.dpsIn - f.dpsOut)) / dpsDenom;
+    const baseHps = before.uptime * f.hpsIn + (1 - before.uptime) * f.hpsOut;
+    const hpsDenom = baseHps > 0 ? baseHps : f.hps;
+    if (hpsDenom > 0) out.heal = (more * Math.max(0, f.hpsIn - f.hpsOut)) / hpsDenom;
+  } else {
+    if (f.dps > 0) {
+      const attack = f.castAttack && f.atkRate > 0 ? f.dpsOut / f.atkRate : 0;
+      const net = Math.max(0, f.perCast - attack);
+      out.damage = (Math.max(0, after.castsPerSec - before.castsPerSec) * net) / f.dps;
+    }
+    if (f.hps > 0 && f.hpsIn > f.hpsOut) {
+      const skillHealShare = Math.max(0, Math.min(1, (f.hps - f.hpsOut) / f.hps));
+      out.heal = out.casts * skillHealShare;
+    }
   }
+  out.utility = before.timed
+    ? (before.uptime > 0 ? Math.max(0, after.uptime / before.uptime - 1) : 0)
+    : out.casts;
   return out;
 }
 
