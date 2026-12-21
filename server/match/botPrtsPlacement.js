@@ -260,9 +260,12 @@ function* prtsLeaderHoldPlansSteps(m, ps, chosen) {
     const chain = (spaced ? near.filter((k) => dist.get(k) % 2 === 0) : near).slice(0, blockers.length);
     if (!chain.length) continue;
     const plan = new LayoutPlan();
+    const seeded = [];
     blockers.slice(0, chain.length).forEach((p, i) => {
+      const dir = facing(chain[i]);
       plan.set(p.uid, chain[i]);
-      plan.dirs.set(p.uid, facing(chain[i]));
+      plan.dirs.set(p.uid, dir);
+      seeded.push({ piece: p, key: chain[i], dir });
     });
     const hold = new Set(chain);
     for (const k of chain) {
@@ -273,7 +276,7 @@ function* prtsLeaderHoldPlansSteps(m, ps, chosen) {
       ps,
       chosen.filter((p) => !plan.has(p.uid)),
       { ...LAYOUT_PARAMS, roadPenalty: 0, body: FA_BODY_WEIGHT, holdTiles: hold },
-      { occupied: new Set(chain) },
+      { occupied: new Set(chain), seeded },
     );
     for (const [uid, key] of sub) {
       plan.set(uid, key);
@@ -472,7 +475,13 @@ function planSignature(plan) {
  * 3) Places remaining damage dealers sorted by DIY/DPS onto prime choke & airflow tiles.
  * 4) Places healers last onto safe off-road tiles maximizing allied DPS coverage.
  */
-export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { occupied = new Set(), exposure = 'walk' } = {}) {
+export function* prtsPlanLayoutSteps(
+  m,
+  ps,
+  pieces,
+  params = LAYOUT_PARAMS,
+  { occupied = new Set(), exposure = 'walk', seeded = [] } = {},
+) {
   const gd = gdOf(m, ps);
   const model = fieldModel(m, ps, params.body > 0);
   const routeWeights = (exposure === 'lay2' || exposure === 'lay2-soft')
@@ -518,6 +527,16 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
 
   const units = [];
   const taken = new Set(occupied);
+  for (const entry of seeded) {
+    if (!entry?.piece || !entry.key) continue;
+    const { piece, key, dir } = entry;
+    taken.add(key);
+    const r0 = recOf(piece);
+    const [r, c] = parseKey(key);
+    if (r0 && Number.isFinite(r) && Number.isFinite(c)) {
+      units.push(buildUnitSnapshot(r0, key, r, c, dir || 'RIGHT', model));
+    }
+  }
   const out = new LayoutPlan();
 
   for (const p of order) {
@@ -525,7 +544,7 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
     if (!r0) continue;
 
     const cls = p.kind === 'token' ? positionClass(r0) : placeClass(ps, gd.chess(p.id) || r0);
-    const preferHigh = cls === 'all' && basePositionClass(r0) === 'melee';
+    const preferHigh = params.roadPenalty > 0 && cls === 'all' && basePositionClass(r0) === 'melee';
     const preferRoad = isBlockerRec(r0) && r0.rangeGrid?.length === 1 && r0.rangeGrid[0].every((v) => v === 0);
     const isMedic = isHealerRec(r0);
     const healedNow = new Set(units.filter((u) => u.heal).flatMap((u) => [...u.cover]));
@@ -3224,10 +3243,13 @@ function* buildPrtsLeaderChainSteps(m, ps, chosen) {
 
   const plan = new LayoutPlan();
   const occupied = new Set();
+  const seeded = [];
   blockers.slice(0, n).forEach((p, i) => {
+    const dir = facing(chain[i]);
     plan.set(p.uid, chain[i]);
-    plan.dirs.set(p.uid, facing(chain[i]));
+    plan.dirs.set(p.uid, dir);
     occupied.add(chain[i]);
+    seeded.push({ piece: p, key: chain[i], dir });
   });
 
   const rest = chosen.filter((p) => !plan.has(p.uid));
@@ -3236,7 +3258,7 @@ function* buildPrtsLeaderChainSteps(m, ps, chosen) {
     ps,
     rest,
     { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT, roadPenalty: 0, holdTiles: new Set(chain) },
-    { occupied },
+    { occupied, seeded },
   );
   if (!sub) return null;
   for (const [uid, key] of sub) {

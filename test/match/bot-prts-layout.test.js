@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fieldModel, LayoutPlan, rangeTiles, runSteps } from '../../server/match/bot.js';
-import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
+import { fieldModel, LAYOUT_PARAMS, LayoutPlan, rangeTiles, runSteps } from '../../server/match/bot.js';
+import { basePositionClass, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import {
   PRTS_REHEARSAL_LIMITS,
   LAYOUT_RECORD_CHARS_MAX,
@@ -774,5 +774,134 @@ test('PRTS placement cleanup: no planLayoutSteps or legacy boss helper reference
     } finally {
       h.m.dispose();
     }
+  }
+});
+
+test('PRTS native placement: seeded pre-placed blockers let medics pick covering tile/facing without adding seeded uids to out', () => {
+  const { h, m, ps, model } = prepSeat();
+  try {
+    const rt = model.routes.filter((r) => !r.fly && r.tiles.length >= 3).sort((a, b) => b.tiles.length - a.tiles.length)[0];
+    assert.ok(rt, 'a ground route with at least 3 tiles');
+
+    const bKey = rt.tiles[1];
+    const rKey = rt.tiles[2];
+    const [rr, rc] = parseKey(rKey);
+
+    const blockerEntry = Object.entries(DATA.chess).find(([, c]) => (
+      c && !c.isGolden && !c.diyFor && c.visible !== false && c.attackKind !== 'heal'
+      && (c.stats?.blockCnt ?? 0) >= 2 && (c.position === 'MELEE' || c.position === 'ALL')
+    ));
+    const medicEntry = Object.entries(DATA.chess).find(([, c]) => (
+      c && !c.isGolden && !c.diyFor && c.visible !== false && c.attackKind === 'heal'
+      && ['RIGHT', 'LEFT', 'UP', 'DOWN'].some((dir) => rangeTiles(c, rr, rc, dir).includes(bKey))
+    ));
+    assert.ok(blockerEntry && medicEntry, 'found blocker and medic covering bKey from rKey');
+
+    const [blockerId] = blockerEntry;
+    const [medicId, medicRec] = medicEntry;
+    const blocker = give(m, ps, blockerId, 'hand');
+    const medic = give(m, ps, medicId, 'hand');
+    assert.ok(blocker && medic, 'created blocker and medic pieces');
+
+    const farKey = [...ps.deployMap().keys()].find((k) => {
+      if (model.ground.has(k) || k === bKey || k === rKey) return false;
+      const [fr, fc] = parseKey(k);
+      return ['RIGHT', 'LEFT', 'UP', 'DOWN'].every((dir) => !rangeTiles(medicRec, fr, fc, dir).includes(bKey));
+    });
+    assert.ok(farKey, 'found an off-road tile outside medic range of bKey');
+
+    const testMap = new Map([
+      [bKey, 'melee'],
+      [rKey, 'all'],
+      [farKey, 'ranged'],
+    ]);
+    const wrappedPs = Object.create(ps);
+    wrappedPs.deployMap = () => testMap;
+
+    // Without seeded, occupied hides the blocker so the medic prefers the empty off-road tile.
+    const unseeded = runSteps(prtsPlanLayoutSteps(
+      m,
+      wrappedPs,
+      [medic],
+      LAYOUT_PARAMS,
+      { occupied: new Set([bKey]) },
+    ));
+    assert.equal(unseeded.get(medic.uid), farKey, 'without seeded, medic falls back to off-road tile');
+
+    // With seeded, the medic sees the pre-placed blocker and picks the tile/facing that heals it.
+    const seededPlan = runSteps(prtsPlanLayoutSteps(
+      m,
+      wrappedPs,
+      [medic],
+      LAYOUT_PARAMS,
+      {
+        occupied: new Set([bKey]),
+        seeded: [{ piece: blocker, key: bKey, dir: 'RIGHT' }],
+      },
+    ));
+    assert.equal(seededPlan.has(blocker.uid), false, 'seeded blocker is not emitted into out');
+    assert.equal(seededPlan.get(medic.uid), rKey, 'medic chooses tile covering seeded blocker');
+    assert.equal(
+      rangeTiles(medicRec, rr, rc, seededPlan.dirOf(medic.uid)).includes(bKey),
+      true,
+      'chosen facing covers the seeded blocker',
+    );
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS native placement: preferHigh is disabled when roadPenalty === 0 so all-class melee-base units can take ground holdTiles', () => {
+  const { h, m, ps, model } = prepSeat();
+  try {
+    const rt = model.routes.filter((r) => !r.fly && r.tiles.length >= 3).sort((a, b) => b.tiles.length - a.tiles.length)[0];
+    assert.ok(rt, 'a ground route with at least 3 tiles');
+
+    const unitEntry = Object.entries(DATA.chess).find(([, c]) => (
+      c && !c.isGolden && !c.diyFor && c.visible !== false && c.attackKind !== 'heal'
+      && basePositionClass(c) === 'melee' && placeClass(ps, c) === 'all'
+    ));
+    assert.ok(unitEntry, 'found an all-class melee-base operator in data');
+    const [unitId, unitRec] = unitEntry;
+    const unit = give(m, ps, unitId, 'hand');
+    assert.ok(unit, 'created unit piece');
+
+    const groundKey = rt.tiles[1];
+    // Find an off-road tile that covers at least one ground tile (for preferHigh), but NOT groundKey.
+    const highKey = [...ps.deployMap().keys()].find((k) => {
+      if (model.ground.has(k) || k === groundKey) return false;
+      const [hr, hc] = parseKey(k);
+      return ['RIGHT', 'LEFT', 'UP', 'DOWN'].some((dir) => {
+        const cov = rangeTiles(unitRec, hr, hc, dir);
+        return cov.some((ck) => model.ground.has(ck)) && !cov.includes(groundKey);
+      });
+    });
+    assert.ok(highKey, 'found a high tile covering another ground tile but not groundKey');
+
+    const testMap = new Map([
+      [groundKey, 'melee'],
+      [highKey, 'ranged'],
+    ]);
+    const wrappedPs = Object.create(ps);
+    wrappedPs.deployMap = () => testMap;
+
+    const holdTiles = new Set([groundKey]);
+    const withPenalty = runSteps(prtsPlanLayoutSteps(
+      m,
+      wrappedPs,
+      [unit],
+      { ...LAYOUT_PARAMS, roadPenalty: 0.05, body: 1000, holdTiles },
+    ));
+    assert.equal(withPenalty.get(unit.uid), highKey, 'roadPenalty > 0 keeps preferHigh active');
+
+    const zeroPenalty = runSteps(prtsPlanLayoutSteps(
+      m,
+      wrappedPs,
+      [unit],
+      { ...LAYOUT_PARAMS, roadPenalty: 0, body: 1000, holdTiles },
+    ));
+    assert.equal(zeroPenalty.get(unit.uid), groundKey, 'roadPenalty === 0 disables preferHigh so ground holdTile wins');
+  } finally {
+    h.m.dispose();
   }
 });
