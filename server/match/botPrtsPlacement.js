@@ -15,7 +15,6 @@ import {
   leaderHoldPlansSteps,
   LEGACY_PREP_ACTIONS,
   PLAN_DIRS,
-  planLayoutSteps,
   positionPlanSteps,
   rangeRec,
   rangeTiles,
@@ -94,6 +93,7 @@ import { prtsUnitRow } from './botPrtsUnitProfile.js';
 import { MOVE_SCALE } from '../sim/constants.js';
 import { compareRehearsalOutcomes, decidingKey, outcomeKeys, rankedOrder } from '../sim/rehearsal.js';
 import { prtsTraceOf } from './botPrtsTrace.js';
+import { prtsRouteExposureTiles, routeBlockWeights } from './botPrtsExposure.js';
 
 const FA_BODY_WEIGHT = 0.005;
 const FA_STRIKE_PAIR = 1;
@@ -151,14 +151,23 @@ function walkRouteExposureTiles(route, cover, healCover, blockAt, p) {
   return exp;
 }
 
-function evalLayoutValue(model, units, params) {
+function evalLayoutValue(model, units, params, { exposure = 'walk', routeWeights = null } = {}) {
   const { routes } = model;
   const { cover, healCover, blockAt } = routeCoverage(units);
+  const useLay2 = exposure === 'lay2' || exposure === 'lay2-soft';
+  const expParams = exposure === 'lay2-soft' ? { ...params, minRemaining: 0.25 } : params;
   let total = 0;
 
   for (let i = 0; i < routes.length; i++) {
     const rt = routes[i];
-    const exp = walkRouteExposureTiles(rt, cover, healCover, blockAt, params);
+    let exp;
+    if (useLay2) {
+      const blockWeight = routeWeights?.get(i) ?? rt.blockWeight;
+      const route = blockWeight != null && blockWeight !== rt.blockWeight ? { ...rt, blockWeight } : rt;
+      exp = prtsRouteExposureTiles(route, cover, healCover, blockAt, expParams);
+    } else {
+      exp = walkRouteExposureTiles(rt, cover, healCover, blockAt, params);
+    }
     total += rt.n * (1 - Math.exp(-exp / (params.kill * rt.hp)));
   }
 
@@ -250,9 +259,13 @@ function planSignature(plan) {
  * 3) Places remaining damage dealers sorted by DIY/DPS onto prime choke & airflow tiles.
  * 4) Places healers last onto safe off-road tiles maximizing allied DPS coverage.
  */
-export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { occupied = new Set() } = {}) {
+export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { occupied = new Set(), exposure = 'walk' } = {}) {
   const gd = gdOf(m, ps);
   const model = fieldModel(m, ps, params.body > 0);
+  const routeWeights = (exposure === 'lay2' || exposure === 'lay2-soft')
+    ? routeBlockWeights(m, gd, model)
+    : null;
+  const evalOpts = { exposure, routeWeights };
   const map = ps.deployMap();
   const infectionTiles = infectionTilesOf(m, ps);
   const recCache = new Map();
@@ -311,13 +324,16 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
     let bestRoad = null;
     let bestRoadV = -Infinity;
     let bestSafe = null;
+    let bestHealsAny = false;
     let bestSafety = -1;
     let bestSafeV = -Infinity;
     let bestHealSum = -Infinity;
+    const within = p.kind === 'token' && typeof ps.summonRange === 'function' ? ps.summonRange(p) : null;
+    const without = p.kind === 'token' && typeof ps.summonExcluded === 'function' ? ps.summonExcluded(p) : null;
 
     for (const [r, c] of legalTiles(map, cls)) {
       const k = tileKey(r, c);
-      if (taken.has(k)) continue;
+      if (taken.has(k) || (within && !within.has(k)) || (without && without.has(k))) continue;
 
       const noise = m.rngBots() * 1e-6;
       const offRoad = !model.ground.has(k);
@@ -331,7 +347,7 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
         seen.add(sig);
 
         units.push(u);
-        const val = evalLayoutValue(model, units, params) + noise;
+        const val = evalLayoutValue(model, units, params, evalOpts) + noise;
         units.pop();
 
         if (val > bestV) {
@@ -352,8 +368,17 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
             }
             healSum += weight * mult;
           }
-          if (safety > bestSafety
-            || (safety === bestSafety && (healSum > bestHealSum + 1e-6 || (Math.abs(healSum - bestHealSum) <= 1e-6 && val > bestSafeV)))) {
+          const healsAny = healSum > 1e-6;
+          const betterHeal = (healsAny && !bestHealsAny)
+            || (healsAny === bestHealsAny && (
+              safety > bestSafety
+              || (safety === bestSafety && (
+                healSum > bestHealSum + 1e-6
+                || (Math.abs(healSum - bestHealSum) <= 1e-6 && val > bestSafeV)
+              ))
+            ));
+          if (betterHeal) {
+            bestHealsAny = healsAny;
             bestSafety = safety;
             bestHealSum = healSum;
             bestSafeV = val;
@@ -392,13 +417,13 @@ export function* prtsPlanLayoutSteps(m, ps, pieces, params = LAYOUT_PARAMS, { oc
     if (supportedContactTile(model, units, key, unit)) continue;
 
     let best = unit;
-    let bestV = evalLayoutValue(model, units, params);
+    let bestV = evalLayoutValue(model, units, params, evalOpts);
     for (const [r, c] of legalTiles(map, placeClass(ps, gd.chess(p.id) || r0))) {
       const k = tileKey(r, c);
       if (taken.has(k) || !model.ground.has(k) || !supportedContactTile(model, units, k, unit)) continue;
       const cand = buildUnitSnapshot(r0, k, r, c, unit.dir, model);
       units[idx] = cand;
-      const v = evalLayoutValue(model, units, params);
+      const v = evalLayoutValue(model, units, params, evalOpts);
       units[idx] = unit;
       if (v >= bestV) {
         best = cand;
@@ -2506,6 +2531,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
       }
     }
   } else {
+    const infectionTiles = infectionTilesOf(m, ps);
     const basePlan = tagPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'default');
     let addedBase = false;
 
@@ -2530,6 +2556,13 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         if (pos) addPlan(pos, 'position');
         addPlan(basePlan, 'default');
         addedBase = true;
+
+        if (infectionTiles.size > 0) {
+          const safePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { occupied: infectionTiles });
+          if (safePlan && safePlan.size === chosen.length) {
+            addPlan(safePlan, 'safe');
+          }
+        }
 
         // row RH4: her main alliance one member below the threshold she reaches, one candidate, right after the base
         // layouts so the budget always rehearses it (it takes the place of the last layout variant)
@@ -2560,6 +2593,19 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
           if (plans.length >= budget) break;
           if (!Object.keys(variant).length) continue;
           addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }), 'variant', { p: paramsLabel(variant) });
+        }
+
+        if (plans.length < budget) {
+          addPlan(
+            yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { exposure: 'lay2-soft' }),
+            'lay2-soft',
+          );
+        }
+        if (plans.length < budget) {
+          addPlan(
+            yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { exposure: 'lay2' }),
+            'lay2',
+          );
         }
 
         if (plans.length < budget) {
@@ -2803,9 +2849,12 @@ export function* buildGunBossDecoyPlanSteps(m, ps, chosen, bodyParams = LAYOUT_P
   const laneOcc = new Set([decoyKey]);
   for (let c = FIELD.c0; c <= FIELD.c1; c++) laneOcc.add(tileKey(decoyR, c));
 
-  const placeRest = (occ) => (usePrtsRest
-    ? prtsPlanLayoutSteps(m, ps, rest, { ...bodyParams, hold: 6, healHold: 3.5, spread: 6 }, { occupied: occ })
-    : planLayoutSteps(m, ps, rest, { ...bodyParams, spread: 6 }, { occupied: occ }));
+  const placeRest = (occ) => {
+    const restParams = usePrtsRest
+      ? { ...bodyParams, hold: 6, healHold: 3.5, spread: 6 }
+      : { ...bodyParams, spread: 6 };
+    return prtsPlanLayoutSteps(m, ps, rest, restParams, { occupied: occ });
+  };
   let sub = yield* placeRest(laneOcc);
   if (!sub || sub.size < rest.length) {
     sub = yield* placeRest(new Set([decoyKey]));
@@ -2969,7 +3018,7 @@ function* buildPrtsLeaderChainSteps(m, ps, chosen) {
   });
 
   const rest = chosen.filter((p) => !plan.has(p.uid));
-  const sub = yield* planLayoutSteps(
+  const sub = yield* prtsPlanLayoutSteps(
     m,
     ps,
     rest,
@@ -3038,9 +3087,9 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const hasChosenSustain = chosen.some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
   const leadInfo = fieldModel(m, ps, true).lead;
   const bodyParams = leadInfo ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT } : LAYOUT_PARAMS;
-  const basePlan = yield* planLayoutSteps(m, ps, chosen, bodyParams);
+  const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, bodyParams);
   if (basePlan) addPlan(basePlan, 'default');
-  if (leadInfo) addPlan(yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'legacy');
+  if (leadInfo) addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'no-body');
   if (basePlan) addPlan(leaderChainPlan(m, ps, chosen, basePlan), 'leader-chain');
 
   let rehChosen = chosen.slice();
@@ -3084,7 +3133,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
             addPlan(altDecoy);
           }
         }
-        const altMain = yield* planLayoutSteps(m, ps, healerAlt.set, bodyParams);
+        const altMain = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, bodyParams);
         if (altMain) {
           altMain.lineup = altLineup;
           altMain.swaps = healerAlt.swaps;
@@ -3112,7 +3161,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true));
     for (const alt of dpsAlts) {
       const altLineup = new Set(alt.set.map((p) => p.uid));
-      const altMain = yield* planLayoutSteps(m, ps, alt.set, bodyParams);
+      const altMain = yield* prtsPlanLayoutSteps(m, ps, alt.set, bodyParams);
       if (altMain) {
         altMain.lineup = altLineup;
         altMain.swaps = alt.swaps;
@@ -3144,7 +3193,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         }
       }
       if (leadInfo?.strike) {
-        const altStrike = yield* planLayoutSteps(m, ps, alt.set, {
+        const altStrike = yield* prtsPlanLayoutSteps(m, ps, alt.set, {
           ...LAYOUT_PARAMS,
           body: FA_BODY_WEIGHT,
           strike: FA_STRIKE_PAIR,
@@ -3169,7 +3218,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       if (addedVariants >= 2) break;
       if (!Object.keys(variant).length) continue;
       const before = plans.length;
-      addPlan(yield* planLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
       if (plans.length > before) addedVariants++;
     }
 
@@ -3184,7 +3233,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     }
 
     if (leadInfo?.strike) {
-      addPlan(yield* planLayoutSteps(m, ps, chosen, {
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
         ...LAYOUT_PARAMS,
         body: FA_BODY_WEIGHT,
         strike: FA_STRIKE_PAIR,
@@ -3197,13 +3246,13 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       sameColPenalty: 3.5 * FA_BODY_WEIGHT * STRIKE_DPS_FLOOR,
     }));
 
-    addPlan(yield* planLayoutSteps(m, ps, chosen, {
+    addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
       ...bodyParams,
       spread: 6,
       secondHold: 0.2,
     }));
 
-    addPlan(yield* planLayoutSteps(m, ps, chosen, {
+    addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
       ...LAYOUT_PARAMS,
       body: FA_BODY_WEIGHT * 0.25,
       hold: 7,
@@ -3225,7 +3274,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     for (const variant of REHEARSAL_VARIANTS) {
       if (plans.length >= maxPlans) break;
       if (!Object.keys(variant).length) continue;
-      addPlan(yield* planLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
+      addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...bodyParams, ...variant }));
     }
   }
   if (rehChosen.length > chosen.length) {
@@ -3788,19 +3837,18 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     addPlan(lisaCombined || pos || primaryPlan, lisaCombined ? 'engine' : pos ? 'position' : 'default');
     addPlan(basePlan, 'default');
   } else {
-    const legacyBasePlan = tagPlan(yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'legacy');
-    let legacySafePlan = null;
-    if (infectionTiles.size > 0) {
-      const candSafe = yield* planLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { occupied: infectionTiles });
-      if (candSafe && candSafe.size === chosen.length) legacySafePlan = tagPlan(candSafe, 'legacy-safe');
-    }
-
     if (lisaCombined) addPlan(lisaCombined, 'engine');
     if (pos) addPlan(pos, 'position');
     if (safePlan) addPlan(safePlan, 'safe');
     addPlan(basePlan, 'default');
-    if (legacySafePlan) addPlan(legacySafePlan, 'legacy-safe');
-    if (legacyBasePlan) addPlan(legacyBasePlan, 'legacy');
+    addPlan(
+      yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { ...safeOpts, exposure: 'lay2-soft' }),
+      'lay2-soft',
+    );
+    addPlan(
+      yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS, { ...safeOpts, exposure: 'lay2' }),
+      'lay2',
+    );
     if (infectionTiles.size > 0 && (hasTeamMedic(m, gd) || hasChosenSustain)) {
       addPlan(yield* buildOriginiumCarryPlanSteps(m, ps, chosen, infectionTiles, model), 'carry');
     }
@@ -3836,14 +3884,13 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
           healHold: 3.5,
         });
         addAlt(healerAlt, healBase, 'healer');
-        addAlt(healerAlt, yield* planLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, safeOpts), 'healer');
+        addAlt(healerAlt, yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, LAYOUT_PARAMS, safeOpts), 'healer');
       }
     }
 
     if (final && m.wave && noTouch && hasChosenSustain) {
       const dpsAlt = buildDpsDropHealerLineup(m, ps, chosen, model);
       if (dpsAlt) {
-        addAlt(dpsAlt, yield* planLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts), 'dealer-out');
         addAlt(dpsAlt, yield* prtsPlanLayoutSteps(m, ps, dpsAlt.set, LAYOUT_PARAMS, safeOpts), 'dealer-out');
       }
     }
@@ -3853,16 +3900,10 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }, safeOpts), 'variant', { p: paramsLabel(v) });
     }
 
-    let addedLegacyVariants = 0;
     for (const variant of REHEARSAL_VARIANTS) {
       if (plans.length >= 9) break;
       if (!Object.keys(variant).length) continue;
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts), 'variant', { p: paramsLabel(variant) });
-      if (addedLegacyVariants < 2) {
-        const before = plans.length;
-        addPlan(yield* planLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...variant }, safeOpts), 'legacy-variant', { p: paramsLabel(variant) });
-        if (plans.length > before) addedLegacyVariants++;
-      }
     }
 
     // (fork) a sweep's count above 8: the same grid as the default path, distinct layouts only (SWEEP_LAYOUT_VARIANTS)

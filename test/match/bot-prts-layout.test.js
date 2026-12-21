@@ -3,6 +3,7 @@
 // crew-docs/PRTS-playbook.md rows 6a, 6c2, 6k, 6l, 6m, 6n). Small synthetic boards: no recording, no full match.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { fieldModel, LayoutPlan, rangeTiles, runSteps } from '../../server/match/bot.js';
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import {
@@ -620,5 +621,156 @@ test('PRTS native placement: front-lane blockers and dealers face incoming groun
     assert.equal(rec.away.length, 0, `expected no unit facing away, got ${JSON.stringify(rec.away)}`);
   } finally {
     h.m.dispose();
+  }
+});
+
+test('PRTS route exposure: minRemaining keeps overflow walk exposure downstream while upstream dominates (LAY3)', () => {
+  const params = { hold: 4, secondHold: 0.5, healHold: 0.5, spread: 99, minRemaining: 0.25 };
+  const route = { tiles: ['0,0', '0,1', '0,2', '0,3'], tileTime: 1, dwell: 0, fly: false, n: 1, blockWeight: 1 };
+  const coverFront = new Map([['0,0', { g: 100, a: 100 }]]);
+  const coverAtBlocker = new Map([['0,1', { g: 100, a: 100 }]]);
+  const coverBehind = new Map([['0,3', { g: 100, a: 100 }]]);
+  const heal = new Map();
+  const fullBlock = new Map([['0,1', 2]]);
+
+  const front = prtsRouteExposureTiles(route, coverFront, heal, fullBlock, params);
+  const atBlock = prtsRouteExposureTiles(route, coverAtBlocker, heal, fullBlock, params);
+  const behind = prtsRouteExposureTiles(route, coverBehind, heal, fullBlock, params);
+
+  assert.equal(front, 100);
+  assert.equal(atBlock, 900);
+  assert.equal(behind, 25);
+  assert.ok(front > behind && atBlock > front, 'upstream exposure dominates overflow tail');
+
+  // Clamped to [0, 1] and default 0 remains unchanged.
+  assert.equal(prtsRouteExposureTiles(route, coverBehind, heal, fullBlock, { ...params, minRemaining: 0 }), 0);
+  assert.equal(prtsRouteExposureTiles(route, coverBehind, heal, fullBlock, { ...params, minRemaining: -1 }), 0);
+  assert.equal(prtsRouteExposureTiles(route, coverBehind, heal, fullBlock, { ...params, minRemaining: 2 }), 100);
+});
+
+test('PRTS native placement: medic prefers supported road tile covering allies over off-road tile covering none (LAY3)', () => {
+  const { h, m, ps, model } = prepSeat();
+  try {
+    const rt = model.routes.filter((r) => !r.fly && r.tiles.length >= 3).sort((a, b) => b.tiles.length - a.tiles.length)[0];
+    assert.ok(rt, 'a ground route with at least 3 tiles');
+
+    const bIdx = 1;
+    const rIdx = 2;
+    const prevKey = rt.tiles[bIdx - 1];
+    const bKey = rt.tiles[bIdx];
+    const rKey = rt.tiles[rIdx];
+    const [br, bc] = parseKey(bKey);
+    const [rr, rc] = parseKey(rKey);
+
+    const blockerEntry = Object.entries(DATA.chess).find(([, c]) => {
+      if (!c || c.isGolden || c.diyFor || c.visible === false || c.attackKind === 'heal') return false;
+      if ((c.stats?.blockCnt ?? 0) < 2 || (c.position !== 'MELEE' && c.position !== 'ALL')) return false;
+      return ['RIGHT', 'LEFT', 'UP', 'DOWN'].some((dir) => {
+        const cov = new Set(rangeTiles(c, br, bc, dir));
+        return cov.has(rKey) && cov.has(bKey) && cov.has(prevKey);
+      });
+    });
+    const medicEntry = Object.entries(DATA.chess).find(([, c]) => {
+      if (!c || c.isGolden || c.diyFor || c.visible === false || c.attackKind !== 'heal') return false;
+      return ['RIGHT', 'LEFT', 'UP', 'DOWN'].some((dir) => rangeTiles(c, rr, rc, dir).includes(bKey));
+    });
+    assert.ok(blockerEntry && medicEntry, 'found blocker covering adjacent road tiles and medic covering blocker');
+
+    const [medicId, medicRec] = medicEntry;
+    const [blockerId] = blockerEntry;
+    const blocker = give(m, ps, blockerId, 'hand');
+    const medic = give(m, ps, medicId, 'hand');
+    assert.ok(blocker && medic, 'created blocker and medic pieces');
+
+    // Pick an off-road tile well outside medic range of bKey.
+    const allKeys = [...ps.deployMap().keys()];
+    const farKey = allKeys.find((k) => {
+      if (model.ground.has(k) || k === bKey || k === rKey) return false;
+      const [fr, fc] = parseKey(k);
+      return ['RIGHT', 'LEFT', 'UP', 'DOWN'].every((dir) => !rangeTiles(medicRec, fr, fc, dir).includes(bKey));
+    });
+    assert.ok(farKey, 'found an off-road tile out of range of the blocker');
+
+    const testMap = new Map([
+      [bKey, 'melee'],
+      [rKey, 'all'],
+      [farKey, 'ranged'],
+    ]);
+    const wrappedPs = Object.create(ps);
+    wrappedPs.deployMap = () => testMap;
+
+    const plan = runSteps(prtsPlanLayoutSteps(m, wrappedPs, [blocker, medic]));
+    assert.equal(plan.get(blocker.uid), bKey, 'blocker stands on the forward road tile');
+    assert.equal(plan.get(medic.uid), rKey, 'medic prefers supported road tile covering ally over empty off-road tile');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS native placement: token pieces respect summonRange and summonExcluded (LAY3)', () => {
+  const { h, m, ps } = prepSeat();
+  try {
+    const tokEntry = Object.entries(DATA.tokens).find(([, t]) => t && t.placeable && t.position === 'ALL');
+    assert.ok(tokEntry, 'found a placeable ALL-position token in data');
+    const [tokId] = tokEntry;
+    const legal = legalTiles(ps.deployMap(), 'all').map(([r, c]) => tileKey(r, c));
+    assert.ok(legal.length >= 3, 'enough legal tiles on map');
+    const [excludedKey, allowedKey] = legal;
+    const piece = { uid: 99001, id: tokId, kind: 'token' };
+
+    const psRange = Object.create(ps);
+    psRange.summonRange = () => new Set([allowedKey]);
+    psRange.summonExcluded = () => null;
+    const planRange = runSteps(prtsPlanLayoutSteps(m, psRange, [piece]));
+    assert.equal(planRange.get(piece.uid), allowedKey, 'token restricted to summonRange');
+
+    const psExcl = Object.create(ps);
+    psExcl.summonRange = () => new Set([excludedKey, allowedKey]);
+    psExcl.summonExcluded = () => new Set([excludedKey]);
+    const planExcl = runSteps(prtsPlanLayoutSteps(m, psExcl, [piece]));
+    assert.equal(planExcl.get(piece.uid), allowedKey, 'token skips summonExcluded tile');
+
+    const psEmpty = Object.create(ps);
+    psEmpty.summonRange = () => new Set();
+    psEmpty.summonExcluded = () => null;
+    const planEmpty = runSteps(prtsPlanLayoutSteps(m, psEmpty, [piece]));
+    assert.equal(planEmpty.has(piece.uid), false, 'token not placed when summonRange is empty');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS placement cleanup: no planLayoutSteps import/calls and wave rehearsals carry native lay2 candidates without legacy labels (LAY3)', () => {
+  const src = readFileSync(new URL('../../server/match/botPrtsPlacement.js', import.meta.url), 'utf8');
+  assert.equal(/\bplanLayoutSteps\b/.test(src), false, 'botPrtsPlacement.js has no planLayoutSteps references');
+
+  for (const stepsFn of [prtsArrangeSteps, prtsNormalSustainArrangeSteps]) {
+    const h = makeMatch({
+      mode: 'solo',
+      difficulty: 'ABYSS',
+      fake: true,
+      seed: 101,
+      botStrategy: 'prts',
+      seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }],
+    });
+    try {
+      h.start();
+      h.toPrep(8);
+      const m = h.m;
+      const ps = m.order[0];
+      assert.ok(m.wave, 'a prep with a wave');
+      m.botRehearsal = 16;
+      const job = runSteps(stepsFn(m, ps, { final: true, defer: true }));
+      assert.ok(job && job.plans.length > 0, 'rehearsal job produced candidates');
+      const kinds = job.plans.map((pl) => pl.label?.k);
+      assert.equal(kinds.some((k) => k === 'legacy' || k === 'legacy-safe' || k === 'legacy-variant'), false,
+        `unexpected legacy label in ${kinds.join(', ')}`);
+      // When LAY2 yields a layout distinct from default, it appears tagged 'lay2-soft' or 'lay2'.
+      const nativeTags = new Set(kinds);
+      assert.ok(nativeTags.has('default'), 'default candidate present');
+      assert.ok(src.includes("'lay2-soft'") && src.includes("'lay2'"), 'native lay2 tags wired');
+    } finally {
+      h.m.dispose();
+    }
   }
 });

@@ -29,6 +29,7 @@ export function prtsRouteExposureTiles(route, cover, healCover, blockAt, p) {
   }
 
   let remaining = 1.0;
+  const minRemaining = Math.max(0, Math.min(1, Number(p?.minRemaining) || 0));
   const blockWeight = Math.max(1, Number(route.blockWeight) || 1);
   const concurrent = Math.max(1, 1 + Math.max(0, (Number(route.n) || 1) - 1) * 0.25) * blockWeight;
   let lastBlock = -Infinity;
@@ -47,7 +48,7 @@ export function prtsRouteExposureTiles(route, cover, healCover, blockAt, p) {
       const holdT = p.hold * blk * (fresh ? 1 : p.secondHold) * healMul;
       const heldShare = Math.min(remaining, blk / concurrent);
       if (dps > 0) exp += heldShare * holdT * dps;
-      remaining = Math.max(0, remaining - heldShare);
+      remaining = Math.max(minRemaining, remaining - heldShare);
       lastBlock = i;
     }
   }
