@@ -14,7 +14,9 @@ import {
   prtsBuyScore,
   prtsChooseLineup,
   prtsLeftoverSpend,
+  prtsLineupScore,
   prtsNativeSellJunk,
+  prtsPrepPreamble,
   prtsSellBench,
   prtsSpendPlan,
 } from '../../server/match/botPrtsEconomy.js';
@@ -558,5 +560,428 @@ test('HY8: prtsChooseLineup only reduces MANI need when the emblem is actually a
     assert.equal(yanCount, 7, 'all 7 Yan members accompany morphed MANI to reach 9 Yan');
   } finally {
     h.m.dispose();
+  }
+});
+
+test('UV7: R5+ buy score penalizes off-plan splash units and drops unchosen non-core/nextHits bonuses', () => {
+  const { h, gd, p0, field } = makeSeat(42030, { round: 5, level: 4, funds: 10, role: 'anchor' });
+  const m = h.m;
+  try {
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+    // Field 2 blockers of focus so blockers need is satisfied and focus is established.
+    const focusUnits = (gd.bond(focus)?.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
+    field(focusUnits.slice(0, 2));
+
+    const plainNonCore = (pred) => Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      if (!r || r.isGolden || r.diyFor) return false;
+      if ((r.garrisonIds || []).some((g) => gd.garrison(g)?.eventType !== 'IN_BATTLE')) return false;
+      if (r.profession === 'MEDIC' || r.subProfessionId === 'guardian' || r.subProfessionId === 'bard') return false;
+      const bonds = r.bonds || [];
+      if (bonds.includes(focus) || bonds.includes('investShip')) return false;
+      if (bonds.some((b) => gd.bond(b)?.activeType === 'MANI')) return false;
+      return pred(r, bonds);
+    });
+
+    // Pick a unit with a single unchosen non-core bond where n=0 and threshold[0] >= 2 (not nextHits -> formerly +3).
+    const splashNoHit = plainNonCore((r, bonds) => {
+      if (bonds.length !== 1) return false;
+      const b = gd.bond(bonds[0]);
+      return b && !b.isCore && (b.thresholds?.[0] ?? 2) >= 2;
+    });
+    assert.ok(splashNoHit, 'found plain unchosen single non-core splash unit (not nextHits)');
+
+    // Pick a unit whose single unchosen non-core bond has threshold[0] = 2 and seed 1 other member -> nextHits=true.
+    const noHitBond = gd.chess(splashNoHit).bonds[0];
+    const splashHitBond = gd.bondIds.find((bid) => {
+      const b = gd.bond(bid);
+      if (!b || b.isCore || bid === focus || bid === 'investShip' || bid === noHitBond || b.activeType === 'MANI') return false;
+      if ((b.thresholds?.[0] ?? 0) !== 2) return false;
+      const ms = (b.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+        && (gd.chess(id)?.bonds || []).length === 1
+        && (gd.chess(id)?.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE'));
+      return ms.length >= 2;
+    });
+    assert.ok(splashHitBond, 'found non-core threshold-2 bond for nextHits damping');
+    const hitMembers = gd.bond(splashHitBond).members.filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && (gd.chess(id)?.bonds || []).length === 1
+      && (gd.chess(id)?.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE'));
+    assert.notEqual(splashHitBond, noHitBond);
+    give(m, p0, hitMembers[0], 'hand');
+    p0.recompute();
+
+    const ctx = buildContext(m, p0);
+    ctx.needs = null;
+    ctx.roles.blockers = 2;
+    ctx.roles.antiAir = 2;
+    ctx.fly = 0;
+    ctx.hasTeamMedic = true;
+    ctx.mateClaims = new Set();
+
+    // Non-nextHits splash: drops free +3 bonus AND pays -14 OFF_PLAN_BUY_COST = -17 total delta between R4 and R5.
+    m.round = 4;
+    const noHitR4 = prtsBuyScore(m, p0, splashNoHit, ctx);
+    m.round = 5;
+    const noHitR5 = prtsBuyScore(m, p0, splashNoHit, ctx);
+    assert.equal(noHitR4 - noHitR5, 17, 'R5 drops +3 non-core bonus and subtracts 14 OFF_PLAN_BUY_COST');
+
+    // nextHits non-core splash: 11 * (1 - 0.25) = 8.25 (or scaled by idle share if layerScaling) + 14 OFF_PLAN_BUY_COST.
+    const bondRec = gd.bond(splashHitBond);
+    const layerScaling = (bondRec.effectDescParams || []).some((p) => p && p.perStack)
+      || (bondRec.layerMilestones || []).length > 0;
+    const idleShare = layerScaling ? 0.5 : 1;
+    const expectedHitDrop = 11 * idleShare * 0.75 + 14;
+    m.round = 4;
+    const hitR4 = prtsBuyScore(m, p0, hitMembers[1], ctx);
+    m.round = 5;
+    const hitR5 = prtsBuyScore(m, p0, hitMembers[1], ctx);
+    assert.ok(Math.abs((hitR4 - hitR5) - expectedHitDrop) < 1e-6,
+      `R5 nextHits drop ${hitR4 - hitR5} matches expected ${expectedHitDrop}`);
+
+    // Focus unit has zero UV7 penalty between R4 and R5.
+    const focusCandidate = focusUnits.find((id) => !p0.allChess().some((p) => gd.baseIdOf(p.id) === gd.baseIdOf(id))
+      && (gd.chess(id)?.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE'));
+    assert.ok(focusCandidate, 'found unowned plain focus member');
+    m.round = 4;
+    const focR4 = prtsBuyScore(m, p0, focusCandidate, ctx);
+    m.round = 5;
+    const focR5 = prtsBuyScore(m, p0, focusCandidate, ctx);
+    assert.equal(focR4 - focR5, 0, 'focus unit suffers zero UV7 buy penalty at R5');
+
+    // Second unit has zero UV7 penalty between R4 and R5.
+    const secondBond = noHitBond;
+    ctx.seconds = [secondBond];
+    m.round = 4;
+    const secR4 = prtsBuyScore(m, p0, splashNoHit, ctx);
+    m.round = 5;
+    const secR5 = prtsBuyScore(m, p0, splashNoHit, ctx);
+    assert.equal(secR4 - secR5, 0, 'second-alliance unit suffers zero UV7 buy penalty at R5');
+    assert.ok(secR5 > noHitR5, 'second-alliance unit outscores identical unchosen splash unit at R5');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('UV7: R1-R4 are completely exempt from buy and lineup penalties', () => {
+  const { h, gd, p0 } = makeSeat(42031, { round: 4, level: 4, funds: 10, role: 'anchor' });
+  const m = h.m;
+  try {
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+
+    const splashBond = gd.bondIds.find((bid) => {
+      const b = gd.bond(bid);
+      if (!b || b.isCore || bid === focus || bid === 'investShip' || b.activeType === 'MANI') return false;
+      if ((b.thresholds?.[0] ?? 0) !== 2) return false;
+      const ms = (b.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+        && (gd.chess(id)?.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE'));
+      return ms.length >= 2;
+    });
+    assert.ok(splashBond, 'found non-core threshold-2 splash bond');
+    const ms = gd.bond(splashBond).members.filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && (gd.chess(id)?.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE'));
+    const pA = give(m, p0, ms[0], 'hand');
+    const pB = give(m, p0, ms[1], 'hand');
+    p0.recompute();
+
+    const ctx = buildContext(m, p0);
+    ctx.needs = null;
+    ctx.roles.blockers = 2;
+    ctx.roles.antiAir = 2;
+    ctx.fly = 0;
+    ctx.hasTeamMedic = true;
+    ctx.mateClaims = new Set();
+
+    // Buy score identical across R1-R4 for a plain splash unit (no UV7 damping or slot cost).
+    const buyScores = [1, 2, 3, 4].map((r) => {
+      m.round = r;
+      return prtsBuyScore(m, p0, ms[0], ctx);
+    });
+    assert.ok(buyScores.every((v) => v === buyScores[0]), `R1-R4 buy scores identical: ${buyScores}`);
+
+    // Lineup score identical across R1-R4 for 2 active splash units (no SPLASH_LINEUP_TIER_SCALE or OFF_PLAN_SLOT_COST).
+    const lineupScores = [1, 2, 3, 4].map((r) => {
+      m.round = r;
+      return prtsLineupScore(m, p0, [pA, pB], ctx);
+    });
+    assert.ok(lineupScores.every((v) => v === lineupScores[0]), `R1-R4 lineup scores identical: ${lineupScores}`);
+
+    // Turning R5 on the exact same board triggers both SPLASH_LINEUP_TIER_SCALE (0.5 * 16 = 8) and 2 * 10 = 20 -> 28.
+    m.round = 5;
+    const lineupR5 = prtsLineupScore(m, p0, [pA, pB], ctx);
+    assert.equal(lineupScores[3] - lineupR5, 28, 'R5 applies 0.5x splash tier (8) + 2x OFF_PLAN_SLOT_COST (20)');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('UV7: R5+ lineupScore prefers a focus or second unit over an equal-tier splash unit', () => {
+  const { h, gd, p0 } = makeSeat(42032, { round: 5, level: 4, funds: 10, role: 'anchor' });
+  const m = h.m;
+  try {
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+
+    const tier = 2;
+    const focusId = gd.bond(focus).members.find((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && gd.tierOf(id) === tier
+      && (gd.chess(id)?.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE'));
+    const splashId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      if (!r || r.isGolden || r.diyFor || gd.tierOf(id) !== tier) return false;
+      const bonds = r.bonds || [];
+      if (!bonds.length || bonds.includes(focus)) return false;
+      if (bonds.some((b) => gd.bond(b)?.activeType === 'MANI' || (gd.bond(b)?.thresholds?.[0] ?? 2) < 2)) return false;
+      return (r.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE')
+        && r.profession !== 'MEDIC' && r.subProfessionId !== 'guardian' && r.subProfessionId !== 'bard';
+    });
+    assert.ok(focusId && splashId, 'found equal-tier focus and splash units');
+
+    const pFocus = give(m, p0, focusId, 'hand');
+    const pSplash = give(m, p0, splashId, 'hand');
+    p0.recompute();
+
+    const ctx = buildContext(m, p0);
+    ctx.needs = null;
+    ctx.roles.blockers = 2;
+    ctx.roles.antiAir = 2;
+    ctx.fly = 0;
+    ctx.hasTeamMedic = true;
+    ctx.mateClaims = new Set();
+
+    const sFocus = prtsLineupScore(m, p0, [pFocus], ctx);
+    const sSplash = prtsLineupScore(m, p0, [pSplash], ctx);
+    assert.ok(sFocus > sSplash, `focus unit (${sFocus}) outscores equal-tier splash unit (${sSplash}) at R5+`);
+
+    // Treating the splash unit's bond as second eliminates its OFF_PLAN_SLOT_COST (10) with zero R4->R5 drop.
+    const secondBond = gd.chess(splashId).bonds[0];
+    ctx.seconds = [secondBond];
+    const sSecondR5 = prtsLineupScore(m, p0, [pSplash], ctx);
+    m.round = 4;
+    const sSecondR4 = prtsLineupScore(m, p0, [pSplash], ctx);
+    assert.equal(sSecondR4 - sSecondR5, 0, 'second-alliance unit suffers zero UV7 lineup penalty at R5+');
+    assert.ok(sSecondR5 - sSplash >= 10, `second-alliance unit avoids OFF_PLAN_SLOT_COST (gain ${sSecondR5 - sSplash})`);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('UV7: zero penalty for live engine, needed healer, needGain.role filler, saleLockedUids, morphed immigrant, and MANI', () => {
+  const { h, gd, p0 } = makeSeat(42033, { round: 5, level: 4, funds: 10, role: 'anchor' });
+  const m = h.m;
+  try {
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+
+    const baseCtx = () => {
+      const c = buildContext(m, p0);
+      c.needs = null;
+      c.roles.blockers = 2;
+      c.roles.antiAir = 2;
+      c.fly = 0;
+      c.hasTeamMedic = true;
+      c.mateClaims = new Set();
+      return c;
+    };
+
+    // 1. Live refresh engine (isRefreshEngine = true).
+    const refreshEngineId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      if (!r || r.isGolden || r.diyFor || (r.bonds || []).includes(focus)) return false;
+      return (r.garrisonIds || []).some((g) => gd.garrison(g)?.effectKey === 'SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT');
+    });
+    assert.ok(refreshEngineId, 'found refresh engine unit');
+    const pEngine = give(m, p0, refreshEngineId, 'hand');
+    p0.recompute();
+    const engCtx = baseCtx();
+    m.round = 4;
+    const engBuyR4 = prtsBuyScore(m, p0, refreshEngineId, engCtx);
+    const engLinR4 = prtsLineupScore(m, p0, [pEngine], engCtx);
+    m.round = 5;
+    assert.equal(engBuyR4 - prtsBuyScore(m, p0, refreshEngineId, engCtx), 0, 'live refresh engine has zero UV7 buy penalty');
+    assert.equal(engLinR4 - prtsLineupScore(m, p0, [pEngine], engCtx), 0, 'live refresh engine has zero UV7 lineup penalty');
+
+    // 2. Needed healer (!hasTeamMedic).
+    const healerId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor && r.profession === 'MEDIC'
+        && !(r.bonds || []).includes(focus)
+        && (r.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE');
+    });
+    assert.ok(healerId, 'found plain non-focus healer');
+    const pHealer = give(m, p0, healerId, 'hand');
+    p0.recompute();
+    const healCtx = baseCtx();
+    healCtx.hasTeamMedic = false;
+    m.round = 4;
+    const healBuyR4 = prtsBuyScore(m, p0, healerId, healCtx);
+    const healLinR4 = prtsLineupScore(m, p0, [pHealer], healCtx);
+    m.round = 5;
+    assert.equal(healLinR4 - prtsLineupScore(m, p0, [pHealer], healCtx), 0, 'needed healer has zero UV7 lineup penalty');
+    // For buy score, healer may lose its unchosen non-core bond bonus (+3) if any, never the -14 OFF_PLAN_BUY_COST.
+    assert.ok(healBuyR4 - prtsBuyScore(m, p0, healerId, healCtx) < 14, 'needed healer has zero OFF_PLAN_BUY_COST');
+
+    // 3. needGain.role === true filler (via blocker role need when ctx.needs is null).
+    const blockerId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor && r.profession === 'TANK'
+        && !(r.bonds || []).includes(focus)
+        && (r.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE')
+        && (r.bonds || []).every((b) => gd.bond(b)?.isCore);
+    });
+    assert.ok(blockerId, 'found plain non-focus core blocker');
+    const blkCtx = baseCtx();
+    blkCtx.roles.blockers = 0;
+    m.round = 4;
+    const blkBuyR4 = prtsBuyScore(m, p0, blockerId, blkCtx);
+    m.round = 5;
+    assert.equal(blkBuyR4 - prtsBuyScore(m, p0, blockerId, blkCtx), 0, 'needed blocker filler has zero UV7 buy penalty');
+
+    // 4. saleLockedUids (custom T6 operator).
+    const customId = Object.keys(DATA.chess).find((id) => gd.chess(id)?.diyFor && gd.tierOf(id) >= 6);
+    if (customId) {
+      const pCustom = give(m, p0, customId, 'hand');
+      p0.recompute();
+      const cusCtx = baseCtx();
+      m.round = 4;
+      const cusLinR4 = prtsLineupScore(m, p0, [pCustom], cusCtx);
+      m.round = 5;
+      assert.equal(cusLinR4 - prtsLineupScore(m, p0, [pCustom], cusCtx), 0, 'sale-locked custom T6 has zero UV7 lineup penalty');
+    }
+
+    // 5. Morphed immigrant (pieceBonds includes focus via Damazti Isomorph + focus emblem).
+    const nonFocusId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor
+        && !(r.bonds || []).includes(focus)
+        && !(r.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI')
+        && (r.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE');
+    });
+    assert.ok(nonFocusId, 'found plain non-focus unit for morph test');
+    const focusEmblem = Object.keys(DATA.items).find((iid) => gd.item(iid)?.giveBondId === focus);
+    assert.ok(focusEmblem, 'found focus emblem item');
+    const pMorph = give(m, p0, nonFocusId, 'hand');
+    pMorph.items = [
+      p0.newPiece('item', 'chess_item_6_09_e_a', { poolCopies: 0 }),
+      p0.newPiece('item', focusEmblem, { poolCopies: 0 }),
+    ];
+    p0.recompute();
+    const morphCtx = baseCtx();
+    m.round = 4;
+    const morphLinR4 = prtsLineupScore(m, p0, [pMorph], morphCtx);
+    m.round = 5;
+    assert.equal(morphLinR4 - prtsLineupScore(m, p0, [pMorph], morphCtx), 0, 'morphed immigrant has zero UV7 lineup penalty');
+
+    // 6. MANI harmony unit: exempt from OFF_PLAN_SLOT_COST (10); only its unchosen maniShip active tier-1 bond scales by 0.5 (8).
+    const maniId = Object.keys(DATA.chess).find((id) => {
+      const r = gd.chess(id);
+      return r && !r.isGolden && !r.diyFor
+        && (r.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI')
+        && (r.garrisonIds || []).every((g) => gd.garrison(g)?.eventType === 'IN_BATTLE');
+    });
+    assert.ok(maniId, 'found MANI harmony unit');
+    const pMani = give(m, p0, maniId, 'hand');
+    p0.recompute();
+    const maniCtx = baseCtx();
+    m.round = 4;
+    const maniLinR4 = prtsLineupScore(m, p0, [pMani], maniCtx);
+    m.round = 5;
+    const maniDelta = maniLinR4 - prtsLineupScore(m, p0, [pMani], maniCtx);
+    assert.equal(maniDelta, 8, 'MANI unit pays only 0.5x unchosen maniShip tier-1 (8), zero OFF_PLAN_SLOT_COST (10)');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('UV7: prtsNativeSellJunk prioritizes unprotected hand junk over displaced board junk when hand is full', () => {
+  const { h, gd, p0, plainTier } = makeSeat(42034, { round: 5, level: 4, funds: 10, role: 'anchor' });
+  const m = h.m;
+  try {
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+
+    // Fill board with plain low-tier non-focus units (displaced by focus/higher-tier hand units).
+    const offPool = [...plainTier(1, [focus]), ...plainTier(2, [focus])].filter((id) => {
+      const r = gd.chess(id);
+      return r.profession !== 'MEDIC' && r.subProfessionId !== 'guardian' && r.subProfessionId !== 'bard';
+    }).filter((id, i, arr) => arr.findIndex((x) => gd.baseIdOf(x) === gd.baseIdOf(id)) === i);
+    const boardIds = [];
+    for (const id of offPool) {
+      if (p0.board.size >= p0.deployCap) break;
+      const at = legalTileFor(m, p0, id);
+      if (!at) continue;
+      give(m, p0, id, 'board', at);
+      boardIds.push(id);
+    }
+    assert.equal(p0.board.size, p0.deployCap, 'board starts full with off-focus low-tier units');
+    const boardUidsBefore = [...p0.board.values()].map((p) => p.uid);
+
+    // Put 4 stronger focus/T4 units + 6 plain low-tier junk units in hand (jammed at 10/10).
+    const focusHand = (gd.bond(focus)?.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && !boardIds.some((b) => gd.baseIdOf(b) === gd.baseIdOf(id)))
+      .slice(0, 4);
+    const handJunkPool = [...offPool, ...plainTier(3, [focus]), ...plainTier(4, [focus])]
+      .filter((id) => !boardIds.some((b) => gd.baseIdOf(b) === gd.baseIdOf(id))
+        && !focusHand.some((f) => gd.baseIdOf(f) === gd.baseIdOf(id)))
+      .filter((id, i, arr) => arr.findIndex((x) => gd.baseIdOf(x) === gd.baseIdOf(id)) === i);
+    const handIds = [...focusHand, ...handJunkPool].slice(0, p0.hand.length);
+    assert.equal(handIds.length, p0.hand.length, 'gathered 10 distinct hand units');
+    const handPieces = handIds.map((id) => give(m, p0, id, 'hand'));
+    const handJunkUids = handPieces.slice(focusHand.length).map((p) => p.uid);
+    p0.recompute();
+    assert.equal(p0.hand.includes(null), false, 'precondition: hand is jammed at 10/10');
+
+    prtsNativeSellJunk(m, p0, { role: 'anchor' });
+    const soldHandJunk = handJunkUids.filter((uid) => !p0.find(uid)).length;
+    const soldBoard = boardUidsBefore.filter((uid) => !p0.find(uid)).length;
+    assert.ok(soldHandJunk > 0, 'unprotected hand junk is sold to free hand space');
+    assert.ok(p0.hand.includes(null), 'jammed hand now has free slot(s)');
+    assert.ok(soldHandJunk >= soldBoard, `hand junk sold (${soldHandJunk}) prioritized over displaced board junk (${soldBoard})`);
+  } finally {
+    h.m.dispose();
+  }
+
+  // Control: when all hand pieces are locked, none are sold and hand stays full (leaving prtsHandStuck true).
+  const locked = makeSeat(42035, { round: 5, level: 4, funds: 10, role: 'anchor' });
+  const lm = locked.h.m;
+  try {
+    const focus = 'kjeragShip';
+    prtsState(locked.p0).focus = focus;
+    prtsState(locked.p0).seconds = [];
+    const boardPool = [...locked.plainTier(1, [focus]), ...locked.plainTier(2, [focus]), ...locked.plainTier(3, [focus])]
+      .filter((id, i, arr) => arr.findIndex((x) => locked.gd.baseIdOf(x) === locked.gd.baseIdOf(id)) === i);
+    const used = new Set();
+    for (const id of boardPool) {
+      if (locked.p0.board.size >= locked.p0.deployCap) break;
+      const at = legalTileFor(lm, locked.p0, id);
+      if (!at) continue;
+      give(lm, locked.p0, id, 'board', at);
+      used.add(locked.gd.baseIdOf(id));
+    }
+    assert.equal(locked.p0.board.size, locked.p0.deployCap, 'precondition: locked control board starts full');
+    const handIds = [...locked.plainTier(1, [focus]), ...locked.plainTier(2, [focus]), ...locked.plainTier(3, [focus]), ...locked.plainTier(4, [focus])]
+      .filter((id) => {
+        const b = locked.gd.baseIdOf(id);
+        if (used.has(b)) return false;
+        used.add(b);
+        return true;
+      })
+      .slice(0, locked.p0.hand.length);
+    assert.equal(handIds.length, locked.p0.hand.length, 'gathered full hand for locked control');
+    const handUids = handIds.map((id) => give(lm, locked.p0, id, 'hand').uid);
+    locked.p0.recompute();
+    locked.p0._advisorBought = { round: lm.round, uids: new Set(handUids), refreshStart: 0 };
+    prtsPrepPreamble(lm, locked.p0);
+    prtsNativeSellJunk(lm, locked.p0, { role: 'anchor' });
+    assert.equal(locked.p0.hand.includes(null), false, 'locked hand stays full without moving board pieces');
+    assert.ok(handUids.every((uid) => locked.p0.hand.some((p) => p?.uid === uid)), 'all locked hand pieces stay in hand');
+  } finally {
+    lm.dispose();
   }
 });

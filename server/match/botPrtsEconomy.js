@@ -153,6 +153,12 @@ const TIER_POWER = Object.freeze([0, 10, 13, 16, 20, 25, 31]);
 // prtsBuyScore's value of completing a merge (elite + merge reward): a pair the seat means to keep, and any other pair
 const MERGE_DONE_KEEP = 98;
 const MERGE_DONE_LOOSE = 55;
+// UV7: off-plan slot cost and splash damping from round 5+
+const OFF_PLAN_BUY_COST = 14; // buy-score slot cost for a unit serving no chosen alliance and no needed job from R5+
+const OFF_PLAN_SLOT_COST = 10; // lineup-score slot cost per off-plan deployed unit from R5+
+const SPLASH_NEXT_HIT_SCALE = 0.25; // dampened nextHits bonus for unchosen splash bonds from R5+
+const SPLASH_LINEUP_TIER_SCALE = 0.5; // dampened active splash bond tier points in lineupScore from R5+
+const SPLASH_INVESTED_LAYERS = 60; // layers floor for unchosen core bond T2/T3 spike in lineupScore
 const HOVER_SET = new Set(HOVER_KEYS);
 const STEALTH_REVEAL_BASES = Object.freeze(new Set([
   'chess_char_1_04_a',
@@ -228,6 +234,56 @@ export function investorMultiplier(ps) {
 
 function isManiRec(gd, rec) {
   return (rec?.bonds || []).some((b) => gd.bond(b)?.activeType === 'MANI');
+}
+
+/**
+ * UV7: true when a shop id or owned piece serves the chosen plan (focus/second alliance, MANI harmony bridge,
+ * custom operator, sale-locked piece, live engine/stack unit) or a needed board job (sustain without team medic,
+ * shop needGain.role / missing blocker or anti-air, or fielded item holder / needed blocker or anti-air).
+ * Plain Golden Elites are intentionally not exempt (P5).
+ */
+function servesChosenOrNeeded(m, ps, ctx, pieceOrId, { needGain = null, blockers = 0, needBlockers = 0, air = 0, locked = null } = {}) {
+  const isPiece = typeof pieceOrId === 'object' && pieceOrId !== null;
+  const piece = isPiece ? pieceOrId : null;
+  const id = isPiece ? piece.id : pieceOrId;
+  const gd = ctx.gd;
+  const rec = gd.chess(id);
+  if (!rec) return false;
+
+  const bonds = isPiece ? pieceBonds(gd, piece, m.rules) : (rec.bonds || []);
+  if (ctx.focus && bonds.includes(ctx.focus)) return true;
+  if (bonds.some((b) => isPrtsSecond(ctx, b))) return true;
+  if (isManiRec(gd, rec)) return true;
+  if (rec.diyFor) return true;
+  if (isPiece && locked && locked.has(piece.uid)) return true;
+
+  if (m.round < gd.bossRound) {
+    const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.seconds);
+    const hasLiveEngine = liveRecurringOf(econ) > 0
+      || econ.gainCountLive
+      || econ.isRefreshEngine
+      || econ.benchPassive
+      || econ.gainMorph > 0
+      || econ.estGoldPerRound > 0
+      || (econ.stackPerRound > 0 && [...econ.stackBonds].some((b) => ps.bonds?.[b]?.active));
+    if (hasLiveEngine) return true;
+  }
+
+  if (isPiece && engineLineupPoints(m, ps, ctx, piece) > 0) return true;
+  if (!ctx.hasTeamMedic && isTeamSustainRec(rec)) return true;
+
+  if (!isPiece) {
+    if (needGain?.role) return true;
+    if (!ctx.needs && ((isBlockerRec(rec) && ctx.roles.blockers < 2) || (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2))) {
+      return true;
+    }
+    return false;
+  }
+
+  if (piece.items?.length > 0) return true;
+  if (isBlockerRec(rec) && blockers <= needBlockers) return true;
+  if (hitsFlyRec(rec) && ctx.fly > 0 && air <= 1) return true;
+  return false;
 }
 
 function bringsMorphRec(gd, rec) {
@@ -944,25 +1000,29 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     seenBoardBases.add(b);
   }
 
+  const offPlanActive = m.round >= 5 && !!ctx.focus;
   for (const [id, b] of Object.entries(bonds)) {
     const bond = gd.bond(id);
     if (!bond) continue;
     const th = Array.isArray(bond.thresholds) && bond.thresholds.length ? bond.thresholds : [];
     const top = th.length ? th[th.length - 1] : 3;
+    const chosen = id === ctx.focus || isPrtsSecond(ctx, id);
 
     if (id === ctx.focus) {
       v += 14 * Math.min(b.count || 0, top);
     }
     if (!b.tier) continue;
 
-    v += b.tier * (bond.isCore ? 34 : 16);
+    v += b.tier * (bond.isCore ? 34 : 16) * (offPlanActive && !chosen ? SPLASH_LINEUP_TIER_SCALE : 1);
     v += Math.min(400, (b.layers || 0) * (isBoss ? 0.90 : 0.45));
     if (id === ctx.focus) v += 14;
     if (bond.isCore && b.tier >= 2) {
       const lyr = b.layers || 0;
-      v += (id === ctx.focus || lyr >= 60) ? 140 : (lyr >= 25 ? 80 : 28);
+      if (!offPlanActive || chosen || lyr >= SPLASH_INVESTED_LAYERS) {
+        v += (id === ctx.focus || lyr >= 60) ? 140 : (lyr >= 25 ? 80 : 28);
+      }
     }
-    if (bond.isCore && b.tier >= 3) v += 40;
+    if (bond.isCore && b.tier >= 3 && (!offPlanActive || chosen || (b.layers || 0) >= SPLASH_INVESTED_LAYERS)) v += 40;
     if (bond.isCore && th.length && b.tier === th.length && top > ps.deployCap && ((b.layers || 0) >= 120 || isBoss)) {
       v += 45;
     }
@@ -1088,6 +1148,16 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
 
   // the board's short needs (profile table): a unit bought for one is not left on the bench while it is short
   v += needLineupPoints(ps, ctx, set);
+
+  if (offPlanActive) {
+    const needBlockers = isBoss ? 0 : (hasDuckLordLobby(m, ctx.gd) ? 2 : Math.min(2, ctx.roles.blockers));
+    const locked = saleLockedUids(m, ps);
+    for (const p of set) {
+      if (!servesChosenOrNeeded(m, ps, ctx, p, { blockers, needBlockers, air, locked })) {
+        v -= OFF_PLAN_SLOT_COST;
+      }
+    }
+  }
 
   return v;
 }
@@ -1416,9 +1486,13 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     const sv = unitStandAloneScore(m, ps, p, ctx);
     standalone.set(p.uid, sv);
     let pv = sv;
+    const offPlanActive = m.round >= 5 && !!ctx.focus;
     for (const b of rec?.bonds || []) {
       if (isBondBlocked(m, gd, b)) continue;
-      pv += b === ctx.focus ? 14 : isPrtsSecond(ctx, b) ? 8 : ps.bonds?.[b]?.active ? 6 : 2;
+      if (b === ctx.focus) pv += 14;
+      else if (isPrtsSecond(ctx, b)) pv += 8;
+      else if (ps.bonds?.[b]?.active) pv += offPlanActive ? 3 : 6;
+      else pv += offPlanActive ? 0 : 2;
     }
     pieceVal.set(p.uid, pv);
   }
@@ -1879,6 +1953,7 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
     } else s += 2;
   }
 
+  const offPlanActive = m.round >= 5 && !!focus;
   if (!ctx.owned.bases.has(base)) {
     const focusCount = focus ? (ctx.owned.counts.get(focus) || 0) : 0;
     const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
@@ -1902,23 +1977,36 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
       const hitShare = idle ? IDLE_ACTIVATION_SHARE : 1;
       if (seconds.includes(b)) s += nextHits ? 20 * hitShare : 10;
       else if (b === 'investShip' && n < 4 && m.round < gd.bossRound) s += nextHits ? 28 : 14;
-      else if (nextHits) s += (bond.isCore ? 14 : 11) * hitShare;
-      else if (!bond.isCore) s += 3 + Math.min(4, n * 1.5);
+      else if (nextHits) {
+        const splashScale = offPlanActive && b !== focus ? SPLASH_NEXT_HIT_SCALE : 1;
+        s += (bond.isCore ? 14 : 11) * hitShare * splashScale;
+      } else if (!bond.isCore && (!offPlanActive || b === focus)) {
+        s += 3 + Math.min(4, n * 1.5);
+      }
     }
   } else if (hasElite && !(hyperFarm && m.round <= 11 && base === SWIRE_ALTER_BASE)) {
     s -= 12;
   }
 
+  let needGain = null;
   if (ctx.needs) {
     // UV4 / UV16-UV18 with the profile table loaded: the board's measured needs replace the class blocker and anti-air
     // terms below (a shelter-flagged unit fills no holding need; holding past its need adds nothing)
-    s += prtsNeedGain(m, ps, ctx, id).points;
+    needGain = prtsNeedGain(m, ps, ctx, id);
+    s += needGain.points;
   } else {
     if (isBlockerRec(rec) && ctx.roles.blockers < 2) s += 16;
     if (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2) s += 16;
   }
   if (isHealerRec(rec) && !ctx.hasTeamMedic) {
     s += ctx.roles.healers === 0 && m.round >= 4 ? 20 : ctx.roles.healers >= 2 ? -14 : ctx.roles.healers === 1 && m.round >= 9 ? 6 : 0;
+  }
+
+  if (offPlanActive) {
+    const completingMerge = !rec.isGolden && ownedCopies + 1 >= need;
+    if (!completingMerge && !servesChosenOrNeeded(m, ps, ctx, id, { needGain })) {
+      s -= OFF_PLAN_BUY_COST;
+    }
   }
 
   if (!rec.isGolden && !isDiy && !inFocus && ownedCopies === 0 && poolHas(m, ps, base)
@@ -2269,15 +2357,21 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     const score = unitStandAloneScore(m, ps, p, ctx)
       + (nnueUnitPrior(base).hcLift || 0) * 20
       + tierBonus;
-    junk.push({ p, v: score, protected: isProtected, banked: bankedSet.has(p.uid) });
+    junk.push({ p, v: score, protected: isProtected, banked: bankedSet.has(p.uid), inHand: ps.hand.includes(p) });
   }
 
   // UV33: no blind bench-slot cap and no blanket low-tier singles sale. Only true dead weight (junk) is trimmed,
   // least valuable first (from round 5 up to BENCH_TRIM_MAX, or whenever the hand has no free slots left).
-  const trimLimit = freeSlot(ps.hand) < 0 ? Math.max(1, BENCH_TRIM_MAX) : (m.round >= 5 ? BENCH_TRIM_MAX : 0);
+  // When the hand is full, prioritize unprotected hand junk ahead of displaced board junk so selling frees hand space
+  // without mutating board placement during sellJunk.
+  const handFull = freeSlot(ps.hand) < 0;
+  const trimLimit = handFull ? Math.max(1, BENCH_TRIM_MAX) : (m.round >= 5 ? BENCH_TRIM_MAX : 0);
   if (trimLimit > 0) {
     let trimmed = 0;
-    for (const entry of junk.slice().sort((a, b) => a.v - b.v || a.p.uid - b.p.uid)) {
+    const sorted = junk.slice().sort((a, b) => (handFull ? Number(b.inHand) - Number(a.inHand) : 0)
+      || (a.v - b.v)
+      || (a.p.uid - b.p.uid));
+    for (const entry of sorted) {
       if (trimmed >= trimLimit) break;
       if (!entry.protected && ps.find(entry.p.uid) && tryAction(() => ps.sell(entry.p.uid))) trimmed++;
     }
