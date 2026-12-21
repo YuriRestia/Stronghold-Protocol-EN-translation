@@ -26,6 +26,8 @@ import {
   prtsLevelWant,
   prtsState,
   teamMedicCoversSeat,
+  teamMedicReserveActive,
+  teamMedicSufficient,
 } from '../../server/match/botPrtsMacro.js';
 import { prtsSecondAlliances } from '../../server/match/botPrtsSecondAlliance.js';
 import { DATA, give, legalTileFor, makeMatch } from './harness.js';
@@ -128,20 +130,39 @@ test('eco1 fix 2: frozen merge buys before bench sale and pairs are kept by 3rd-
   }
 });
 
-test('eco1 fix 3: Touch covers a seat only once its golden-chess condition holds', () => {
-  const { h, gd, p0, field, plainTier } = makeSeat(42003, { round: 7, level: 4, funds: 8 });
+test('eco1 fix 3: Reserve Medic covers healthy early boards; backup sustain fires under pressure until Touch unlocks', () => {
+  const { h, gd, p0, field, plainTier } = makeSeat(42003, { round: 7, level: 4, funds: 8, lp: 25 });
   try {
     h.m.order[1].bandId = 'band_amedic';
     assert.ok(hasTeamMedic(h.m, gd), 'lobby-level hasTeamMedic stays true for drafting');
     field(plainTier(2).slice(0, 4));
-    assert.equal(teamMedicCoversSeat(h.m, p0, gd), false, '0 elites: Touch condition not met');
-    assert.ok(sustainNeedOf(h.m, p0).wantCount >= 1, 'sustain still wanted under 2 elites');
-    assert.equal(buildContext(h.m, p0).hasTeamMedic, false, 'context reflects real Touch coverage');
+    assert.equal(teamMedicCoversSeat(h.m, p0, gd), false, '0 elites: full Touch condition not met');
+    assert.equal(teamMedicReserveActive(h.m, p0, gd), true, '0 elites: free Reserve Medic is active');
+    assert.equal(teamMedicSufficient(h.m, p0, gd), true, 'healthy R7 board is covered by Reserve Medic');
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 0, 'no redundant sustain drafted on healthy R7 1-Touch board');
+    assert.equal(buildContext(h.m, p0).hasTeamMedic, true, 'context reflects sufficient Reserve Medic coverage');
 
+    // Low LP at R6 exceeds Reserve Medic -> request exactly 1 backup sustain unit.
+    p0.lp = 14;
+    h.m.round = 6;
+    assert.equal(teamMedicSufficient(h.m, p0, gd), false, 'low LP at R6 exceeds Reserve Medic');
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 1, 'requests 1 backup sustain unit under low LP');
+    assert.equal(buildContext(h.m, p0).hasTeamMedic, false);
+
+    // Healthy R8 with 0 elites exceeds Reserve Medic -> request 1 backup sustain unit (never 2 with Reserve Medic).
+    p0.lp = 25;
+    h.m.round = 8;
+    assert.equal(teamMedicSufficient(h.m, p0, gd), false, 'R8 with 0 elites exceeds Reserve Medic');
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 1, 'requests 1 backup sustain unit at R8');
+    assert.equal(buildContext(h.m, p0).hasTeamMedic, false);
+
+    // 2 elites unlock Touch -> full coverage returns.
     const elites = Object.keys(DATA.chess).filter((id) => gd.isGolden(id) && gd.tierOf(id) === 2).slice(0, 2);
     field(elites);
     assert.equal(teamMedicCoversSeat(h.m, p0, gd), true, '2 elites: Touch upgrades and covers seat');
-    assert.equal(sustainNeedOf(h.m, p0).wantCount, 0, 'sustain satisfied once covered');
+    assert.equal(teamMedicReserveActive(h.m, p0, gd), false, 'reserve replaced by full Touch');
+    assert.equal(teamMedicSufficient(h.m, p0, gd), true, 'full Touch covers seat at R8+');
+    assert.equal(sustainNeedOf(h.m, p0).wantCount, 0, 'sustain satisfied once Touch unlocks');
     assert.equal(buildContext(h.m, p0).hasTeamMedic, true);
   } finally {
     h.m.dispose();
@@ -172,24 +193,61 @@ test('eco1 fix 4: core members between thresholds get step value and band discou
   }
 });
 
-test('eco1 fix 5: UV33 removes blanket low-tier singles sale and keeps last-resort leftover banking', () => {
+test('eco1 fix 5: UV33 keeps needed focus steps, sells surplus/dead bench units, and preserves leftover banking', () => {
   const { h, gd, p0, setShop, field, plainTier } = makeSeat(42005, { round: 10, level: 5, funds: 3 });
   try {
     const focus = 'kjeragShip';
     prtsState(p0).focus = focus;
     const kj = (gd.bond(focus)?.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
     field(kj.slice(0, 3));
-    // Six useful low-tier focus singles on bench exceed old blind budget of 4 and are tier <= 2 singles past R9.
-    const extras = kj.slice(3, 9);
-    const held = extras.map((id) => give(h.m, p0, id, 'hand'));
+    // Three unique focus units on bench needed to step from 3 to threshold 6 are all kept at R10 L5 (no blanket wipe).
+    const needed = kj.slice(3, 6).map((id) => give(h.m, p0, id, 'hand'));
     p0.recompute();
     prtsNativeSellJunk(h.m, p0, { role: 'anchor' });
-    const keptCount = held.filter((q) => !!p0.find(q.uid)).length;
-    assert.equal(keptCount, held.length, 'useful focus bench units are not cut by blind budget or singles wipe');
+    assert.equal(needed.filter((q) => !!p0.find(q.uid)).length, needed.length, 'needed focus step units are kept');
+
+    // Once focus is at its top reachable threshold (6/6) on a full board, a 7th low-tier focus bench single is sold cleanly.
+    const surplusSeat = makeSeat(42008, { round: 10, level: 5, funds: 3 });
+    try {
+      prtsState(surplusSeat.p0).focus = focus;
+      const highKj = kj.slice(1, 7);
+      const fillT5 = surplusSeat.plainTier(5, [focus]).slice(0, Math.max(0, surplusSeat.p0.deployCap - highKj.length));
+      surplusSeat.field([...highKj, ...fillT5]);
+      const surplusPiece = give(surplusSeat.h.m, surplusSeat.p0, kj[0], 'hand');
+      surplusSeat.p0.recompute();
+      prtsNativeSellJunk(surplusSeat.h.m, surplusSeat.p0, { role: 'anchor' });
+      assert.equal(surplusSeat.p0.find(surplusPiece.uid), null, 'surplus low-tier focus bench single past top threshold is sold');
+    } finally {
+      surplusSeat.h.m.dispose();
+    }
+
+    // Off-board off-focus Tier-1 pair with no bond overlap against a full high-tier board at R9 L5 is sold cleanly.
+    const highSeat = makeSeat(42009, { round: 9, level: 5, funds: 3 });
+    try {
+      const hFocus = 'kjeragShip';
+      prtsState(highSeat.p0).focus = hFocus;
+      const highPool = [...highSeat.plainTier(5, [hFocus]), ...highSeat.plainTier(4, [hFocus])];
+      const highBoard = highPool.slice(0, highSeat.p0.deployCap);
+      assert.equal(highBoard.length, highSeat.p0.deployCap, 'high-tier board fills every deploy slot');
+      highSeat.field(highBoard);
+      const boardBonds = new Set(highBoard.flatMap((id) => highSeat.gd.chess(id)?.bonds || []));
+      const t1Off = Object.keys(DATA.chess).find((id) => highSeat.gd.tierOf(id) === 1
+        && !highSeat.gd.isGolden(id)
+        && !highSeat.gd.chess(id)?.diyFor
+        && !(highSeat.gd.chess(id)?.bonds || []).includes(hFocus)
+        && !(highSeat.gd.chess(id)?.bonds || []).some((b) => boardBonds.has(b)));
+      assert.ok(t1Off, 'found an off-board off-focus Tier-1 unit with zero bond overlap');
+      const pairA = give(highSeat.h.m, highSeat.p0, t1Off, 'hand');
+      const pairB = give(highSeat.h.m, highSeat.p0, t1Off, 'hand');
+      highSeat.p0.recompute();
+      prtsNativeSellJunk(highSeat.h.m, highSeat.p0, { role: 'anchor' });
+      assert.ok(!highSeat.p0.find(pairA.uid) && !highSeat.p0.find(pairB.uid), 'dead off-focus T1 pair is sold at L5');
+    } finally {
+      highSeat.h.m.dispose();
+    }
 
     // Last-resort fund banking after placement still buys a valued card and records bankedUids.
     const buyId = kj[3] || plainTier(1, [focus])[0];
-    for (const q of held.slice(0, 3)) p0.sell(q.uid);
     p0.funds = gd.chessPrice(buyId);
     setShop([buyId]);
     const note = prtsLeftoverSpend(h.m, p0);

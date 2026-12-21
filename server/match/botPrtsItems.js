@@ -25,6 +25,7 @@ import {
   fundsReserveOf,
   gdOf,
   hasDuckLordLobby,
+  hasInfectionTiles,
   isBondBlocked,
   isHealerRec,
   isPrtsSecond,
@@ -33,7 +34,8 @@ import {
   PRTS_LEVEL_TARGET,
   prtsSecondList,
   prtsState,
-  teamMedicCoversSeat,
+  teamMedicReserveActive,
+  teamMedicSufficient,
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
@@ -628,7 +630,7 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
 
     const rec = gd.item(item.id);
     const key = itemEffectKey(rec);
-    let target = null;
+    let target;
 
     if (COIN_CONSUMABLE_KEYS.has(key) || key.includes('gain_coin')) {
       // row 6f: a savings pot waits for the merge into the golden pot and for a payout worth taking
@@ -1709,22 +1711,17 @@ const SUSTAIN_SUB_BONUS = Object.freeze({
   bard: 8,
 });
 
-function hasInfectionTiles(m) {
-  return Object.values(m?.stage?.tiles || {}).some(
-    (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
-  );
-}
-
 /**
- * Unified co-op team-sustain demand: returns 0 whenever Team Medic (Touch) is active
- * on the lobby, and dynamically scales between 1 and 2 distinct sustain units from stage
- * hazards (`tile_infection`), round, and remaining LP.
+ * Unified co-op team-sustain demand: returns 0 whenever Team Medic sufficiently covers
+ * the seat (full upgrade or healthy reserve healer), scales up to 1 backup unit when the
+ * reserve healer is outpaced, and scales between 1 and 2 distinct sustain units without
+ * any team medic based on stage hazards (`tile_infection`), round, and remaining LP.
  */
 export function sustainNeedOf(m, ps) {
   if (!ps || !m || m.isSolo) return { wantCount: 0, minRound: 99, isInfection: false };
   const gd = gdOf(m, ps);
   if (!m.wave && m.round !== gd.bossRound) return { wantCount: 0, minRound: 99, isInfection: false };
-  if (teamMedicCoversSeat(m, ps, gd)) return { wantCount: 0, minRound: 99, isInfection: false };
+  if (teamMedicSufficient(m, ps, gd)) return { wantCount: 0, minRound: 99, isInfection: false };
   const isInfection = hasInfectionTiles(m);
   const minRound = isInfection ? 3 : 4;
   if (m.round < minRound || m.round > gd.bossRound) {
@@ -1737,10 +1734,13 @@ export function sustainNeedOf(m, ps) {
   const shopLevel = ps.shop?.level ?? 1;
   const lastRes = m.lastResults instanceof Map ? m.lastResults.get(ps.playerId) : null;
   const lastLeaks = Array.isArray(lastRes?.leaked) ? lastRes.leaked.length : 0;
-  const wantTwo = (shopLevel >= 5 && m.round >= 8 && (isInfection || lp <= 16))
+  const reserveMedic = teamMedicReserveActive(m, ps, gd);
+  const wantTwo = !reserveMedic && (
+    (shopLevel >= 5 && m.round >= 8 && (isInfection || lp <= 16))
     || (m.round >= 6 && lastLeaks >= 3)
     || (hasDuckLordLobby(m) && m.round >= 6 && lp <= 18)
-    || (isInfection && (shopLevel >= 5 || m.round < 8) && m.round >= 5 && lp <= 18);
+    || (isInfection && (shopLevel >= 5 || m.round < 8) && m.round >= 5 && lp <= 18)
+  );
   return { wantCount: wantTwo ? 2 : 1, minRound, isInfection };
 }
 

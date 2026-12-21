@@ -2569,9 +2569,14 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
 
     // 4) Stage 14A-6 prtsBuyLoopSteps does not burn the last 1g on a dead R10 paid refresh with no buyable copy budget.
     h.toPrep(10);
-    // Clear any leftover hand items (e.g. R9 Alliance Coins) so useImmediateConsumables does not raise funds before the 1g check.
+    // Clear leftover hand items and trim excess hand chess pieces so neither useImmediateConsumables nor the
+    // near-full-hand room guard alters funds before the dead 1g paid-refresh assertion.
     for (const q of [...p0.hand]) {
       if (q?.kind === 'item') p0.destroy(q.uid);
+    }
+    const maxHandBefore = Math.max(0, h.m.gd.benchSize - 2);
+    for (let i = 0; i < p0.hand.length && p0.hand.filter(Boolean).length > maxHandBefore; i++) {
+      if (p0.hand[i]?.kind === 'chess') p0.sell(p0.hand[i].uid);
     }
     p0.funds = 1;
     p0.shop.frozen = false;

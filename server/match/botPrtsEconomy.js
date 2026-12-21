@@ -42,7 +42,7 @@ import {
   prtsSecondList,
   prtsState,
   syncPrtsState,
-  teamMedicCoversSeat,
+  teamMedicSufficient,
   topBondThreshold,
   tryAction,
 } from './botPrtsMacro.js';
@@ -448,7 +448,7 @@ export function buildContext(m, ps, cachedModel = null) {
     fly: flyTotal,
     mateClaims,
     roles: { blockers, antiAir, healers, sustain, total: ps.allChess().length },
-    hasTeamMedic: teamMedicCoversSeat(m, ps, gd),
+    hasTeamMedic: teamMedicSufficient(m, ps, gd),
     // playbook UV4, UV16-UV18: what her fielded board supplies per job against the coming wave, from the shipped profile
     // table only; null without a table (every need term then plays as before the table existed)
     needs: prtsBoardNeedGrades(m, ps, gd),
@@ -2016,6 +2016,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
   const gd = gdOf(m, ps);
   const ctx = buildContext(m, ps);
   const { set, bench } = prtsChooseLineup(m, ps, ctx, { fast: true });
+  const chosenBases = new Set(set.map((p) => gd.baseIdOf(p.id)));
   const plan = planOf(m, ps);
   const ownEffect = bandEffectId(gd, ps.bandId);
 
@@ -2105,31 +2106,96 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
   }
 
   const jesicaBases = new Set();
-  const keepBases = new Set();
+  const planKeepBases = new Set();
   for (const id of Array.isArray(plan?.keep) ? plan.keep : []) {
-    if (id && !gd.isGolden(id)) keepBases.add(gd.baseIdOf(id));
+    if (id && !gd.isGolden(id)) planKeepBases.add(gd.baseIdOf(id));
   }
-  for (const p of ps.board.values()) {
-    if (p?.kind === 'chess' && !gd.isGolden(p.id)) keepBases.add(gd.baseIdOf(p.id));
-  }
-  // UV33: do not blindly protect every benched unit of tier >= shop.level - 1; bench units stay only for a real
-  // reason below (focus step, active second alliance, live pair with odds, board need, engine/trait, or plan keep).
-  for (const p of ps.allChess()) {
-    if (!p || p.kind !== 'chess') continue;
-    const c = gd.chess(p.id);
-    if (!c) continue;
-    const bList = c.bonds || [];
-    if ((ctx.focus && bList.includes(ctx.focus))
-      || bList.some((b) => isPrtsSecond(ctx, b))) {
-      keepBases.add(gd.baseIdOf(p.id));
+
+  // UV33: only keep the best bench copies of unique focus bases actually needed to reach the next reachable threshold.
+  const focusKeepUids = new Set();
+  const fieldedFocusBases = new Set();
+  if (ctx.focus) {
+    for (const p of set) {
+      if (p?.kind === 'chess' && pieceBonds(gd, p, m.rules).includes(ctx.focus)) {
+        fieldedFocusBases.add(gd.baseIdOf(p.id));
+      }
+    }
+    const focusNextTh = nextReachableBondThreshold(gd, ps, ctx.focus, fieldedFocusBases.size);
+    const focusShort = focusNextTh > fieldedFocusBases.size ? focusNextTh - fieldedFocusBases.size : 0;
+    if (focusShort > 0) {
+      const bestByBase = new Map();
+      for (const p of bench) {
+        if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) continue;
+        const base = gd.baseIdOf(p.id);
+        if (chosenBases.has(base) || fieldedFocusBases.has(base)) continue;
+        if (!pieceBonds(gd, p, m.rules).includes(ctx.focus)) continue;
+        const sc = unitStandAloneScore(m, ps, p, ctx);
+        const prev = bestByBase.get(base);
+        if (!prev || sc > prev.sc || (sc === prev.sc && p.uid < prev.p.uid)) {
+          bestByBase.set(base, { p, sc });
+        }
+      }
+      const ranked = [...bestByBase.values()].sort((a, b) => b.sc - a.sc || a.p.uid - b.p.uid);
+      for (const entry of ranked.slice(0, focusShort)) focusKeepUids.add(entry.p.uid);
     }
   }
 
+  // UV33: only keep bench copies of a second alliance while assembling its first threshold (once active on BOARD,
+  // extra benched singles are not locked; once active on BOARD_AND_DECK, activeBoardAndDeckDrop protects them).
+  const secondKeepUids = new Set();
+  for (const b of prtsSecondList(ctx)) {
+    if (isBondBlocked(m, gd, b)) continue;
+    const bond = gd.bond(b);
+    const firstTh = bond?.thresholds?.[0] ?? 2;
+    const fieldedSecondBases = new Set();
+    for (const p of set) {
+      if (p?.kind === 'chess' && pieceBonds(gd, p, m.rules).includes(b)) {
+        fieldedSecondBases.add(gd.baseIdOf(p.id));
+      }
+    }
+    const isBoardAndDeck = bond?.countMode === 'BOARD_AND_DECK';
+    if (isBoardAndDeck) {
+      const ownedSecondBases = new Set(fieldedSecondBases);
+      for (const p of bench) {
+        if (p?.kind === 'chess' && pieceBonds(gd, p, m.rules).includes(b)) {
+          ownedSecondBases.add(gd.baseIdOf(p.id));
+        }
+      }
+      if (ownedSecondBases.size >= firstTh) continue;
+    } else if (fieldedSecondBases.size >= firstTh) {
+      continue;
+    }
+    const needCount = Math.max(0, firstTh - fieldedSecondBases.size);
+    if (!needCount) continue;
+    const bestByBase = new Map();
+    for (const p of bench) {
+      if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) continue;
+      const base = gd.baseIdOf(p.id);
+      if (chosenBases.has(base) || fieldedSecondBases.has(base)) continue;
+      if (!pieceBonds(gd, p, m.rules).includes(b)) continue;
+      const sc = unitStandAloneScore(m, ps, p, ctx);
+      const prev = bestByBase.get(base);
+      if (!prev || sc > prev.sc || (sc === prev.sc && p.uid < prev.p.uid)) {
+        bestByBase.set(base, { p, sc });
+      }
+    }
+    const ranked = [...bestByBase.values()].sort((a, b) => b.sc - a.sc || a.p.uid - b.p.uid);
+    for (const entry of ranked.slice(0, needCount)) secondKeepUids.add(entry.p.uid);
+  }
+
+  const unitTierPower = (id) => TIER_POWER[Math.max(1, Math.min(6, gd.tierOf(id) || 1))]
+    * (gd.isGolden(id) ? 1.95 : 1);
+  const minSetTierPower = set.length < ps.deployCap
+    ? -Infinity
+    : Math.min(...set.map((q) => unitTierPower(q.id)));
+  const goldenBeatsWeakest = (base) => {
+    if (set.length < ps.deployCap) return true;
+    const goldenId = gd.goldenIdOf?.(base);
+    return !!goldenId && unitTierPower(goldenId) > minSetTierPower;
+  };
+
   const junk = [];
   const sellList = Array.isArray(plan?.sell) ? plan.sell : [];
-  const focusNextTh = ctx.focus
-    ? nextReachableBondThreshold(gd, ps, ctx.focus, ctx.owned.counts.get(ctx.focus) || 0)
-    : 0;
 
   for (const p of bench) {
     if (!p || p.kind !== 'chess') continue;
@@ -2154,12 +2220,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     const need = gd.mergeCount(base) || 3;
     const pairLive = copies + 1 >= need && (poolLeftOf(m, ps, base) > 0 || !poolHas(m, ps, base));
     const pairOdds = hasPairCopyOdds(m, ps, gd, base, copies, need);
-    const coreReady = bonds.some((b) => gd.bond(b)?.isCore && (ctx.owned.counts.get(b) || 0) >= 4);
     const inFocus = !!ctx.focus && bonds.includes(ctx.focus);
-    const focusStep = inFocus && focusNextTh > 0;
-    const fillsNeed = !!ctx.needs && prtsNeedGain(m, ps, ctx, p.id).fills.length > 0;
-    const fillsSustain = wantCount > 0 && isTeamSustainRec(c);
-    const keeperOrActive = keepBases.has(base);
     const soldByPlan = sellList.some((s) => s === p.id || s === base);
     // row 6s: a bench unit whose trait pays while it is held is no junk whatever its tier: a stack source with one of
     // its own alliances active (row 6j: one whose alliances are off stacks nothing), a bench passive, a live gain
@@ -2168,18 +2229,26 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     const stacksLive = benchEcon.stackPerRound > 0 && [...(benchEcon.stackBonds || [])].some((b) => ps.bonds?.[b]?.active);
     const paysHeld = m.round < gd.bossRound && (stacksLive || benchEcon.benchPassive
       || benchEcon.gainCountLive || benchEcon.isRefreshEngine);
-    // UV33: unified buy/sell valuation — keep anything that is protected, a live pair with real odds, fills a board
-    // need or sustain slot, advances the focus or holds an active core/second alliance, pays while held, or sustains an
-    // active BOARD_AND_DECK bond. Pure fund-banking leftovers from last prep only leave when none of those still hold.
+    // UV33: at Shop L1-L3 keep live pairs; at Shop L4+ keep a pair only when fielded, in focus, paying while held,
+    // DIY, or when its golden elite would actually upgrade the current lineup.
+    const pairCandidate = pairLive && pairOdds;
+    const usefulPair = pairCandidate && (
+      (ps.shop?.level || 1) <= 3
+      || chosenBases.has(base)
+      || inFocus
+      || paysHeld
+      || !!c.diyFor
+      || goldenBeatsWeakest(base)
+    );
+    // UV33: unified buy/sell valuation — keep anything protected, a useful pair, an explicit plan keep, a unique bench
+    // focus/second piece actually needed for its next threshold, a unit paying while held, or an active BOARD_AND_DECK
+    // contributor. Pure fund-banking leftovers from last prep only leave when none of those hold.
     const useful = !soldByPlan && (
       isProtected
-      || pairLive
-      || pairOdds
-      || keeperOrActive
-      || focusStep
-      || coreReady
-      || fillsNeed
-      || fillsSustain
+      || usefulPair
+      || planKeepBases.has(base)
+      || focusKeepUids.has(p.uid)
+      || secondKeepUids.has(p.uid)
       || paysHeld
       || activeBoardAndDeckDrop(gd, ps, p)
     );

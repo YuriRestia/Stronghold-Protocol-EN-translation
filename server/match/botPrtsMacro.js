@@ -602,17 +602,21 @@ export function hasTeamMedic(m, gd = null) {
   return (m?.order || []).some((p) => p && p.bandId && bandEffectId(gd || gdOf(m, p), p.bandId) === TEAM_MEDIC_BAND);
 }
 
+/** True when the stage contains any infection tile (`tile_infection`). */
+export function hasInfectionTiles(m) {
+  return Object.values(m?.stage?.tiles || {}).some(
+    (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
+  );
+}
+
 /**
- * True when a team-medic strategy (a band whose `auto_chess_change_map` buffs upgrade to a team healer on a
- * golden-chess count condition, `data/bands.json`) actually covers seat `ps`: the seat holds at least the required
- * count of elite/golden operators (`cnt` read from the band's buff data, never hard-coded). If a lobby has the band
- * with no `*_ge` golden-chess condition, it covers every seat unconditionally.
+ * Reads `auto_chess_change_map` golden-chess conditions across all team bands:
+ * - `minElites`: smallest elite count required by a `golden_chess_ge` buff (null if none);
+ * - `hasReserve`: true when a `golden_chess_le` buff supplies a free reserve healer below that threshold.
  */
-export function teamMedicCoversSeat(m, ps, gd = null) {
-  if (!m || !ps) return false;
-  const data = gd || gdOf(m, ps);
-  if (!hasTeamMedic(m, data)) return false;
+function teamMedicBuffInfo(m, data) {
   let minElites = null;
+  let hasReserve = false;
   for (const p of m.order || []) {
     if (!p?.bandId) continue;
     const band = data.band?.(p.bandId);
@@ -623,12 +627,62 @@ export function teamMedicCoversSeat(m, ps, gd = null) {
       if (/golden_chess_ge$/.test(cond)) {
         const cnt = Math.max(0, Math.trunc(Number(buff?.bb?.cnt) || 0));
         minElites = minElites == null ? cnt : Math.min(minElites, cnt);
+      } else if (/golden_chess_le$/.test(cond)) {
+        hasReserve = true;
       }
     }
   }
+  return { minElites, hasReserve };
+}
+
+/**
+ * True when a team-medic strategy (a band whose `auto_chess_change_map` buffs upgrade to a team healer on a
+ * golden-chess count condition, `data/bands.json`) actually covers seat `ps`: the seat holds at least the required
+ * count of elite/golden operators (`cnt` read from the band's buff data, never hard-coded). If a lobby has the band
+ * with no `*_ge` golden-chess condition, it covers every seat unconditionally.
+ */
+export function teamMedicCoversSeat(m, ps, gd = null) {
+  if (!m || !ps) return false;
+  const data = gd || gdOf(m, ps);
+  if (!hasTeamMedic(m, data)) return false;
+  const { minElites } = teamMedicBuffInfo(m, data);
   if (minElites == null) return true;
   const elites = ps.allChess().filter((piece) => piece?.kind === 'chess' && data.isGolden(piece.id)).length;
   return elites >= minElites;
+}
+
+/**
+ * True when a team-medic strategy's pre-upgrade free reserve healer (`golden_chess_le`) is active on seat `ps`
+ * because the seat has not yet reached the elite threshold for full coverage.
+ */
+export function teamMedicReserveActive(m, ps, gd = null) {
+  if (!m || !ps) return false;
+  const data = gd || gdOf(m, ps);
+  if (!hasTeamMedic(m, data)) return false;
+  const { hasReserve } = teamMedicBuffInfo(m, data);
+  return hasReserve && !teamMedicCoversSeat(m, ps, data);
+}
+
+/**
+ * True when the lobby's team-medic strategy sufficiently covers seat `ps` right now:
+ * - full upgrade (`teamMedicCoversSeat`) always covers;
+ * - the free reserve healer (`teamMedicReserveActive`) covers healthy early/mid waves (round < 8, no infection
+ *   tiles, LP > 14, fewer than 3 leaks last round, and no operator deaths in this round's rehearsal);
+ * - once pressure exceeds the reserve healer, returns false so the seat drafts 1 backup sustain unit until upgraded.
+ */
+export function teamMedicSufficient(m, ps, gd = null) {
+  if (!m || !ps) return false;
+  const data = gd || gdOf(m, ps);
+  if (teamMedicCoversSeat(m, ps, data)) return true;
+  if (!teamMedicReserveActive(m, ps, data)) return false;
+  const lastRes = m.lastResults instanceof Map ? m.lastResults.get(ps.playerId) : null;
+  const lastLeaks = Array.isArray(lastRes?.leaked) ? lastRes.leaked.length : 0;
+  const bleedDeaths = prtsState(ps).bleed?.round === m.round ? (prtsState(ps).bleed?.deaths || 0) : 0;
+  return m.round < 8
+    && !hasInfectionTiles(m)
+    && (ps.lp ?? 0) > 14
+    && lastLeaks < 3
+    && bleedDeaths === 0;
 }
 
 /**
