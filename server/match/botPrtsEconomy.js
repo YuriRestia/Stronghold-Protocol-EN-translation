@@ -2239,9 +2239,11 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
       || !!c.diyFor
       || goldenBeatsWeakest(base)
     );
-    // UV33: keep bench units at or above the weakest deployed unit's tier power while hand space remains
-    // (avoids selling T4-T6 carries/reward picks for 1g while still letting weaker bench clutter trim cleanly).
+    // UV33: keep T4-T6 bench units at or above the weakest deployed unit's tier power while hand space remains
+    // (prevents a single T1 unit on a mid-game board from protecting dead T1-T3 bench clutter while still keeping
+    // genuine T4-T6 carries/reward picks safe, and keeping the all-T6-elite takeover control green).
     const strongBenchKeep = set.length >= ps.deployCap
+      && (gd.tierOf(p.id) || 1) >= 4
       && unitTierPower(p.id) >= minSetTierPower
       && freeSlot(ps.hand) >= 1;
     // UV33: unified buy/sell valuation — keep anything protected, a useful pair, an explicit plan keep, a unique bench

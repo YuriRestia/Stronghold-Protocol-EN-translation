@@ -12,6 +12,7 @@ import { isEconomyAlliance, obtainRepeatAlliance } from '../../server/match/botP
 import {
   buildContext,
   prtsBuyScore,
+  prtsChooseLineup,
   prtsLeftoverSpend,
   prtsNativeSellJunk,
   prtsSellBench,
@@ -282,6 +283,69 @@ test('eco1 fix 5: UV33 keeps needed focus steps, sells surplus/dead bench units,
       assert.ok(carrySeat.p0.find(carryPiece.uid), 'high-tier carry on bench with free hand slots is kept');
     } finally {
       carrySeat.h.m.dispose();
+    }
+
+    // eco1d: on a full mid-game board that still fields a T1 unit with free hand slots, a dead off-focus T1/T2 bench
+    // single IS trimmed while a T4+ bench unit (>= minSetTierPower) IS kept.
+    const midSeat = makeSeat(42012, { round: 10, level: 5, funds: 3 });
+    try {
+      const bondsOf = (id) => midSeat.gd.chess(id)?.bonds || [];
+      const nonSustain = (id) => {
+        const rec = midSeat.gd.chess(id);
+        return rec?.profession !== 'MEDIC' && rec?.subProfessionId !== 'guardian' && rec?.subProfessionId !== 'bard';
+      };
+      const plainT1 = midSeat.plainTier(1);
+      const plainT2 = midSeat.plainTier(2);
+      const deadT1Id = plainT1.find(nonSustain);
+      const deadT2Id = plainT2.find((id) => nonSustain(id) && !bondsOf(id).some((b) => bondsOf(deadT1Id).includes(b)));
+      assert.ok(deadT1Id && deadT2Id, 'found disjoint dead non-sustain T1 and T2 singles');
+      const deadBonds = new Set([...bondsOf(deadT1Id), ...bondsOf(deadT2Id)]);
+      const t1Board = plainT1.find((id) => id !== deadT1Id && !bondsOf(id).some((b) => deadBonds.has(b)));
+      assert.ok(t1Board, 'found a T1 board unit disjoint from dead bench singles');
+      const mFocus = bondsOf(t1Board).find((b) => (midSeat.gd.bond(b)?.thresholds?.[0] ?? 0) >= 2
+        && (midSeat.gd.bond(b)?.members || []).filter((id) => !midSeat.gd.isGolden(id) && !midSeat.gd.chess(id)?.diyFor).length >= 3)
+        || bondsOf(t1Board)[0];
+      prtsState(midSeat.p0).focus = mFocus;
+      const focusExtras = (midSeat.gd.bond(mFocus)?.members || []).filter((id) => id !== t1Board
+        && !midSeat.gd.isGolden(id)
+        && !midSeat.gd.chess(id)?.diyFor
+        && !bondsOf(id).some((b) => deadBonds.has(b)));
+      const focusNeed = Math.max(0, (midSeat.gd.bond(mFocus)?.thresholds?.[0] ?? 2) - 1);
+      const highCandidates = [
+        ...midSeat.plainTier(5, [...deadBonds]),
+        ...midSeat.plainTier(4, [...deadBonds]),
+        ...midSeat.plainTier(3, [...deadBonds]),
+      ].filter((id) => id !== t1Board && !focusExtras.includes(id));
+      const mBoard = [t1Board, ...focusExtras.slice(0, focusNeed)];
+      for (const id of highCandidates) {
+        if (mBoard.length >= midSeat.p0.deployCap) break;
+        mBoard.push(id);
+      }
+      assert.equal(mBoard.length, midSeat.p0.deployCap, 'mid-game board fills every deploy slot');
+      midSeat.field(mBoard);
+      const mBoardBonds = new Set(mBoard.flatMap((id) => bondsOf(id)));
+      const t4BenchId = midSeat.plainTier(4, [mFocus]).find((id) => !mBoard.includes(id)
+        && !bondsOf(id).some((b) => mBoardBonds.has(b)))
+        || Object.keys(DATA.chess).find((id) => midSeat.gd.tierOf(id) >= 4
+          && !midSeat.gd.isGolden(id)
+          && !midSeat.gd.chess(id)?.diyFor
+          && !mBoard.includes(id)
+          && !bondsOf(id).includes(mFocus)
+          && !bondsOf(id).some((b) => mBoardBonds.has(b)));
+      assert.ok(t4BenchId, 'found an off-focus T4+ bench unit disjoint from board');
+      const deadLow = give(midSeat.h.m, midSeat.p0, deadT2Id, 'hand');
+      const deadT1 = give(midSeat.h.m, midSeat.p0, deadT1Id, 'hand');
+      const t4Bench = give(midSeat.h.m, midSeat.p0, t4BenchId, 'hand');
+      midSeat.p0.recompute();
+      const chosen = prtsChooseLineup(midSeat.h.m, midSeat.p0, buildContext(midSeat.h.m, midSeat.p0), { fast: true });
+      assert.ok(chosen.set.some((q) => midSeat.gd.tierOf(q.id) === 1), 'chosen lineup still fields a T1 unit');
+      assert.ok(!chosen.set.some((q) => q.uid === t4Bench.uid), 'T4+ bench unit remains on bench for strongBenchKeep check');
+      prtsNativeSellJunk(midSeat.h.m, midSeat.p0, { role: 'anchor' });
+      assert.equal(midSeat.p0.find(deadLow.uid), null, 'dead off-focus T2 single is trimmed despite fielded T1');
+      assert.equal(midSeat.p0.find(deadT1.uid), null, 'dead off-focus T1 single is trimmed despite fielded T1');
+      assert.ok(midSeat.p0.find(t4Bench.uid), 'T4+ bench unit >= minSetTierPower is kept with free hand slots');
+    } finally {
+      midSeat.h.m.dispose();
     }
 
     // Last-resort fund banking after placement still buys a valued card and records bankedUids.
