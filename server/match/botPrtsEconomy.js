@@ -37,7 +37,6 @@ import {
   prtsHoldMerge,
   prtsLeftoverLevelPrice,
   prtsLevelUp,
-  prtsLevelWant,
   prtsMergesNow,
   prtsSecondList,
   prtsState,
@@ -2240,15 +2239,22 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
       || !!c.diyFor
       || goldenBeatsWeakest(base)
     );
+    // UV33: keep bench units at or above the weakest deployed unit's tier power while hand space remains
+    // (avoids selling T4-T6 carries/reward picks for 1g while still letting weaker bench clutter trim cleanly).
+    const strongBenchKeep = set.length >= ps.deployCap
+      && unitTierPower(p.id) >= minSetTierPower
+      && freeSlot(ps.hand) >= 1;
     // UV33: unified buy/sell valuation — keep anything protected, a useful pair, an explicit plan keep, a unique bench
-    // focus/second piece actually needed for its next threshold, a unit paying while held, or an active BOARD_AND_DECK
-    // contributor. Pure fund-banking leftovers from last prep only leave when none of those hold.
+    // focus/second piece actually needed for its next threshold, a strong bench carry while hand space remains, a unit
+    // paying while held, or an active BOARD_AND_DECK contributor. Pure fund-banking leftovers from last prep only leave
+    // when none of those hold.
     const useful = !soldByPlan && (
       isProtected
       || usefulPair
       || planKeepBases.has(base)
       || focusKeepUids.has(p.uid)
       || secondKeepUids.has(p.uid)
+      || strongBenchKeep
       || paysHeld
       || activeBoardAndDeckDrop(gd, ps, p)
     );
@@ -4959,9 +4965,6 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
   const hold = prtsPlanHoldFn(m, ps, { foresight: useForesight });
   const held = () => (hold ? Math.max(reserve, hold()) : reserve);
   useImmediateConsumables(m, ps);
-  if (ps.shop.level < 6 && prtsLevelWant(m, ps, { role }) > 0) {
-    prtsLevelUp(m, ps, { role, hold: hold ? prtsPlanHold(m, ps, { foresight: useForesight, levelUp: true }) : 0 });
-  }
   for (let guard = 0; guard < 2; guard++) {
     if (!buyNeededCoopHealer(m, ps, { reserve, hold })) break;
     yield;

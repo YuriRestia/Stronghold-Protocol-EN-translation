@@ -8,7 +8,6 @@
 // package 1c. Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
 
 import { airflowAtkMul, effDps, fieldModel, rangeRec, rangeTiles } from './bot.js';
-import { prtsRouteExposureTiles } from './botPrtsExposure.js';
 import { basePositionClass, parseKey, pieceDir } from './board.js';
 import { isFlyKey } from './waves.js';
 import { mitigate } from '../sim/attack.js';
@@ -95,6 +94,27 @@ function routeCoverage(units, dpsOf) {
 }
 
 /**
+ * Walk-through exposure sum that `BOUNTY_KILL = 2` is calibrated against (exact match to upstream
+ * `routeExposureTiles` [src: server/match/bot.js:1649-1664]), kept local to avoid importing the legacy helper.
+ */
+function bountyRouteExposureTiles(route, cover, healCover, blockAt, p) {
+  let exp = 0;
+  let lastBlock = -Infinity;
+  for (let i = 0; i < route.tiles.length; i++) {
+    const k = route.tiles[i];
+    let t = route.tileTime + (i < 2 && route.dwell ? route.dwell : 0);
+    if (!route.fly && blockAt.has(k)) {
+      const fresh = i - lastBlock >= p.spread;
+      t += p.hold * blockAt.get(k) * (fresh ? 1 : p.secondHold) * (1 + p.healHold * Math.min(2, healCover.get(k) || 0));
+      lastBlock = i;
+    }
+    const c = cover.get(k);
+    if (c) exp += t * (route.fly ? c.a : c.g);
+  }
+  return exp;
+}
+
+/**
  * Chance that the seat's own board as it stands kills one enemy of a bounty card (the 机变 draft comes before the
  * prep), legacy's bountyKillChance [src: server/match/bot.js:459-487]: the exposure model for that single enemy, its HP
  * × the round's multiplier against the sum over the tiles of its route (the busiest route of its kind: flyers the
@@ -131,12 +151,6 @@ export function prtsBountyKillChance(m, ps, card) {
     units.push(u);
   }
   const { cover, healCover, blockAt } = routeCoverage(units, (u) => u.vs);
-  const exp = prtsRouteExposureTiles(
-    { ...route, n: 1, tileTime, blockWeight: Math.max(1, e.blockCnt ?? 1) },
-    cover,
-    healCover,
-    blockAt,
-    LAYOUT_PARAMS,
-  );
+  const exp = bountyRouteExposureTiles({ ...route, tileTime }, cover, healCover, blockAt, LAYOUT_PARAMS);
   return 1 - Math.exp(-exp / (BOUNTY_KILL * hp));
 }

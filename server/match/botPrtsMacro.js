@@ -1377,7 +1377,9 @@ export function prtsCurveLevelPrice(m, ps, { role = null } = {}) {
   // row 8d: the shop level her re-trigger engine's operator first shows at (botPrtsTraits.js engineLevelTarget)
   const engineLv = engineLevelTarget(m, ps);
   const target = Math.max(targets[Math.min(targets.length - 1, r)], engineLv);
-  return curLv < target ? price : 0;
+  const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
+  const bleedingOnCurve = curLv + 1 >= 4 && curLv === target - 1 && (ps.lp ?? 0) <= 14 && eliteCount < 2 && price > 6;
+  return !bleedingOnCurve && curLv < target ? price : 0;
 }
 
 /**
@@ -1510,19 +1512,20 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
       // row 6o: when the spending plan weighed this level-up against a specific live-shop buy and rejected it,
       // do not override that decision before the spare pass
       if (!spare && decidedHere && !choice.kept) return -1;
+      const bleedingOnCurve = nextLv >= 4 && curLv === target - 1 && (ps.lp ?? 0) <= 14 && eliteCount < 2 && price > 6;
       let want = false;
-      if (decidedHere && choice.kept && curLv < Math.max(target, engineLevelTarget(m, ps))) {
+      if (!bleedingOnCurve && decidedHere && choice.kept && curLv < Math.max(target, engineLevelTarget(m, ps))) {
         want = true;
       }
-      if (!want && curLv < target && (boardReady || r >= 6)) want = true;
+      if (!want && !bleedingOnCurve && curLv < target && (boardReady || r >= 6)) want = true;
       // row 8d: her re-trigger engine's operator first shows at a higher shop level (engineLevelTarget, reserve kept)
-      if (!want && curLv < engineLevelTarget(m, ps) && ps.funds >= price + reserve) want = true;
+      if (!want && !bleedingOnCurve && curLv < engineLevelTarget(m, ps) && ps.funds >= price + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && nextLv === 5 && r >= 8
         && ps.lp >= 20 && eliteCount >= 2 && ps.funds >= price + 6 + reserve) want = true;
       if (!want && spare && curLv < target + 1 && curLv < 4 && boardReady
         && price <= 4 && ps.funds >= price + 4 + reserve) want = true;
-      if (!want && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
+      if (!want && !bleedingOnCurve && curLv < 5 && ps.funds >= price + 14 + reserve) want = true;
       if (!want) return -1;
     }
     return price;

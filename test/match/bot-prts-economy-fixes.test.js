@@ -85,19 +85,37 @@ function makeSeat(seed, { round = 6, level = 3, funds = 10, lp = 25, band = 'ban
   return { h, gd, p0, slot, setShop, field, plainTier };
 }
 
-test('eco1 fix 1: bleedingWeak no longer blocks leveling a low-LP level-3 seat with few elites', () => {
+test('eco1 fix 1: bleedingOnCurve holds back expensive on-curve pushes without trapping behind-curve seats', () => {
   const { h, p0, setShop, field, plainTier } = makeSeat(42001, { round: 10, level: 3, funds: 12, lp: 7 });
   try {
     field(plainTier(2).slice(0, 6));
     setShop([]);
     p0.shop.upgradePrice = 6;
     prtsState(p0).fillRound = h.m.round;
-    assert.equal(prtsCurveLevelPrice(h.m, p0, { role: 'anchor' }), 6, 'curve price is exposed despite LP 7 and 0 elites');
-    assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), 6, 'prtsLevelWant allows level-up without bleedingWeak block');
+    assert.equal(prtsCurveLevelPrice(h.m, p0, { role: 'anchor' }), 6, 'behind-curve seat at price 6 is still allowed');
+    assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), 6, 'prtsLevelWant allows catch-up level-up');
 
     // When spend plan explicitly rejected the level-up for a better live-shop card, respect it outside spare pass.
     prtsState(p0).levelChoice = { round: 10, level: 3, price: 6, worth: 5, gain: 20, specific: 40, kept: false };
     assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor', spare: false }), -1, 'plan rejection is honored');
+
+    // Bleeding on-curve R9 L4 seat (price 10, LP 12, 0 elites) is held back until stabilized or price <= 6.
+    const onCurve = makeSeat(42010, { round: 9, level: 4, funds: 12, lp: 12 });
+    try {
+      onCurve.field(onCurve.plainTier(2).slice(0, 6));
+      onCurve.setShop([]);
+      onCurve.p0.shop.upgradePrice = 10;
+      prtsState(onCurve.p0).fillRound = onCurve.h.m.round;
+      assert.equal(prtsCurveLevelPrice(onCurve.h.m, onCurve.p0, { role: 'anchor' }), 0, 'bleeding on-curve R9 L4 held');
+      assert.equal(prtsLevelWant(onCurve.h.m, onCurve.p0, { role: 'anchor' }), -1, 'prtsLevelWant holds bleeding on-curve');
+
+      // Once the upgrade price decays to <= 6, the same seat is never trapped.
+      onCurve.p0.shop.upgradePrice = 6;
+      assert.equal(prtsCurveLevelPrice(onCurve.h.m, onCurve.p0, { role: 'anchor' }), 6, 'price <= 6 unlocks level-up');
+      assert.equal(prtsLevelWant(onCurve.h.m, onCurve.p0, { role: 'anchor' }), 6, 'never trapped once price <= 6');
+    } finally {
+      onCurve.h.m.dispose();
+    }
   } finally {
     h.m.dispose();
   }
@@ -244,6 +262,26 @@ test('eco1 fix 5: UV33 keeps needed focus steps, sells surplus/dead bench units,
       assert.ok(!highSeat.p0.find(pairA.uid) && !highSeat.p0.find(pairB.uid), 'dead off-focus T1 pair is sold at L5');
     } finally {
       highSeat.h.m.dispose();
+    }
+
+    // A Tier-5/6 carry on bench while hand slots remain is kept instead of sold for 1g.
+    const carrySeat = makeSeat(42011, { round: 10, level: 5, funds: 3 });
+    try {
+      const cFocus = 'kjeragShip';
+      prtsState(carrySeat.p0).focus = cFocus;
+      const fillT5 = [...carrySeat.plainTier(5, [cFocus]), ...carrySeat.plainTier(4, [cFocus])];
+      carrySeat.field(fillT5.slice(0, carrySeat.p0.deployCap));
+      const t6CarryId = Object.keys(DATA.chess).find((id) => carrySeat.gd.tierOf(id) === 6
+        && !carrySeat.gd.isGolden(id)
+        && !carrySeat.gd.chess(id)?.diyFor
+        && !(carrySeat.gd.chess(id)?.bonds || []).includes(cFocus));
+      assert.ok(t6CarryId, 'found a non-focus Tier-6 carry');
+      const carryPiece = give(carrySeat.h.m, carrySeat.p0, t6CarryId, 'hand');
+      carrySeat.p0.recompute();
+      prtsNativeSellJunk(carrySeat.h.m, carrySeat.p0, { role: 'anchor' });
+      assert.ok(carrySeat.p0.find(carryPiece.uid), 'high-tier carry on bench with free hand slots is kept');
+    } finally {
+      carrySeat.h.m.dispose();
     }
 
     // Last-resort fund banking after placement still buys a valued card and records bankedUids.
