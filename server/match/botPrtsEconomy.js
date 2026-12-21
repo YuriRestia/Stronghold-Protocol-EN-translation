@@ -14,7 +14,7 @@ import {
   refreshLayers,
 } from './bot.js';
 import { basePositionClass, countFree, freeSlot } from './board.js';
-import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
+import { fieldControlSuppressorThreshold, obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
 import { HOVER_KEYS } from '../sim/content/enemies.js';
 import { planProtected } from './aiEconomy.js';
@@ -2231,6 +2231,28 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     }
   }
 
+  // AN3: when a field-control suppressor focus is at or above its threshold before the boss round, preserve the best
+  // benched non-focus outsider so the next wave can swap down to supTh - 1 to farm stacks.
+  const shortSwapKeepUids = new Set();
+  if (ctx.focus && m.round < gd.bossRound) {
+    const supTh = fieldControlSuppressorThreshold(gd, ctx.focus);
+    if (supTh >= 2 && fieldedFocusBases.size >= supTh) {
+      let bestSwap = null;
+      for (const p of bench) {
+        if (!p || p.kind !== 'chess') continue;
+        if (ps.find?.(p.uid)?.area === 'temp') continue;
+        const base = gd.baseIdOf(p.id);
+        if (chosenBases.has(base)) continue;
+        if (pieceBonds(gd, p, m.rules).includes(ctx.focus)) continue;
+        const sc = unitStandAloneScore(m, ps, p, ctx);
+        if (!bestSwap || sc > bestSwap.sc || (sc === bestSwap.sc && p.uid < bestSwap.p.uid)) {
+          bestSwap = { p, sc };
+        }
+      }
+      if (bestSwap) shortSwapKeepUids.add(bestSwap.p.uid);
+    }
+  }
+
   // UV33: only keep bench copies of a second alliance while assembling its first threshold (once active on BOARD,
   // extra benched singles are not locked; once active on BOARD_AND_DECK, activeBoardAndDeckDrop protects them).
   const secondKeepUids = new Set();
@@ -2347,6 +2369,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
       || usefulPair
       || planKeepBases.has(base)
       || focusKeepUids.has(p.uid)
+      || shortSwapKeepUids.has(p.uid)
       || secondKeepUids.has(p.uid)
       || strongBenchKeep
       || paysHeld

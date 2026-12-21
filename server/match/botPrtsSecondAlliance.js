@@ -97,6 +97,7 @@ import {
   SUPPLY_POINTS_CAP,
   SUPPLY_SHARED_W,
   SUPPLY_SOLE_W,
+  traitsOf,
 } from './botPrtsTraits.js';
 import { DEF_GRID, RES_GRID, prtsUnitRow } from './botPrtsUnitProfile.js';
 import { prtsWaveRoutes } from './botPrtsWave.js';
@@ -1138,6 +1139,38 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
       addKind('stacks', pts);
       return;
     }
+    if (e.kind === 'refresh' && e.reach === 'economy') {
+      // Official rule (server/sim/content/bonds/addon/meta.js:138-147, server/match/player/economy.js:247-258):
+      // ps.refresh() decrements freeRefreshes before dispatching onRefresh without ev.trigger, so every manual refresh
+      // (paid or free) can queue at most 1 free refresh with probability p = clamp(baseprob + prob * L, 0, 1).
+      // Each free refresh can re-trigger another free refresh: geometric chain E[free] = p / (1 - p) per refresh.
+      const p = Math.min(0.95, Math.max(0, num(valueAt(bb, e, stacks.layers))));
+      const refreshStack = cp.focus ? coreRefreshStacks(gd, cp.focus, [...units, ...bridges, ...env.owned.values()]) : null;
+      const expRef = expectedRefreshesPerPrep(m, ps, !!refreshStack?.hasStacker);
+      const chain = p / (1 - p);
+      const freePerPrep = expRef > 0 ? Math.min(expRef * 6, expRef * chain) : 0;
+      econFunds += freePerPrep * Math.max(0, num(gd.refreshPrice, 1));
+      if (freePerPrep > 0 && refreshStack?.traits.length) {
+        let extraStacks = 0;
+        for (const t of refreshStack.traits) {
+          if (t.counter === 'refreshes' && t.rate > 0) {
+            if (t.cap) {
+              extraStacks += Math.max(0, Math.min(t.cap, (expRef + freePerPrep) * t.rate) - Math.min(t.cap, expRef * t.rate));
+            } else {
+              extraStacks += freePerPrep * t.rate;
+            }
+          } else if (t.nthRefresh > 0 && t.amount > 0 && expRef < t.nthRefresh) {
+            extraStacks += t.amount;
+          }
+        }
+        if (extraStacks > 0) {
+          const pts = corePoints(m, ps, env, cp, extraStacks);
+          parts.stacks += pts;
+          addKind('stacks', pts);
+        }
+      }
+      return;
+    }
     if (e.kind === 'funds' && e.reach === 'economy' && e.params?.every) {
       // an economy payout of bb[base] funds per bb[every] stacks, on the stacks her sources make for it
       const every = num(bb[e.params.every]);
@@ -1400,6 +1433,35 @@ function repeatBenefit(m, ps, env, cp, times, units) {
   if (coreStacks > 0 && cp.focus) out.points = corePoints(m, ps, env, cp, coreStacks / env.preps);
   out.fundsPerPrep = funds / env.preps;
   return out;
+}
+
+/** Expected refreshes per prep from match history, floored to a small hunt baseline for refresh-stacking cores. */
+function expectedRefreshesPerPrep(m, ps, hasRefreshStacker) {
+  const past = Math.max(1, num(m?.round, 1) - 1);
+  const hist = num(ps?.stats?.refreshes) / past;
+  return Math.max(hist, hasRefreshStacker ? 2 : 0);
+}
+
+/** Refresh-triggered stack traits owned/fielded for `focus` (parsed generically via botPrtsTraits.js traitsOf). */
+function coreRefreshStacks(gd, focus, coreUnits) {
+  const seen = new Set();
+  const traits = [];
+  for (const u of coreUnits) {
+    const rec = u?.rec;
+    if (!rec) continue;
+    const base = u.base || gd.baseIdOf?.(u.id || rec.chessId);
+    if (!base || seen.has(base)) continue;
+    const bonds = u.bonds || rec.bonds || [];
+    if (!bonds.includes(focus)) continue;
+    seen.add(base);
+    for (const t of traitsOf(gd, rec)) {
+      if (t.kind !== 'stacks' || !Array.isArray(t.bonds) || !t.bonds.includes(focus)) continue;
+      if ((t.counter === 'refreshes' && num(t.rate) > 0) || (num(t.nthRefresh) > 0 && num(t.amount) > 0)) {
+        traits.push(t);
+      }
+    }
+  }
+  return { hasStacker: traits.length > 0, traits };
 }
 
 /** Buy-score points of `per` stacks a prep to her core over the preps left (stackFunds per stack, row 6j weights). */

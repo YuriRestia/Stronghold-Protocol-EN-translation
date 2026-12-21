@@ -45,6 +45,8 @@
 // (act2autochess_gar_event_onstart: bond_add_count stacks a deploy up to max_add_count_per_battle,
 // server/sim/content/garrisons/battle.js:356-361) are read by botPrtsTraits.js, not here.
 
+import { thresholdsOf } from './bondsMeta.js';
+
 /** Who an effect applies to. */
 export const ALLIANCE_REACH = Object.freeze([
   'members', // the alliance's members on the field (own bonds, 变形同构体 grants, 调和 for a core alliance)
@@ -447,4 +449,21 @@ export function obtainRepeatAlliance(gd) {
     if (allianceRow(id)?.effects.some((e) => e.reach === 'economy' && e.kind === 'traitRepeat')) return id;
   }
   return null;
+}
+
+/**
+ * Threshold at which `bondId` becomes a field-control suppressor (a tier-2+ `enemyField` `control` effect supplying a
+ * status), or 0 when it is not. Derived strictly from ALLIANCE_TABLE and bond data with zero alliance ID literals.
+ */
+export function fieldControlSuppressorThreshold(gd, bondId) {
+  const row = allianceRow(bondId);
+  const bond = typeof gd?.bond === 'function' ? gd.bond(bondId) : null;
+  if (!row || !bond) return 0;
+  const fx = row.effects.find(
+    (e) => e.tier >= 2 && e.reach === 'enemyField' && e.kind === 'control' && !!e.supplies,
+  );
+  if (!fx) return 0;
+  const th = thresholdsOf(bond);
+  const value = th[fx.tier - 1];
+  return Number.isInteger(value) && value >= 2 ? value : 0;
 }

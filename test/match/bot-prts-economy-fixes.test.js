@@ -946,3 +946,52 @@ test('UV7: prtsNativeSellJunk prioritizes unprotected hand junk over displaced b
     lm.dispose();
   }
 });
+
+test('AN3: prtsNativeSellJunk protects 1 swap-partner outsider at >=6 Kjerag and 1 unique Kjerag at 5', () => {
+  // At 6 fielded Kjerag before bossRound, 1 best benched non-focus outsider survives junk trimming.
+  const over = makeSeat(42041, { round: 10, level: 5, funds: 5, role: 'anchor' });
+  try {
+    const { h, gd, p0, field, plainTier } = over;
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+    const kj = (gd.bond(focus)?.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
+    assert.ok(kj.length >= 6, 'found 6 Kjerag bases');
+    const fill = plainTier(3, [focus]).slice(0, Math.max(0, p0.deployCap - 6));
+    field([...kj.slice(0, 6), ...fill]);
+    const boardBonds = new Set([...p0.board.values()].flatMap((p) => gd.chess(p.id)?.bonds || []));
+    const deadOutsiders = [...plainTier(1, [focus]), ...plainTier(2, [focus])]
+      .filter((id) => !(gd.chess(id)?.bonds || []).some((b) => boardBonds.has(b)))
+      .filter((id, i, arr) => arr.findIndex((x) => gd.baseIdOf(x) === gd.baseIdOf(id)) === i)
+      .slice(0, 2);
+    assert.equal(deadOutsiders.length, 2, 'found 2 dead low-tier non-focus outsiders');
+    const outA = give(h.m, p0, deadOutsiders[0], 'hand');
+    const outB = give(h.m, p0, deadOutsiders[1], 'hand');
+    p0.recompute();
+    prtsNativeSellJunk(h.m, p0, { role: 'anchor' });
+    const keptOuts = [outA, outB].filter((p) => !!p0.find(p.uid));
+    assert.ok(keptOuts.length >= 1, 'at least 1 benched non-focus outsider kept as swap partner at >=6 Kjerag');
+    assert.equal(keptOuts.length, 1, 'only the single best non-focus outsider is protected (the weaker dead one trims)');
+  } finally {
+    over.h.m.dispose();
+  }
+
+  // At 5 fielded Kjerag before bossRound, 1 unique benched Kjerag member stays protected by focusKeepUids.
+  const under = makeSeat(42042, { round: 10, level: 5, funds: 5, role: 'anchor' });
+  try {
+    const { h, gd, p0, field, plainTier } = under;
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+    const kj = (gd.bond(focus)?.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
+    assert.ok(kj.length >= 6, 'found 6 Kjerag bases');
+    const fill = plainTier(3, [focus]).slice(0, Math.max(0, p0.deployCap - 5));
+    field([...kj.slice(0, 5), ...fill]);
+    const sixth = give(h.m, p0, kj[5], 'hand');
+    p0.recompute();
+    prtsNativeSellJunk(h.m, p0, { role: 'anchor' });
+    assert.ok(p0.find(sixth.uid), 'unique benched 6th Kjerag member stays protected when at 5 fielded');
+  } finally {
+    under.h.m.dispose();
+  }
+});

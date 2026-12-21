@@ -78,7 +78,8 @@ const NOT_REACHED = Object.freeze({
   // UV31 (2026-12-20) took Ægir and Kazimierz with Resilient out of this list: Resilient's redeploy is read for every
   // ground operator from the knock-outs of her real battle with the game's own redeploy time, its SP on a knock-out as
   // skill uptime, and the knock-out stack traits' stacks enter the projection
-  'siracusaShip+miraShip': "Foresight's funds per slot displace it on two seeds; its refresh chance is not valued",
+  // AN4 (2026-12-21) took Siracusa with Marvel (miraShip) out of this list: its free-refresh chain and refresh-stacking
+  // core synergy now score clearly positive on all three seeds (12.4 / 20.6 / 20.6).
   // UV32 (2026-12-21): an unactivated economy alliance must pay back its activation cost after assembly delay; on this
   // round 10 anchor fixture with 0 Investor members owned and no fund-granting obtain traits, its repeat benefit does
   // not cover the two missing members and search cost (marked late)
@@ -1046,5 +1047,38 @@ test('UV9: prtsCenterpiece factors bondCountBonus and morphed immigrants into co
     assert.equal(summary.counts.get('sargonShip'), 6, 'ownedBandSummary counts the morphed immigrant');
   } finally {
     h.m.dispose();
+  }
+});
+
+test('AN4: miraShip scores positive on healthy and leaking Siracusa anchors while investShip stays blocked on leaking Yan', () => {
+  const healthy = seat(777, 'siracusaShip', { role: 'anchor' });
+  try {
+    const read = prtsSecondAlliances(healthy.m, healthy.p0, 'siracusaShip');
+    const mira = read.ranked.find((o) => o.id === 'miraShip');
+    assert.ok(mira && mira.worth > CLEAR, `expected healthy Siracusa miraShip > ${CLEAR}, got ${mira?.worth}`);
+    assert.ok((mira.kinds?.stacks || 0) > 0, 'miraShip credits refresh-stacking core synergy into kinds.stacks');
+    assert.equal(mira.economy, false, 'miraShip on a refresh-stacking core is not econ-only');
+  } finally {
+    healthy.h.m.dispose();
+  }
+
+  const leaking = seat(777, 'siracusaShip', { role: 'anchor' });
+  try {
+    leaking.m.lastResults = new Map([[leaking.p0.playerId, { leaked: [{ enemyKey: 'enemy_1001_liskam' }] }]]);
+    const read = prtsSecondAlliances(leaking.m, leaking.p0, 'siracusaShip');
+    const mira = read.ranked.find((o) => o.id === 'miraShip');
+    assert.ok(mira && mira.worth > CLEAR, `expected leaking Siracusa miraShip unblocked (> ${CLEAR}), got ${mira?.worth}`);
+  } finally {
+    leaking.h.m.dispose();
+  }
+
+  const leakYan = seat(777, 'yanShip', { role: 'anchor' });
+  try {
+    leakYan.m.lastResults = new Map([[leakYan.p0.playerId, { leaked: [{ enemyKey: 'enemy_1001_liskam' }] }]]);
+    const read = prtsSecondAlliances(leakYan.m, leakYan.p0, 'yanShip');
+    const inv = read.ranked.find((o) => o.id === 'investShip');
+    assert.ok(inv && inv.worth <= 0, `expected investShip on leaking Yan anchor blocked (<= 0), got ${inv?.worth}`);
+  } finally {
+    leakYan.h.m.dispose();
   }
 });

@@ -15,7 +15,7 @@ import {
   RehearsalRun,
   RehearsalScore,
 } from '../../server/sim/rehearsal.js';
-import { ALLIANCE_TABLE } from '../../server/match/botPrtsAllianceTable.js';
+import { ALLIANCE_TABLE, fieldControlSuppressorThreshold } from '../../server/match/botPrtsAllianceTable.js';
 import { pickOutcomes, poolableLimits } from '../../server/match/botRehearsalPool.js';
 import {
   prtsBossRound,
@@ -358,5 +358,55 @@ test('PRTS judge: five knock-outs that came back under Resilient against a clean
     const s = new RehearsalScore('s0', { order: 'unite', lossExempt: exempt });
     list.forEach((x, i) => s.note(x, i));
     assert.equal(s.index, ia);
+  }
+});
+
+test('AN3: fieldControlSuppressorThreshold and conditional unite toggle for suppressor focus', () => {
+  const seats = [
+    { seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true },
+    { seat: 1, playerId: 'ai_1', name: 'AI1', isBot: true, connected: true },
+    { seat: 2, playerId: 'ai_2', name: 'AI2', isBot: true, connected: true },
+    { seat: 3, playerId: 'ai_3', name: 'AI3', isBot: true, connected: true },
+  ];
+  const h = makeMatch({ mode: 'coop', difficulty: 'ABYSS', fake: true, seed: 777, seats, botStrategy: 'prts' });
+  const m = h.m;
+  try {
+    h.start();
+    h.toPrep(8);
+    const gd = m.gd;
+    assert.equal(fieldControlSuppressorThreshold(gd, 'kjeragShip'), 6, 'kjeragShip is a tier-2 suppressor at threshold 6');
+    for (const b of ['yanShip', 'sargonShip', 'siracusaShip', 'lateranoShip', null]) {
+      assert.equal(fieldControlSuppressorThreshold(gd, b), 0, `${String(b)} is not a field-control suppressor`);
+    }
+
+    const anchor = m.order.find((p) => designatedPrtsRole(m, p) !== 'hyper');
+    const mate = m.order.find((p) => p !== anchor);
+    assert.ok(anchor && mate, 'found anchor and teammate seats');
+    m.lastResults = new Map([[mate.playerId, { leaked: [{ enemyKey: 'enemy_1001_liskam' }] }]]);
+    anchor.botStrategyState = { prts: { focus: 'kjeragShip' } };
+
+    const kj = (gd.bond('kjeragShip')?.members || [])
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
+    assert.ok(kj.length >= 6, 'at least 6 unique Kjerag bases exist');
+    for (const p of [...anchor.board.values(), ...anchor.hand, ...(anchor.temp || [])]) {
+      if (p?.kind === 'chess') anchor.sell(p.uid);
+    }
+
+    for (let i = 0; i < 4; i++) anchor.hand[i] = anchor.newPiece('chess', kj[i], { poolCopies: 0 });
+    anchor.recompute();
+    assert.equal(prtsJudgeOrder(m, anchor), 'unite', '4 Kjerag members still use unite when teammate may leak');
+
+    anchor.hand[4] = anchor.newPiece('chess', kj[4], { poolCopies: 0 });
+    anchor.recompute();
+    assert.equal(prtsJudgeOrder(m, anchor), 'anchor', '5 Kjerag members keep anchor to farm stacks on 0-leak clears');
+
+    anchor.hand[5] = anchor.newPiece('chess', kj[5], { poolCopies: 0 });
+    anchor.recompute();
+    assert.equal(prtsJudgeOrder(m, anchor), 'anchor', '6 Kjerag members keep anchor under teammate leak signal');
+
+    anchor.botStrategyState.prts.focus = 'yanShip';
+    assert.equal(prtsJudgeOrder(m, anchor), 'unite', 'non-suppressor focus still returns unite when teammate may leak');
+  } finally {
+    m.dispose();
   }
 });

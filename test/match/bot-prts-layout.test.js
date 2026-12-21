@@ -9,6 +9,8 @@ import { basePositionClass, legalTiles, parseKey, placeClass, tileKey } from '..
 import {
   PRTS_REHEARSAL_LIMITS,
   LAYOUT_RECORD_CHARS_MAX,
+  buildOneShortLineup,
+  buildThresholdUpLineup,
   prtsArrangeSteps,
   prtsDevourPlan,
   prtsHiddenCoreArrangeSteps,
@@ -1053,5 +1055,57 @@ test('PRTS boss candidates: prtsHiddenCoreArrangeSteps tags generators explicitl
     assert.ok(kinds.includes('default'), `expected 'default' candidate, got: ${kinds.join(', ')}`);
   } finally {
     h.m.dispose();
+  }
+});
+
+test('AN3: buildOneShortLineup handles 6->5 and 7->5 while buildThresholdUpLineup handles 5->6 for kjeragShip', () => {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 777,
+    botStrategy: 'prts',
+    seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }],
+  });
+  const m = h.m;
+  try {
+    h.start();
+    h.toPrep(10);
+    const ps = m.order[0];
+    const gd = m.gd;
+    for (const p of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
+      if (p?.kind === 'chess') ps.sell(p.uid);
+    }
+    ps.botStrategyState = { prts: { focus: 'kjeragShip', role: 'anchor' } };
+    const kj = (gd.bond('kjeragShip')?.members || [])
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
+    const outsiders = Object.keys(DATA.chess).filter((id) => {
+      const rec = gd.chess(id);
+      return rec && !rec.isGolden && !rec.diyFor && rec.visible !== false
+        && !(rec.bonds || []).includes('kjeragShip');
+    });
+    assert.ok(kj.length >= 7 && outsiders.length >= 3, 'enough Kjerag and non-Kjerag units');
+
+    // 6 -> 5 (exact threshold step-down)
+    const six = kj.slice(0, 6).map((id) => give(m, ps, id, 'hand'));
+    give(m, ps, outsiders[0], 'hand');
+    ps.recompute();
+    const down6 = buildOneShortLineup(m, ps, six);
+    assert.ok(down6 && down6.count === 5 && down6.swaps.length === 1, `expected 6->5 in 1 swap, got ${JSON.stringify(down6?.count)}`);
+
+    // 7 -> 5 (bidirectional 2-swap step-down for suppressor over threshold)
+    const seven = [...six, give(m, ps, kj[6], 'hand')];
+    give(m, ps, outsiders[1], 'hand');
+    ps.recompute();
+    const down7 = buildOneShortLineup(m, ps, seven);
+    assert.ok(down7 && down7.count === 5 && down7.swaps.length === 2, `expected 7->5 in 2 swaps, got count=${down7?.count} swaps=${down7?.swaps?.length}`);
+
+    // 5 -> 6 (threshold-up step when a unique benched Kjerag member exists)
+    const five = [...kj.slice(0, 5).map((id) => ps.allChess().find((p) => p.id === id)), ps.allChess().find((p) => p.id === outsiders[0])];
+    ps.recompute();
+    const up5 = buildThresholdUpLineup(m, ps, five);
+    assert.ok(up5 && up5.count >= 6 && up5.swaps.length === 1, `expected 5->6 in 1 swap, got count=${up5?.count} swaps=${up5?.swaps?.length}`);
+  } finally {
+    m.dispose();
   }
 });

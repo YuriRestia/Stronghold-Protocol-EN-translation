@@ -25,8 +25,10 @@
 //
 // Pure ESM (browser Worker safe): no Node APIs.
 
+import { pieceBonds } from './bondsMeta.js';
+import { fieldControlSuppressorThreshold } from './botPrtsAllianceTable.js';
 import { prtsLossExempt } from './botPrtsKnockouts.js';
-import { gdOf } from './botPrtsMacro.js';
+import { gdOf, prtsState } from './botPrtsMacro.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
 import { prtsAnchorsQuiet, prtsTeammateMayLeak } from './botPrtsLeakSignal.js';
 
@@ -83,7 +85,26 @@ export function prtsJudgeOrder(m, ps) {
     if (judge === 'always') return 'hyper';
     return prtsAnchorsQuiet(m, ps) ? 'hyper' : 'anchor';
   }
-  return prtsTeammateMayLeak(m, ps) ? 'unite' : 'anchor';
+  if (prtsTeammateMayLeak(m, ps)) {
+    // AN3: a seat focused on a field-control suppressor (e.g. cold/freeze storm at tier 2) with at least th - 1 unique
+    // members keeps 'anchor' so leaks remain #1 while 0-leak clears break ties by stack gain rather than own losses.
+    const gd = gdOf(m, ps);
+    const focus = prtsState(ps)?.focus;
+    const supTh = focus ? fieldControlSuppressorThreshold(gd, focus) : 0;
+    if (supTh >= 2) {
+      const ownedBases = new Set();
+      for (const p of (typeof ps?.allChess === 'function' ? ps.allChess() : [])) {
+        if (p?.kind !== 'chess') continue;
+        if (ps.find?.(p.uid)?.area === 'temp') continue;
+        if (pieceBonds(gd, p, m.rules).includes(focus)) {
+          ownedBases.add(gd.baseIdOf(p.id));
+        }
+      }
+      if (ownedBases.size >= supTh - 1) return 'anchor';
+    }
+    return 'unite';
+  }
+  return 'anchor';
 }
 
 /**

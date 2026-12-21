@@ -81,7 +81,7 @@ import {
   tilesBeforeBandTile,
   traceEngine,
 } from './botPrtsRetrigger.js';
-import { allianceRow } from './botPrtsAllianceTable.js';
+import { allianceRow, fieldControlSuppressorThreshold } from './botPrtsAllianceTable.js';
 import { activeExitAlliance, defeatGains } from './botPrtsKnockouts.js';
 import { neighbourStackTraits } from './botPrtsTraits.js';
 import { prtsWaveRoutes, prtsWaveSummary, tracePrtsWave } from './botPrtsWave.js';
@@ -2858,18 +2858,41 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
           }
         }
 
-        // row RH4: her main alliance one member below the threshold she reaches, one candidate, right after the base
-        // layouts so the budget always rehearses it (it takes the place of the last layout variant)
+        // row RH4 / AN3: her main alliance one member below the threshold she reaches (or stepped up from supTh - 1
+        // to supTh for field-control suppressors), rehearsed right after base layouts so the budget always tests it.
+        const focusId = prtsState(ps).focus;
+        const supTh = focusId ? fieldControlSuppressorThreshold(gd, focusId) : 0;
         const short = buildOneShortLineup(m, ps, chosen);
-        if (short) {
-          const pl = yield* prtsPlanLayoutSteps(m, ps, short.set, LAYOUT_PARAMS);
+        const altLu = short || (supTh >= 2 ? buildThresholdUpLineup(m, ps, chosen) : null);
+        const altKind = short ? 'short' : 'full';
+        if (altLu) {
+          const altLineup = new Set(altLu.set.map((p) => p.uid));
+          const pl = yield* prtsPlanLayoutSteps(m, ps, altLu.set, LAYOUT_PARAMS);
           if (pl && pl.size) {
-            pl.lineup = new Set(short.set.map((p) => p.uid));
-            pl.swaps = short.swaps;
-            addPlan(pl, 'lineup', { lu: 'short' });
+            pl.lineup = altLineup;
+            pl.swaps = altLu.swaps;
+            addPlan(pl, 'lineup', { lu: altKind });
             if (plans.includes(pl)) {
-              shortIns.push(...short.ins);
+              shortIns.push(...altLu.ins);
               shortPlan = pl;
+            }
+          }
+          if (supTh >= 2 && budget > FIXED_REHEARSAL_SLOTS && shortPlan) {
+            let altExtras = 0;
+            const addAltExtra = (extra) => {
+              if (!extra || !extra.size || altExtras >= 3 || plans.length >= budget) return;
+              extra.lineup = altLineup;
+              extra.swaps = altLu.swaps;
+              const before = plans.length;
+              addPlan(extra, 'lineup', { lu: altKind });
+              if (plans.length > before) altExtras++;
+            };
+            addAltExtra(yield* prtsPlanLayoutSteps(m, ps, altLu.set, LAYOUT_PARAMS, { exposure: 'lay2-soft' }));
+            if (altExtras < 3 && plans.length < budget) {
+              for (const ref of prtsRefinedPlans(m, ps, altLu.set, shortPlan)) {
+                addAltExtra(ref);
+                if (altExtras >= 3 || plans.length >= budget) break;
+              }
             }
           }
         }
@@ -3816,24 +3839,88 @@ export function buildOneShortLineup(m, ps, chosen, ctx = null) {
     })[focus];
   };
   const base = bondsOf(chosen);
-  if (!base?.active || !thresholdsOf(bond).includes(base.count)) return null;
-  const inSet = new Set(chosen.map((p) => p.uid));
+  const supTh = fieldControlSuppressorThreshold(gd, focus);
+  const isSupOver = supTh >= 2 && !!base?.active && base.count > supTh;
+  if (!base?.active || (!thresholdsOf(bond).includes(base.count) && !isSupOver)) return null;
   const isMember = (p) => pieceBonds(gd, p, m.rules).includes(focus);
-  const members = chosen.filter((p) => p?.kind === 'chess' && isMember(p));
-  const outsiders = all.filter((p) => !inSet.has(p.uid) && !isMember(p) && ps.find(p.uid)?.area !== 'temp');
-  if (!members.length || !outsiders.length) return null;
+  const sctx = ctx || buildContext(m, ps);
+  const needSwaps = isSupOver ? base.count - (supTh - 1) : 1;
+  if (needSwaps < 1 || needSwaps > 2) return null;
+
+  let curSet = chosen;
+  let curCount = base.count;
+  const ins = [];
+  const swaps = [];
+  for (let step = 0; step < needSwaps; step++) {
+    const inSet = new Set(curSet.map((p) => p.uid));
+    const members = curSet.filter((p) => p?.kind === 'chess' && isMember(p));
+    const outsiders = all.filter((p) => !inSet.has(p.uid) && !isMember(p) && ps.find(p.uid)?.area !== 'temp');
+    if (!members.length || !outsiders.length) return null;
+    let best = null;
+    for (const inn of outsiders) {
+      for (const out of members) {
+        const set = curSet.map((p) => (p.uid === out.uid ? inn : p));
+        if (bondsOf(set)?.count !== curCount - 1) continue;
+        const score = prtsLineupScore(m, ps, set, sctx);
+        if (!best || score > best.score + 1e-9) best = { set, out, inn, score };
+      }
+    }
+    if (!best) return null;
+    curSet = best.set;
+    curCount -= 1;
+    ins.push(best.inn);
+    swaps.push([best.out.uid, best.inn.uid]);
+  }
+  return { set: curSet, ins, swaps, bond: focus, count: curCount };
+}
+
+/**
+ * AN3 companion to buildOneShortLineup: when a field-control suppressor focus sits at `supTh - 1` unique fielded
+ * members and a unique non-temp benched member exists, swap out 1 non-focus outsider for the best benched member so
+ * rehearsal tests the full suppressor threshold against hard waves too.
+ * @returns {null | { set: any[], ins: any[], swaps: Array<[number, number]>, bond: string, count: number }}
+ */
+export function buildThresholdUpLineup(m, ps, chosen, ctx = null) {
+  const gd = gdOf(m, ps);
+  const focus = prtsState(ps).focus;
+  const bond = focus ? gd.bond(focus) : null;
+  const supTh = focus ? fieldControlSuppressorThreshold(gd, focus) : 0;
+  if (!bond || bond.thresholdTemplate === 'count_threshold_downward' || !chosen.length || supTh < 2) return null;
+  const all = ps.allChess();
+  const bondsOf = (set) => {
+    const uids = new Set(set.map((p) => p.uid));
+    return computeBonds(gd, {
+      board: new Map(set.map((p, i) => [String(i), p])),
+      hand: all.filter((p) => !uids.has(p.uid)),
+      layers: ps.layers,
+      bondCountBonus: ps.bondCountBonus,
+    })[focus];
+  };
+  const base = bondsOf(chosen);
+  if (base?.count !== supTh - 1) return null;
+  const inSet = new Set(chosen.map((p) => p.uid));
+  const chosenBases = new Set(chosen.map((p) => gd.baseIdOf(p.id)));
+  const isMember = (p) => pieceBonds(gd, p, m.rules).includes(focus);
+  const outsiders = chosen.filter((p) => p?.kind === 'chess' && !isMember(p));
+  const benchedMembers = all.filter((p) => p?.kind === 'chess'
+    && !inSet.has(p.uid)
+    && isMember(p)
+    && !chosenBases.has(gd.baseIdOf(p.id))
+    && ps.find(p.uid)?.area !== 'temp');
+  if (!outsiders.length || !benchedMembers.length) return null;
   const sctx = ctx || buildContext(m, ps);
   let best = null;
-  for (const inn of outsiders) {
-    for (const out of members) {
+  for (const inn of benchedMembers) {
+    for (const out of outsiders) {
       const set = chosen.map((p) => (p.uid === out.uid ? inn : p));
-      if (bondsOf(set)?.count !== base.count - 1) continue;
+      const nextCount = bondsOf(set)?.count ?? 0;
+      if (nextCount < supTh) continue;
       const score = prtsLineupScore(m, ps, set, sctx);
-      if (!best || score > best.score + 1e-9) best = { set, out, inn, score };
+      if (!best || score > best.score + 1e-9) best = { set, out, inn, score, count: nextCount };
     }
   }
   if (!best) return null;
-  return { set: best.set, ins: [best.inn], swaps: [[best.out.uid, best.inn.uid]], bond: focus, count: base.count - 1 };
+  return { set: best.set, ins: [best.inn], swaps: [[best.out.uid, best.inn.uid]], bond: focus, count: best.count };
 }
 
 function buildHealerSwapLineup(m, ps, chosen, model, { maxSustain = 1 } = {}) {
@@ -4150,14 +4237,35 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, { ...LAYOUT_PARAMS, ...v }, safeOpts), 'variant', { p: paramsLabel(v) });
     }
 
-    // row RH4: her main alliance one member below the threshold she reaches, one candidate (kept inside the rehearsed
-    // count below, keepCandidate)
+    // row RH4 / AN3: her main alliance one member below the threshold she reaches (or stepped up from supTh - 1 to
+    // supTh for field-control suppressors), kept inside the rehearsed count below (keepCandidate).
     if (final && m.wave) {
+      const focusId = prtsState(ps).focus;
+      const supTh = focusId ? fieldControlSuppressorThreshold(gd, focusId) : 0;
       const short = buildOneShortLineup(m, ps, chosen);
-      if (short) {
-        const pl = yield* prtsPlanLayoutSteps(m, ps, short.set, LAYOUT_PARAMS, safeOpts);
-        addAlt(short, pl, 'short');
+      const altLu = short || (supTh >= 2 ? buildThresholdUpLineup(m, ps, chosen) : null);
+      const altKind = short ? 'short' : 'full';
+      if (altLu) {
+        const pl = yield* prtsPlanLayoutSteps(m, ps, altLu.set, LAYOUT_PARAMS, safeOpts);
+        addAlt(altLu, pl, altKind);
         if (pl && plans.includes(pl)) shortPlan = pl;
+        const budgetNow = prtsRehearsalBudget(m, ps);
+        if (supTh >= 2 && budgetNow > FIXED_REHEARSAL_SLOTS && shortPlan) {
+          let altExtras = 0;
+          const addAltExtra = (extra) => {
+            if (!extra || !extra.size || altExtras >= 3 || plans.length >= budgetNow) return;
+            const before = plans.length;
+            addAlt(altLu, extra, altKind);
+            if (plans.length > before) altExtras++;
+          };
+          addAltExtra(yield* prtsPlanLayoutSteps(m, ps, altLu.set, LAYOUT_PARAMS, { ...safeOpts, exposure: 'lay2-soft' }));
+          if (altExtras < 3 && plans.length < budgetNow) {
+            for (const ref of prtsRefinedPlans(m, ps, altLu.set, shortPlan)) {
+              addAltExtra(ref);
+              if (altExtras >= 3 || plans.length >= budgetNow) break;
+            }
+          }
+        }
       }
     }
 
