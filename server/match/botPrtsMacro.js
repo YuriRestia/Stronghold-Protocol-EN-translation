@@ -1421,7 +1421,9 @@ export function buildPrtsRoundPlan(m, ps) {
 
 export function fundsReserveOf(m, ps) {
   const gd = gdOf(m, ps);
-  if (m.round > gd.bossRound) return 0;
+  // R1 base income is 4g (< 5g capital), so saving R1 funds earns no interest and leaves band_cannot empty
+  // (10/10 top-10% human Cannot seats spend all 4g on R1 and start banking 5g on R2).
+  if (m.round < 2 || m.round > gd.bossRound) return 0;
   if (!gd.leftoverKeptBands?.includes(ps.bandId)) return 0;
   const band = gd.band(ps.bandId);
   const buff = Array.isArray(band?.buffs) ? band.buffs.find((b) => b?.key === 'coin_carry_over') : null;

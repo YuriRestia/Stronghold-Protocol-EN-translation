@@ -988,7 +988,7 @@ test('PRTS prep-end cache: reuses lineup-only key on non-positional boards and s
   }
 });
 
-test('PRTS rehearsal budget: caps R1-R2 at 6 and R3-R5 at 12 under sweep count 40 while R8 exceeds 12', () => {
+test('PRTS rehearsal budget: keeps full botRehearsal count on R4 and R8 without an early-round cap', () => {
   const probeAtRound = (round, capUnits = 0) => {
     const h = makeMatch({
       mode: 'solo',
@@ -1029,17 +1029,11 @@ test('PRTS rehearsal budget: caps R1-R2 at 6 and R3-R5 at 12 under sweep count 4
     }
   };
 
-  for (const r of [1, 2]) {
-    const res = probeAtRound(r, 4);
-    assert.ok(res.count <= 6, `R${r} built ${res.count} plans (expected <= 6)`);
-    assert.ok(res.limit <= 6, `R${r} candidateLimit ${res.limit} (expected <= 6)`);
-  }
-  for (const r of [3, 4, 5]) {
-    const res = probeAtRound(r, 5);
-    assert.ok(res.count <= 12, `R${r} built ${res.count} plans (expected <= 12)`);
-    assert.ok(res.limit <= 12, `R${r} candidateLimit ${res.limit} (expected <= 12)`);
-  }
+  const r4 = probeAtRound(4, 5);
+  assert.equal(r4.limit, 40, `R4 candidateLimit ${r4.limit} (expected 40)`);
+  assert.ok(r4.count > 12, `R4 built ${r4.count} plans (expected > 12)`);
   const r8 = probeAtRound(8);
+  assert.ok(r8.limit > 12 && r8.limit <= 40, `R8 candidateLimit ${r8.limit} (expected 13..40)`);
   assert.ok(r8.count > 12, `R8 built ${r8.count} plans (expected > 12)`);
 });
 

@@ -1181,19 +1181,12 @@ const SWEEP_LAYOUT_VARIANTS = Object.freeze([
   Object.freeze({ hold: 2, kill: 4, spread: 6 }),
 ]);
 
-const EARLY_REHEARSAL_CAP_R1_2 = 6;
-const EARLY_REHEARSAL_CAP_R3_5 = 12;
-
 /**
- * PRTS's rehearsal count: m.botRehearsal within 1…POOL_MAX_CANDIDATES (capped on R1–R5 waves), less the simulations
- * this seat's buy probes took this prep (`ps` given; botPrtsProbe.js prtsProbeCharge, count mode only, at most half
- * the count).
+ * PRTS's rehearsal count: m.botRehearsal within 1…POOL_MAX_CANDIDATES, less the simulations this seat's buy probes
+ * took this prep (`ps` given; botPrtsProbe.js prtsProbeCharge, count mode only, at most half the count).
  */
 function prtsRehearsalBudget(m, ps = null) {
-  let raw = Math.min(POOL_MAX_CANDIDATES, m.botRehearsal || 0);
-  if (m?.wave && Number.isInteger(m.round) && m.round >= 1 && m.round <= 5) {
-    raw = Math.min(raw, m.round <= 2 ? EARLY_REHEARSAL_CAP_R1_2 : EARLY_REHEARSAL_CAP_R3_5);
-  }
+  const raw = Math.min(POOL_MAX_CANDIDATES, m.botRehearsal || 0);
   return Math.max(1, raw - prtsProbeCharge(m, ps));
 }
 

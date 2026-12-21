@@ -92,6 +92,8 @@ function topTeamsBandBySeed(seeds) {
   return Object.freeze(Object.fromEntries(seeds.map((seed, k) => [seed, TOP_TEAM_LINEUPS[k % TOP_TEAM_LINEUPS.length]])));
 }
 
+const TOP_TEAMS_FULL64 = topTeamsBandBySeed(BOTBENCH_SUITES['abyss-full64']);
+
 export const BOTBENCH_SUITE_PACKS = Object.freeze({
   all3: Object.freeze([
     Object.freeze({
@@ -125,7 +127,7 @@ export const BOTBENCH_SUITE_PACKS = Object.freeze({
       id: 'topteams',
       seedSuite: 'abyss-full64',
       band: '',
-      bandBySeed: topTeamsBandBySeed(BOTBENCH_SUITES['abyss-full64']),
+      bandBySeed: TOP_TEAMS_FULL64,
       shardScale: 1,
     }),
     Object.freeze({
@@ -147,7 +149,9 @@ export const BOTBENCH_SUITE_PACKS = Object.freeze({
       id: 'topteams',
       seedSuite: 'abyss-duck32',
       band: '',
-      bandBySeed: topTeamsBandBySeed(BOTBENCH_SUITES['abyss-duck32']),
+      bandBySeed: Object.freeze(Object.fromEntries(
+        BOTBENCH_SUITES['abyss-duck32'].map((seed) => [seed, TOP_TEAMS_FULL64[seed]]),
+      )),
       shardScale: 1,
     }),
   ]),

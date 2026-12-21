@@ -22,8 +22,9 @@ test('v2 pack: ownpicks, topteams and duck32; all3 stays as it was', () => {
   assert.deepEqual(v2[2], all3[1]);
 });
 
-test('v2-smoke pack: ownpicks 32 and topteams 32 on abyss-duck32 with valid 4-band lineups', () => {
+test('v2-smoke pack: ownpicks 32 and topteams 32 on abyss-duck32 match v2 lineups exactly', () => {
   const smoke = resolveSuitePack('v2-smoke');
+  const v2Top = resolveSuitePack('v2').find((e) => e.id === 'topteams');
   assert.deepEqual(smoke.map((e) => e.id), ['ownpicks', 'topteams']);
   const duck32 = resolveSeedList('abyss-duck32');
   assert.equal(duck32.length, 32);
@@ -34,11 +35,11 @@ test('v2-smoke pack: ownpicks 32 and topteams 32 on abyss-duck32 with valid 4-ba
     Object.keys(smoke[1].bandBySeed).map(Number).sort((a, b) => a - b),
     [...duck32].sort((a, b) => a - b),
   );
-  duck32.forEach((seed, k) => {
+  duck32.forEach((seed) => {
     const lineup = smoke[1].bandBySeed[seed];
     assert.equal(lineup.length, 4);
     assert.equal(new Set(lineup).size, 4);
-    assert.equal(lineup, TOP_TEAM_LINEUPS[k % TOP_TEAM_LINEUPS.length]);
+    assert.equal(lineup, v2Top.bandBySeed[seed], `seed ${seed} matches v2 topteams lineup`);
   });
 });
 

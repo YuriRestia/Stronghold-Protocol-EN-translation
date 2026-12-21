@@ -401,7 +401,7 @@ test('eco1 fix 6: UV32 tags Investor as economy, enforces payback late, and prio
   }
 });
 
-test('SP14: fundsReserveOf keeps 1x interest capital across R1-bossRound and 0 after boss (data-driven)', () => {
+test('SP14: fundsReserveOf returns 0 on R1, 1x interest capital across R2-bossRound, and 0 after boss (data-driven)', () => {
   const { h, gd, p0 } = makeSeat(42014, { round: 1, level: 1, funds: 12, lp: 27, band: 'band_cannot', role: 'hyper' });
   try {
     const buff = gd.band('band_cannot').buffs.find((b) => b.key === 'coin_carry_over').bb;
@@ -413,9 +413,11 @@ test('SP14: fundsReserveOf keeps 1x interest capital across R1-bossRound and 0 a
     h.m.round = 5;
     assert.equal(fundsReserveOf(h.m, p0), 0, 'non-carry band keeps no reserve');
 
-    // Carry band keeps 1x capital (5) across R1..bossRound because interest is capped at max: 1.
+    // Carry band returns 0 on R1 (income 4g < capital 5g, deploys opening units), then 1x capital across R2..bossRound.
     p0.bandId = 'band_cannot';
-    for (const r of [1, 2, 3, 4, 5, 6, 7, gd.bossRound]) {
+    h.m.round = 1;
+    assert.equal(fundsReserveOf(h.m, p0), 0, 'R1 returns 0 so band_cannot deploys opening units');
+    for (const r of [2, 3, 4, 5, 6, 7, gd.bossRound]) {
       h.m.round = r;
       assert.equal(fundsReserveOf(h.m, p0), buff.capital, `R${r} reserves 1x capital (${buff.capital})`);
     }
