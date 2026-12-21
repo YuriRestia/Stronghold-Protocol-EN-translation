@@ -215,7 +215,12 @@ export function prtsStackProjection(m, ps, ctx, bondId, { lineup = [], perBattle
   };
   // a source's supply depends on the step only through the expected counters: read once per value
   const supplyOf = (rec, fielded, only, step) => {
-    const counters = countersAt(m, ps, gd, step);
+    const cntKey = `cnt|${step}`;
+    let counters = supplied.get(cntKey);
+    if (!counters) {
+      counters = countersAt(m, ps, gd, step);
+      supplied.set(cntKey, counters);
+    }
     const key = `${bondId}|${rec.chessId ?? rec.id}|${fielded ? 1 : 0}|${only}|${counters.spent}|${counters.obtained}|${counters.refreshes}`;
     if (!supplied.has(key)) {
       supplied.set(key, num(recurringSupply(m, ps, lit, rec, { fielded, only, counters }).get(bondId)));

@@ -1393,8 +1393,9 @@ export function expectedRoundCounters(m, ps, gd, { roundOffset = 0 } = {}) {
   const spent = Math.max(0, num(gd?.income?.(targetRound), num(ps?.round?.spent, 0)));
   const refreshes = num(ps?.stats?.refreshes) / past;
   const histBuys = num(ps?.stats?.buys) / past;
-  const avgPrice = avgUnitPrice(m, gd, ps?.shop?.level);
-  const obtained = (ps?.stats?.buys ?? 0) > 0 ? histBuys : (spent / (avgPrice + 1));
+  const obtained = (ps?.stats?.buys ?? 0) > 0
+    ? histBuys
+    : (spent / (avgUnitPrice(m, gd, ps?.shop?.level) + 1));
   return { spent, refreshes, obtained };
 }
 

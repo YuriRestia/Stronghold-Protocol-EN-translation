@@ -443,6 +443,31 @@ function evalLayoutValue(model, units, params, { exposure = 'walk', routeWeights
   return total;
 }
 
+const coverSetMemo = new WeakMap();
+
+/**
+ * Cached Set of range tile keys for `(rec.rangeGrid, r, c, dir)`. Callers in this module only read `u.cover`;
+ * records without an array `rangeGrid` fall back to an uncached Set.
+ */
+function coverSetOf(rec, r, c, dir) {
+  const grid = rec?.rangeGrid;
+  if (!Array.isArray(grid)) {
+    return new Set(rangeTiles(rec, r, c, dir));
+  }
+  let byPose = coverSetMemo.get(grid);
+  if (!byPose) {
+    byPose = new Map();
+    coverSetMemo.set(grid, byPose);
+  }
+  const poseKey = `${r},${c},${dir}`;
+  let cov = byPose.get(poseKey);
+  if (!cov) {
+    cov = new Set(rangeTiles(rec, r, c, dir));
+    byPose.set(poseKey, cov);
+  }
+  return cov;
+}
+
 function buildUnitSnapshot(rec, key, r, c, dir, model) {
   const block = isBlockerRec(rec) ? Math.max(1, rec.stats?.blockCnt ?? 1) : 0;
   const atkMul = airflowAtkMul(model, key, dir);
@@ -456,7 +481,7 @@ function buildUnitSnapshot(rec, key, r, c, dir, model) {
     ground: rec.attackKind !== 'heal' && !isHealerRec(rec),
     block,
     heal: isHealerRec(rec),
-    cover: new Set(rangeTiles(rec, r, c, dir)),
+    cover: coverSetOf(rec, r, c, dir),
   };
 }
 
@@ -706,11 +731,50 @@ const prepEndMemo = new WeakMap();
  * effects: a teammate's prep-end effect on this seat is not projected.
  * @returns {null | { layers: Record<string, number>, funds: number }} null when the copy cannot be made
  */
+const POSITIONAL_PREP_END_EFFECTS = new Set([
+  'SERVER_ADD_BOND_POSITION',
+  'SERVER_FRONT_SAME_EFFECT_PREP_FIN',
+]);
+
+const positionalPrepEndMemo = new WeakMap();
+
+/**
+ * True when any placed operator carries a `SERVER_PREP_FIN` garrison whose effect depends on board tile or facing
+ * (`SERVER_ADD_BOND_POSITION`, `SERVER_FRONT_SAME_EFFECT_PREP_FIN`, or `bbStr.add_method === 'same_row'`).
+ * Memoized per `gd` by `chessId`.
+ */
+function hasPositionalPrepEnd(gd, placed) {
+  if (typeof gd?.chess !== 'function' || typeof gd?.garrison !== 'function') return true;
+  let byChess = positionalPrepEndMemo.get(gd);
+  if (!byChess) {
+    byChess = new Map();
+    positionalPrepEndMemo.set(gd, byChess);
+  }
+  for (const [, p] of placed) {
+    const id = p.id;
+    let flag = byChess.get(id);
+    if (flag === undefined) {
+      const gids = gd.chess(id)?.garrisonIds || [];
+      flag = gids.some((gid) => {
+        const g = gd.garrison(gid);
+        return g?.eventType === 'SERVER_PREP_FIN'
+          && (POSITIONAL_PREP_END_EFFECTS.has(g.effectKey) || g.bbStr?.add_method === 'same_row');
+      });
+      byChess.set(id, flag);
+    }
+    if (flag) return true;
+  }
+  return false;
+}
+
 export function prtsPrepEndState(m, ps, board) {
   if (!m?.wave || !board || typeof m.botFor !== 'function') return null;
   const base = `${m.round}|${ps.funds}|${Object.entries(ps.layers || {}).map(([b, n]) => `${b}:${n}`).join(',')}`;
   const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
-  const key = placed.map(([k, p]) => `${p.uid}@${k}`).join(' ');
+  const gd = gdOf(m, ps);
+  const key = hasPositionalPrepEnd(gd, placed)
+    ? placed.map(([k, p]) => `${p.uid}@${k}:${p.dir || 'RIGHT'}`).join(' ')
+    : placed.map(([, p]) => p.uid).join(',');
   let memo = prepEndMemo.get(ps);
   if (!memo || memo.base !== base) {
     memo = { base, posts: new Map() };
@@ -1120,12 +1184,20 @@ const SWEEP_LAYOUT_VARIANTS = Object.freeze([
   Object.freeze({ hold: 2, kill: 4, spread: 6 }),
 ]);
 
+const EARLY_REHEARSAL_CAP_R1_2 = 6;
+const EARLY_REHEARSAL_CAP_R3_5 = 12;
+
 /**
- * PRTS's rehearsal count: m.botRehearsal within 1…POOL_MAX_CANDIDATES, less the simulations this seat's buy probes took
- * this prep (`ps` given; botPrtsProbe.js prtsProbeCharge, count mode only, at most half the count).
+ * PRTS's rehearsal count: m.botRehearsal within 1…POOL_MAX_CANDIDATES (capped on R1–R5 waves), less the simulations
+ * this seat's buy probes took this prep (`ps` given; botPrtsProbe.js prtsProbeCharge, count mode only, at most half
+ * the count).
  */
 function prtsRehearsalBudget(m, ps = null) {
-  return Math.max(1, Math.min(POOL_MAX_CANDIDATES, m.botRehearsal || 0) - prtsProbeCharge(m, ps));
+  let raw = Math.min(POOL_MAX_CANDIDATES, m.botRehearsal || 0);
+  if (m?.wave && Number.isInteger(m.round) && m.round >= 1 && m.round <= 5) {
+    raw = Math.min(raw, m.round <= 2 ? EARLY_REHEARSAL_CAP_R1_2 : EARLY_REHEARSAL_CAP_R3_5);
+  }
+  return Math.max(1, raw - prtsProbeCharge(m, ps));
 }
 
 /**

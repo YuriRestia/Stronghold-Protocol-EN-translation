@@ -15,6 +15,7 @@ import {
   prtsNormalSustainArrangeSteps,
   prtsPlanDevour,
   prtsPlanLayoutSteps,
+  prtsPrepEndState,
   prtsRefinedPlans,
 } from '../../server/match/botPrtsPlacement.js';
 import { prtsRouteExposureTiles } from '../../server/match/botPrtsExposure.js';
@@ -904,4 +905,139 @@ test('PRTS native placement: preferHigh is disabled when roadPenalty === 0 so al
   } finally {
     h.m.dispose();
   }
+});
+
+test('PRTS prep-end cache: reuses lineup-only key on non-positional boards and separates placements on positional boards', () => {
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed: 101,
+    botStrategy: 'prts',
+    seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }],
+  });
+  try {
+    h.start();
+    h.toPrep(4);
+    const m = h.m;
+    const ps = m.order[0];
+    const gd = m.gd;
+    assert.ok(m.wave, 'a prep with a wave');
+
+    const isPositional = (id) => (gd.chess(id)?.garrisonIds || []).some((gid) => {
+      const g = gd.garrison(gid);
+      return g?.eventType === 'SERVER_PREP_FIN'
+        && (g.effectKey === 'SERVER_ADD_BOND_POSITION'
+          || g.effectKey === 'SERVER_FRONT_SAME_EFFECT_PREP_FIN'
+          || g.bbStr?.add_method === 'same_row');
+    });
+
+    const plainIds = Object.keys(DATA.chess).filter((id) => {
+      const rec = gd.chess(id);
+      return rec && !rec.isGolden && !rec.diyFor && rec.visible !== false
+        && !isPositional(id) && legalKeys(ps, rec).length >= 2;
+    }).slice(0, 2);
+    const posId = Object.keys(DATA.chess).find((id) => {
+      const rec = gd.chess(id);
+      return rec && !rec.isGolden && !rec.diyFor && rec.visible !== false
+        && isPositional(id) && legalKeys(ps, rec).length >= 2;
+    });
+    assert.equal(plainIds.length, 2, 'found two non-positional operators');
+    assert.ok(posId, 'found a positional SERVER_PREP_FIN operator');
+
+    let botForCalls = 0;
+    const origBotFor = m.botFor.bind(m);
+    m.botFor = (p) => {
+      botForCalls += 1;
+      return origBotFor(p);
+    };
+
+    const a = give(m, ps, plainIds[0], 'hand');
+    const b = give(m, ps, plainIds[1], 'hand');
+    const aTiles = legalKeys(ps, gd.chess(a.id));
+    const bTiles = legalKeys(ps, gd.chess(b.id));
+    const pair1 = [aTiles[0], bTiles.find((k) => k !== aTiles[0])];
+    const pair2 = [aTiles.find((k) => k !== pair1[0] && k !== pair1[1]) ?? aTiles[1], pair1[0]];
+
+    const plainBoard1 = new Map([[pair1[0], { ...a, dir: 'RIGHT' }], [pair1[1], { ...b, dir: 'RIGHT' }]]);
+    const plainBoard2 = new Map([[pair2[0], { ...a, dir: 'LEFT' }], [pair2[1], { ...b, dir: 'UP' }]]);
+    const r1 = prtsPrepEndState(m, ps, plainBoard1);
+    const afterFirst = botForCalls;
+    assert.ok(afterFirst > 0, 'first non-positional call builds one shadow clone');
+    const r2 = prtsPrepEndState(m, ps, plainBoard2);
+    assert.equal(botForCalls, afterFirst, 'second placement of same non-positional lineup hits cache');
+    assert.deepEqual(r2, r1, 'cached result matches first');
+
+    const pos = give(m, ps, posId, 'hand');
+    const posTiles = legalKeys(ps, gd.chess(pos.id));
+    const posBoard1 = new Map([[posTiles[0], { ...pos, dir: 'RIGHT' }]]);
+    const posBoard2 = new Map([[posTiles[1], { ...pos, dir: 'RIGHT' }]]);
+    const posBoard3 = new Map([[posTiles[1], { ...pos, dir: 'LEFT' }]]);
+    prtsPrepEndState(m, ps, posBoard1);
+    const afterPos1 = botForCalls;
+    assert.ok(afterPos1 > afterFirst, 'positional board builds its own shadow clone');
+    prtsPrepEndState(m, ps, posBoard2);
+    const afterPos2 = botForCalls;
+    assert.ok(afterPos2 > afterPos1, 'different tile on positional board misses cache');
+    prtsPrepEndState(m, ps, posBoard3);
+    const afterPos3 = botForCalls;
+    assert.ok(afterPos3 > afterPos2, 'different facing on positional board misses cache');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('PRTS rehearsal budget: caps R1-R2 at 6 and R3-R5 at 12 under sweep count 40 while R8 exceeds 12', () => {
+  const probeAtRound = (round, capUnits = 0) => {
+    const h = makeMatch({
+      mode: 'solo',
+      difficulty: 'ABYSS',
+      fake: true,
+      seed: 101,
+      botStrategy: 'prts',
+      seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }],
+    });
+    try {
+      h.start();
+      h.toPrep(round);
+      const m = h.m;
+      const ps = m.order[0];
+      assert.ok(m.wave, `round ${round} has a wave`);
+      if (capUnits > 0) {
+        const extraIds = Object.keys(DATA.chess).filter((id) => {
+          const rec = m.gd.chess(id);
+          return rec && !rec.isGolden && !rec.diyFor && rec.visible !== false
+            && (m.gd.tierOf(id) || 1) <= 3 && legalKeys(ps, rec).length >= 3;
+        }).slice(0, capUnits);
+        for (const id of extraIds) {
+          const p = give(m, ps, id, 'hand');
+          if (!p) continue;
+          const tile = legalKeys(ps, m.gd.chess(id)).find((k) => !ps.board.has(k));
+          if (tile) {
+            const [r, c] = parseKey(tile);
+            ps.move(p.uid, { area: 'board', row: r, col: c }, 'RIGHT');
+          }
+        }
+      }
+      m.botRehearsal = 40;
+      const job = runSteps(prtsArrangeSteps(m, ps, { final: true, defer: true }));
+      assert.ok(job, `round ${round} returned a rehearsal job`);
+      return { count: job.plans.length, limit: job.limits?.candidateLimit ?? job.plans.length };
+    } finally {
+      h.m.dispose();
+    }
+  };
+
+  for (const r of [1, 2]) {
+    const res = probeAtRound(r, 4);
+    assert.ok(res.count <= 6, `R${r} built ${res.count} plans (expected <= 6)`);
+    assert.ok(res.limit <= 6, `R${r} candidateLimit ${res.limit} (expected <= 6)`);
+  }
+  for (const r of [3, 4, 5]) {
+    const res = probeAtRound(r, 5);
+    assert.ok(res.count <= 12, `R${r} built ${res.count} plans (expected <= 12)`);
+    assert.ok(res.limit <= 12, `R${r} candidateLimit ${res.limit} (expected <= 12)`);
+  }
+  const r8 = probeAtRound(8);
+  assert.ok(r8.count > 12, `R8 built ${r8.count} plans (expected > 12)`);
 });

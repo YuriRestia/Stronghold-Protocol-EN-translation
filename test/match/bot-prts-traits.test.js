@@ -941,3 +941,31 @@ test('PRTS stack projection: fresh R10 Dusk seat projects substantial Yan and Ar
     h.m.dispose();
   }
 });
+
+test('expectedRoundCounters skips m.pool.entries when buys > 0', () => {
+  let poolAccessed = false;
+  const mockMatch = {
+    round: 6,
+    pool: {
+      get entries() {
+        poolAccessed = true;
+        throw new Error('m.pool.entries should not be accessed when buys > 0');
+      },
+    },
+  };
+  const mockPs = {
+    stats: { buys: 15, refreshes: 5 },
+    shop: { level: 4 },
+    round: { spent: 0 },
+  };
+  const mockGd = {
+    income: () => 9,
+  };
+  const counters = expectedRoundCounters(mockMatch, mockPs, mockGd);
+  assert.equal(poolAccessed, false, 'did not touch m.pool.entries');
+  assert.deepEqual(counters, {
+    spent: 9,
+    refreshes: 5 / 5,
+    obtained: 15 / 5,
+  });
+});
