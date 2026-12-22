@@ -58,7 +58,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {boolean} */
   shouldStabilizeHold(_m, ps, info) {
-    return (ps?.lp ?? 0) <= 10 && (info?.eliteCount ?? 0) === 0;
+    const lp = ps?.lp ?? 0;
+    const elites = info?.eliteCount ?? 0;
+    return (lp <= 14 && elites === 0) || (lp <= 10 && elites < 2);
   }
 
   /** @returns {boolean} */
@@ -116,7 +118,6 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   /** @returns {number} */
   maxPaidRefreshesForRound(m, ps, gd) {
     const r = m?.round ?? 0;
-    if (r === 2) return 0;
     if (gd?.leftoverKeptBands?.includes(ps?.bandId) && r >= 2 && r <= 5) return 0;
     return Infinity;
   }

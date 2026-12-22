@@ -1262,16 +1262,20 @@ test('AN1: prtsStabilizeHold covers eco1c, R7 0-elite L4 trap, and leaking teamm
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 2, nextLv: 3, target: 3, eliteCount: 0, price: 9, effRole: 'anchor' }), false);
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 5, eliteCount: 0, price: 9, effRole: 'anchor' }), false);
 
-    // 1) eco1c: base/support/anchor holds at lp <= 14 && eliteCount < 2; Hyper relaxes to lp <= 10 && eliteCount === 0 (Slice 5a).
+    // 1) eco1c: base/support/anchor holds at lp <= 14 && eliteCount < 2; Hyper holds at (lp <= 14 && eliteCount === 0) || (lp <= 10 && eliteCount < 2) (Slice 5b).
     p0.lp = 14;
     p0.funds = 20;
     h.m.lastResults = cleanMates;
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'support' }), true);
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 8, effRole: 'support' }), false);
-    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'hyper' }), false);
-    p0.lp = 10;
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 8, effRole: 'hyper' }), true);
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'hyper' }), false);
+    p0.lp = 15;
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 8, effRole: 'hyper' }), false);
+    p0.lp = 10;
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 8, effRole: 'hyper' }), true);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'hyper' }), true);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 8, effRole: 'hyper' }), false);
 
     // 2) R7 0-elite L4 trap: effRole === 'anchor' && nextLv === 4 && eliteCount === 0 && funds - price < 4
     p0.lp = 25;
@@ -1408,10 +1412,10 @@ test('Slice 5a: Hyper Cannot banking/caps/refreshes, hold bypass with level-up r
     cannotAnchor.h.m.dispose();
   }
 
-  // (c) R2 Hyper maxPaidRefreshesForRound === 0 even on non-Cannot bands.
+  // (c) Non-carryover R2 Hyper maxPaidRefreshesForRound === Infinity (Slice 5b).
   const r2Hyper = makeSeat(42064, { round: 2, level: 1, funds: 10, lp: 27, band: 'band_justin', role: 'hyper' });
   try {
-    assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(r2Hyper.h.m, r2Hyper.p0, r2Hyper.gd), 0);
+    assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(r2Hyper.h.m, r2Hyper.p0, r2Hyper.gd), Infinity);
   } finally {
     r2Hyper.h.m.dispose();
   }

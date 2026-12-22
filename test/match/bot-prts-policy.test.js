@@ -362,10 +362,13 @@ test('Slice 5a + Bucket 1: base defaults vs Hyper overrides (Cannot curve/bankin
   assert.equal(HYPER_POLICY.includePinnedEngineInPlan(makeMockMatch({ round: 4, gd }), psBase), false);
   assert.equal(HYPER_POLICY.includePinnedEngineInPlan(makeMockMatch({ round: 5, gd }), psBase), true);
 
-  // Hyper shouldStabilizeHold: lp <= 10 && eliteCount === 0
-  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 14 }, { eliteCount: 0 }), false);
-  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 1 }), false);
+  // Hyper shouldStabilizeHold: (lp <= 14 && eliteCount === 0) || (lp <= 10 && eliteCount < 2)
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 15 }, { eliteCount: 0 }), false);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 14 }, { eliteCount: 0 }), true);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 14 }, { eliteCount: 1 }), false);
   assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 0 }), true);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 1 }), true);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 2 }), false);
 
   // Leftover-bank Hyper curve, caps, reserve, and paid refresh limits
   assert.deepEqual(HYPER_POLICY.levelTargets(mR4, psBase), [1, 1, 1, 1, 1, 1, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6]);
@@ -383,9 +386,9 @@ test('Slice 5a + Bucket 1: base defaults vs Hyper overrides (Cannot curve/bankin
   assert.equal(HYPER_POLICY.fundsReserve(makeMockMatch({ round: 7, gd }), { ...psBase, shop: { level: 4 } }, gd, 5), 5);
   assert.equal(ANCHOR_POLICY.fundsReserve(makeMockMatch({ round: 4, gd }), psBase, gd, 5), 5);
 
-  // Paid refreshes: R2 Hyper = 0 (any band); Cannot Hyper R2-R5 = 0; R6+ = Infinity
+  // Paid refreshes: non-carryover Hyper R2+ = Infinity; Cannot Hyper R2-R5 = 0; R6+ = Infinity
   const nonCannot = { ...psBase, bandId: 'band_justin' };
-  assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: 2, gd }), nonCannot, gd), 0);
+  assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: 2, gd }), nonCannot, gd), Infinity);
   assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: 3, gd }), nonCannot, gd), Infinity);
   for (let r = 2; r <= 5; r++) {
     assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: r, gd }), psBase, gd), 0);
