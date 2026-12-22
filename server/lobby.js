@@ -240,7 +240,7 @@
 import { aiTakeover, resetAiTakeover, reconcileAiTakeover } from './aiTakeover.js';
 import { randomBytes, randomInt } from 'node:crypto';
 import { CODE_ALPHABET, DIFFICULTIES, ERR, MAX_SEATS, MAX_SPECTATORS, ROOM_CODE_LEN, modeIdFor, normalizeRules } from '../shared/constants.js';
-import { anyRule, sameRuleValue } from '../shared/rules.js';
+import { anyRule, sameRuleValue, rulesInForce, ruleLabels, ruleOf } from '../shared/rules.js';
 import { CHAT_BUSY_MS, CHAT_COOLDOWN_GRACE_MS, EMOTE_COOLDOWN_MS, ROOM_CHAT_GAP_MS, ROOM_CHAT_HISTORY_BYTES, ROOM_CHAT_HISTORY_LINES } from '../shared/constants.js';
 import { chatLine } from '../shared/text.js';
 import { chatBudgetTake, chatLimitCheck, chatLimitGate, chatLimitState, chatNetworkCheck, chatNetworkSweep, chatWireBytes, utf8Bytes } from './match/chatLimit.js';
@@ -287,7 +287,10 @@ export const LOBBY_DEFAULTS = Object.freeze({
   roomCode: null,         // --room-code / roomCode: a fixed alliance key for every new room (null = random per room)
   largeRooms: null,       // (fork) 8-seat rooms (shared/largeRoom.js): null = the env SP_LARGE_ROOMS=1
   roomListGapMs: 500,     // (fork) rooms.list is sent at most this often to the pages watching it
+  publicLobbyGapMs: 2000, // (fork) publicLobbies.list is sent at most this often to homescreen watchers (#115)
 });
+
+const MAX_PUBLIC_LOBBIES = 50;
 
 /** The stamp of a setting a version room's page sent before it reported the room's content ready (header). */
 const UNVERIFIED_CS = 'unverified';
@@ -806,6 +809,14 @@ export class Lobby {
     this.peerRooms = null;
     this._roomListTimer = null;
     this._roomListAt = -Infinity;
+    /** @type {Set<any>} (fork) sessions watching live public lobbies (publicLobbies.watch, #115) */
+    this.publicLobbyWatchers = new Set();
+    /** @type {(() => any[]) | null} */
+    this.peerPublicLobbies = null;
+    this._publicLobbyTimer = null;
+    this._publicLobbyAt = -Infinity;
+    this._lastPublicLobbiesJson = null;
+    this._publicLobbyCodes = new Set();
   }
 
   /**
@@ -1110,6 +1121,7 @@ export class Lobby {
       case 'room.setLock': return this.setLock(session, msg);
       case 'room.setOneForAll': return this.setOneForAll(session, msg);
       case 'rooms.watch': return this.watchRooms(session, msg);
+      case 'publicLobbies.watch': return this.watchPublicLobbies(session, msg);
       case 'queue.join': return this.queueJoin(session, msg);
       case 'queue.leave': return this.queueLeave(session);
       case 'queue.ai': return this.queueAi(session, msg);
@@ -1150,6 +1162,7 @@ export class Lobby {
     this.clearResync(session.playerId); // the next resume resyncs immediately
     this.soloQueue.remove(session.playerId); // 单人匹配: a lost connection leaves the queue (the client says so)
     this.roomWatchers.delete(session); // (fork) a page that comes back asks for the list again
+    this.publicLobbyWatchers.delete(session);
     const room = this.roomOf(session);
     // a solo run may be resumed within singleReconnectTime (24 h); everything else keeps the registry's window
     session.resumeWindowMs = room && room.match && room.mode === 'solo' ? this.soloResumeWindowMs(room) : null;
@@ -1208,6 +1221,10 @@ export class Lobby {
     this.graceTimers.clear();
     for (const t of this.resyncTimers.values()) clearTimeout(t);
     this.resyncTimers.clear();
+    if (this._roomListTimer) { clearTimeout(this._roomListTimer); this._roomListTimer = null; }
+    if (this._publicLobbyTimer) { clearTimeout(this._publicLobbyTimer); this._publicLobbyTimer = null; }
+    this.roomWatchers.clear();
+    this.publicLobbyWatchers.clear();
     this.peerRelay.dispose();
   }
 
@@ -2197,6 +2214,95 @@ export class Lobby {
     const wait = Math.max(0, this._roomListAt + this.opts.roomListGapMs - this.now());
     this._roomListTimer = setTimeout(send, wait);
     this._roomListTimer.unref?.();
+  }
+
+  /**
+   * (fork) All public joinable co-op lobbies of THIS server (#115): searching 4-player co-op rooms and unlocked
+   * Grand Alliance rooms that have not started, are not test/gameplay-plugin rooms, and still have an open seat.
+   */
+  ownPublicLobbyList() {
+    const out = [];
+    for (const room of this.rooms.values()) {
+      if (room.disposed || room.match || room.test || room.modded || room.mode !== 'coop') continue;
+      if (room.large ? room.locked : !room.searching) continue;
+      const held = (room.reservations || []).reduce((n, r) => n + (r.seats || 0), 0);
+      const occupied = room.seats.filter((s) => s && !s.left).length + held;
+      if (occupied >= room.capacity) continue;
+      let remHeld = held;
+      const seats = room.seats.map((s) => {
+        if (s && !s.left) {
+          return {
+            name: s.name || '',
+            ...(s.isBot ? { isBot: true, ...(s.bot ? { bot: s.bot } : {}) } : { ...(s.avatar ? { avatar: s.avatar } : {}) }),
+            ...(s.playerId === room.hostId ? { host: true } : {}),
+          };
+        }
+        if (remHeld > 0) { remHeld--; return { name: '', reserved: true }; }
+        return null;
+      });
+      const inForce = rulesInForce(room.rules);
+      const risk = ruleLabels(room.rules).risk;
+      const other = inForce.filter((k) => ruleOf(k)?.category !== 'risk').length;
+      const vanilla = room.searchKind !== 'modded' && inForce.length === 0;
+      out.push({
+        code: room.code,
+        difficulty: room.difficulty,
+        capacity: room.capacity,
+        seats,
+        vanilla,
+        ...(risk > 0 ? { risk } : {}),
+        ...(other > 0 ? { other } : {}),
+        ...(room.oneForAll ? { oneForAll: true } : {}),
+        ...(room.version !== DEFAULT_VERSION ? { version: room.version } : {}),
+        at: room.createdAt,
+      });
+    }
+    out.sort((x, y) => x.at - y.at);
+    return out;
+  }
+
+  /**
+   * (fork) Public joinable lobbies across this server and linked regions (#115).
+   * @returns {{ total: number, rooms: any[] }}
+   */
+  publicLobbyList() {
+    const ownRaw = this.ownPublicLobbyList();
+    this._publicLobbyCodes = new Set(ownRaw.map((r) => r.code));
+    const own = ownRaw.map((r) => (this.region ? { ...r, region: this.region } : r));
+    let rows = own;
+    if (this.peerPublicLobbies) {
+      let more;
+      try { more = this.peerPublicLobbies(); } catch { more = []; }
+      if (more.length) rows = own.concat(more).sort((x, y) => (Number(x.at) || 0) - (Number(y.at) || 0));
+    }
+    return { total: rows.length, rooms: rows.slice(0, MAX_PUBLIC_LOBBIES).map(({ at, ...row }) => row) };
+  }
+
+  /** (fork) publicLobbies.watch { on }: a homescreen subscribes to or unsubscribes from live public lobbies (#115). */
+  watchPublicLobbies(session, { on }) {
+    if (!on) { this.publicLobbyWatchers.delete(session); return OK; }
+    this.publicLobbyWatchers.add(session);
+    sendSession(session, { t: 'publicLobbies.list', ...this.publicLobbyList() });
+    return OK;
+  }
+
+  /** (fork) A public lobby changed: notify homescreen watchers at most every publicLobbyGapMs, skipping identical payloads. */
+  publicLobbiesChanged() {
+    if (!this.publicLobbyWatchers.size || this._publicLobbyTimer) return;
+    const send = () => {
+      this._publicLobbyTimer = null;
+      this._publicLobbyAt = this.now();
+      const data = encode({ t: 'publicLobbies.list', ...this.publicLobbyList() });
+      if (data == null || data === this._lastPublicLobbiesJson) return;
+      this._lastPublicLobbiesJson = data;
+      for (const session of this.publicLobbyWatchers) {
+        if (!session.connected) { this.publicLobbyWatchers.delete(session); continue; }
+        sendRaw(session.ws, data);
+      }
+    };
+    const wait = Math.max(0, this._publicLobbyAt + this.opts.publicLobbyGapMs - this.now());
+    this._publicLobbyTimer = setTimeout(send, wait);
+    this._publicLobbyTimer.unref?.();
   }
 
   /**
@@ -3907,6 +4013,7 @@ export class Lobby {
     this.peerRelay.clear(room);
     room.disposed = true;
     if (room.large) this.roomListChanged();
+    if (room.mode === 'coop' && (room.searching || room.large || this._publicLobbyCodes.has(room.code))) this.publicLobbiesChanged();
     if (this.rooms.get(room.code) === room) { this.trustedRuntime?.event('roomClosed',{room:room.toState(this.now())}); this.rooms.delete(room.code); }
     // an open version vote ends with the room (its timer)
     if (room.versionVote) { clearTimeout(room.versionVote.timer); room.versionVote = null; }
@@ -3989,6 +4096,7 @@ export class Lobby {
     for (const session of this.memberSessions(room)) sendRaw(session.ws, own && session.playerId === room.hostId ? own : data);
     if (room.searching) this.matchmaker.poke();
     if (room.large) this.roomListChanged();
+    if (room.mode === 'coop' && (room.searching || room.large || this._publicLobbyCodes.has(room.code))) this.publicLobbiesChanged();
   }
 
   sendState(room, session) {

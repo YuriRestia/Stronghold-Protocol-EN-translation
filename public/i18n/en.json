@@ -3144,5 +3144,11 @@
   "<@ba.kw>AI 方案与更强机器人</>：可选 Evobot 等策略方案，并显示强度分": "<@ba.kw>AI Profiles & Stronger Bots</>: pick bot profiles (Evobot, Legacy, tactics) with elo displayed",
   "Z型模组菜单改版：按干员内联展示完整富文本说明，关键词条支持直接悬停查看": "Mod Z picker redesigned with inline formatted descriptions and hoverable keywords",
   "帧率上限": "Frame Rate",
-  "不限": "Unlimited"
+  "不限": "Unlimited",
+  "浏览公开房间（共 {n} 个）": "Browse public lobbies ({n} total)",
+  "点击展开": "Click to expand",
+  "原版房间": "Vanilla",
+  "非原版": "Non-vanilla",
+  "{risk} 风险/{other} 其他设置": "{risk} risk/{other} other settings",
+  "暂无公开房间": "No public lobbies right now"
 }
