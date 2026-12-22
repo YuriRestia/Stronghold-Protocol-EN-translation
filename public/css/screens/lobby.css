@@ -1519,7 +1519,7 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 .pub-drow__tag { padding: .01rem .06rem; font-size: max(calc(.12 * var(--t)), 10px); color: #9fd3ff; border: 1px solid rgba(159, 211, 255, .4); white-space: nowrap; }
 .pub-drow__seats { display: flex; align-items: center; gap: .08rem; }
 .pub-drow__count { font-size: max(calc(.17 * var(--t)), 13px); color: #f2f4f3; white-space: nowrap; }
-.pub-drow__count small { font-size: .8em; color: #7f8a86; }
+.pub-drow__count small { font-size: max(calc(.13 * var(--t)), 11px); color: #7f8a86; }
 .pub-drow__meta { display: flex; align-items: center; justify-content: flex-end; gap: .08rem; min-width: 0; }
 .pub-drow__action { display: flex; justify-content: flex-end; }
 
