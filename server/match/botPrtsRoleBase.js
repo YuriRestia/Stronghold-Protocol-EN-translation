@@ -94,15 +94,15 @@ export class PrtsRoleBase {
   }
 
   /**
-   * Phase 1 parity hook: returns the re-trigger engine's target shop level.
-   * Preserves existing behavior on all roles; Phase 2 may restrict this to Hyper.
+   * Role hook: returns the re-trigger engine's target shop level.
+   * Default returns 0 so Anchors and Support never rush shop levels past AN1 via engineTarget.
    * @param {any} _m
    * @param {any} _ps
-   * @param {() => number} computeFn
+   * @param {() => number} _computeFn
    * @returns {number}
    */
-  engineLevelTarget(_m, _ps, computeFn) {
-    return typeof computeFn === 'function' ? computeFn() : 0;
+  engineLevelTarget(_m, _ps, _computeFn) {
+    return 0;
   }
 
   /**
@@ -276,18 +276,22 @@ export class PrtsRoleBase {
   }
 
   /**
-   * Phase 1 parity hook for evaluating obtain-trait repeat effects (Slice 4a ready).
+   * Role hook for evaluating obtain-trait repeat effects (Slice 4a: Hyper extends with HY6/HY7).
+   * Base keeps the owned-only repeat calculation.
    * @param {any} _m
    * @param {any} _ps
    * @param {any} _env
    * @param {any} _cp
    * @param {number} _times
    * @param {any[]} _units
-   * @param {() => any} defaultFn
+   * @param {{ ownedRepeat?: () => any } | (() => any)} helpers
    * @returns {any}
    */
-  valueTraitRepeat(_m, _ps, _env, _cp, _times, _units, defaultFn) {
-    return defaultFn();
+  valueTraitRepeat(_m, _ps, _env, _cp, _times, _units, helpers) {
+    if (typeof helpers === 'function') return helpers();
+    return typeof helpers?.ownedRepeat === 'function'
+      ? helpers.ownedRepeat()
+      : { points: 0, fundsPerPrep: 0 };
   }
 
   /**

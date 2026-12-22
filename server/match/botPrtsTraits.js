@@ -15,6 +15,7 @@ import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
+import { prtsEffectivePolicy } from './botPrtsPolicy.js';
 import { prtsLpDanger } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
@@ -355,11 +356,8 @@ function stackReach(gd, ps, bondId, joining = null) {
  * the discount over her remaining buys. 0 for a blocked or inactive alliance (a "无需激活" stack banked on an
  * inactive alliance is not counted), or one that does not grow with stacks.
  */
-export function stackFunds(m, ps, ctx, bondId, { joining = null, projected = 0 } = {}) {
+function activeStackFundsValue(m, ps, ctx, bond, bondId, { joining = null, projected = 0 } = {}) {
   const gd = ctx?.gd || gdOf(m, ps);
-  const bond = gd.bond(bondId);
-  if (!bond || isBondBlocked(m, gd, bondId) || bond.noStack) return 0;
-  if (!activeOrLit(gd, ps, ctx, bondId, joining)) return 0;
   const anchor = stackFundAnchor(gd);
   const layers = ps.layers?.[bondId] ?? 0;
   let v = 0;
@@ -387,6 +385,14 @@ export function stackFunds(m, ps, ctx, bondId, { joining = null, projected = 0 }
     v += anchor * share;
   }
   return v;
+}
+
+export function stackFunds(m, ps, ctx, bondId, { joining = null, projected = 0 } = {}) {
+  const gd = ctx?.gd || gdOf(m, ps);
+  const bond = gd.bond(bondId);
+  if (!bond || isBondBlocked(m, gd, bondId) || bond.noStack) return 0;
+  if (!activeOrLit(gd, ps, ctx, bondId, joining)) return 0;
+  return activeStackFundsValue(m, ps, ctx, bond, bondId, { joining, projected });
 }
 
 function counterValue(m, ps, t, rec) {
@@ -1089,6 +1095,66 @@ function grantedUnitFunds(m, ps, ctx, t, depth) {
  * obtain traits repeat under an Investor-type alliance (obtainRepeat); a trait that fires only on the board counts
  * only when `fielded`; stacks are worth stackFunds.
  */
+const REFRESH_CHAIN_CAP = 6;
+const INACTIVE_TRIGGER_STACK_DISCOUNT = 0.5;
+
+/**
+ * Funds worth of `amount` free refreshes under active `bond_refresh_shop_next_free` chaining (geometric E[free] =
+ * p / (1 - p) capped at 6× per refresh, matching addon/meta.js:138-147 and botPrtsSecondAlliance.js) plus marginal
+ * stacks from owned refresh-counter / nth-refresh garrisons.
+ */
+function refreshRewardFunds(m, ps, ctx, amount) {
+  const gd = ctx?.gd || gdOf(m, ps);
+  if (!(amount > 0)) return 0;
+  const price = Math.max(0, num(gd.refreshPrice, 1));
+  let missProb = 1;
+  for (const id of gd.bondIds || []) {
+    if (!ps.bonds?.[id]?.active) continue;
+    const layers = ps.layers?.[id] ?? ps.bonds[id].layers ?? 0;
+    for (const buff of gd.bond(id)?.buffs || []) {
+      if (buff?.key !== 'bond_refresh_shop_next_free') continue;
+      const bb = buff.bb || {};
+      const pRaw = num(bb.baseprob, 0) + num(bb.prob, 0) * Math.max(0, layers);
+      const p = Math.min(0.95, Math.max(0, pRaw));
+      if (p > 0) missProb *= (1 - p);
+    }
+  }
+  const chainP = Math.min(0.95, Math.max(0, 1 - missProb));
+  const extraFree = chainP > 0 ? Math.min(amount * REFRESH_CHAIN_CAP, amount * (chainP / (1 - chainP))) : 0;
+  const effectiveRefreshes = amount + extraFree;
+  let total = effectiveRefreshes * price;
+
+  const nowRef = num(ps.round?.refreshes, 0);
+  const onBoard = new Set(boardPieces(ps).map((p) => p.uid));
+  for (const p of ps.allChess?.() || []) {
+    const rec = gd.chess(p.id);
+    if (!rec) continue;
+    for (const t of traitsOf(gd, rec)) {
+      if (t.kind !== 'stacks') continue;
+      if (t.inBoard && !onBoard.has(p.uid)) continue;
+      let marginal = 0;
+      if (t.counter === 'refreshes' && num(t.rate) > 0) {
+        const rate = num(t.rate);
+        if (t.cap) {
+          marginal = Math.max(0, Math.min(t.cap, (nowRef + effectiveRefreshes) * rate) - Math.min(t.cap, nowRef * rate));
+        } else {
+          marginal = effectiveRefreshes * rate;
+        }
+      } else if (num(t.nthRefresh) > 0 && num(t.amount) > 0
+        && nowRef < t.nthRefresh && nowRef + effectiveRefreshes >= t.nthRefresh) {
+        marginal = num(t.amount);
+      }
+      if (!(marginal > 0)) continue;
+      const bonds = t.target === 'own' ? (rec.bonds || []) : (t.bonds || []);
+      for (const b of bonds) {
+        if (t.requireActive && !ps.bonds?.[b]?.active) continue;
+        total += marginal * stackFunds(m, ps, ctx, b);
+      }
+    }
+  }
+  return total;
+}
+
 export function eventFunds(m, ps, ctx, rec, event, { depth = 0, fielded = false, projected = 0 } = {}) {
   const gd = ctx.gd;
   const rewards = [];
@@ -1101,7 +1167,7 @@ export function eventFunds(m, ps, ctx, rec, event, { depth = 0, fielded = false,
     if (t.handIfActive && !fielded && !t.handIfActive.some((b) => ps.bonds?.[b]?.active)) continue;
     const push = (kind, amount, funds, bond = null) => rewards.push({ on: event, kind, bond, amount, funds, trait: t.garrisonId });
     if (t.kind === 'funds') push('funds', t.amount * times, t.amount * times);
-    else if (t.kind === 'refresh') push('refresh', t.amount * times, t.amount * times * gd.refreshPrice);
+    else if (t.kind === 'refresh') push('refresh', t.amount * times, refreshRewardFunds(m, ps, ctx, t.amount * times));
     else if (t.kind === 'stacks') {
       if (t.nthRefresh) continue; // fires on a refresh, not on this event
       for (const [b, n] of stacksOf(m, ps, t, rec)) {
@@ -1818,15 +1884,48 @@ export function obtainTriggerFunds(m, ps, ctx, rec, { fires = 1, oneShot = false
   const out = { funds: 0, units: 0, useful: 0, merges: 0, counters: 0, rewards: [] };
   if (!rec) return out;
   const gd = ctx.gd;
+  const policy = prtsEffectivePolicy(m, ps);
+  const st = ps?.botStrategyState?.prts || {};
   const cache = ctx._obtainTrigger || (ctx._obtainTrigger = new Map());
-  const key = `${rec.chessId ?? rec.id}|${oneShot ? 'once' : fires}`;
+  const key = `${rec.chessId ?? rec.id}|${oneShot ? 'once' : fires}|${policy.id}|${st.focus ?? ''}`;
   if (cache.has(key)) return cache.get(key);
-  const ob = eventFunds(m, ps, ctx, rec, 'obtain', { fielded: true });
-  out.rewards = ob.rewards;
-  const unitFunds = ob.rewards.filter((r) => r.kind === 'unit' || r.kind === 'item').reduce((s, r) => s + r.funds, 0);
   const times = obtainRepeat(gd, ps);
   const rounds = oneShot ? 1 : Math.max(1, gd.bossRound - m.round);
   const k = oneShot ? 1 : Math.max(1, fires);
+  const projected = rounds * times * k;
+  const ob = eventFunds(m, ps, ctx, rec, 'obtain', { fielded: true, projected });
+  const rewards = ob.rewards.map((r) => ({ ...r }));
+
+  // Conservative discounted credit for inactive stacks that bank without requiring activation (e.g. Hyper seats).
+  // Global `stackFunds` stays strictly 0 for inactive alliances.
+  let inactiveStackFunds = 0;
+  const creditCtx = {
+    focus: st.focus ?? null,
+    seconds: st.second ?? st.seconds ?? null,
+    round: m.round,
+  };
+  for (const t of traitsOf(gd, rec)) {
+    if (t.event !== 'obtain' || t.kind !== 'stacks' || t.nthRefresh || t.requireActive) continue;
+    for (const [b, n] of stacksOf(m, ps, t, rec)) {
+      if (ps.bonds?.[b]?.active || activeOrLit(gd, ps, ctx, b, rec)) continue;
+      const bond = gd.bond(b);
+      if (!bond || isBondBlocked(m, gd, b) || bond.noStack) continue;
+      if (!policy.allowInactiveTriggerStackCredit(creditCtx, b)) continue;
+      const unitVal = INACTIVE_TRIGGER_STACK_DISCOUNT * activeStackFundsValue(m, ps, ctx, bond, b, {
+        joining: rec,
+        projected,
+      });
+      if (!(unitVal > 0)) continue;
+      const amt = n * times;
+      const funds = amt * unitVal;
+      inactiveStackFunds += funds;
+      const existing = rewards.find((r) => r.kind === 'stacks' && r.bond === b && r.trait === t.garrisonId && r.funds === 0);
+      if (existing) existing.funds = funds;
+    }
+  }
+
+  out.rewards = rewards;
+  const unitFunds = rewards.filter((r) => r.kind === 'unit' || r.kind === 'item').reduce((s, r) => s + r.funds, 0);
   const counter = obtainedCounterFunds(m, ps, ctx, 1);
   const spentRate = spentCounterRate(m, ps, ctx);
   let stream = 0;
@@ -1850,7 +1949,7 @@ export function obtainTriggerFunds(m, ps, ctx, rec, { fires = 1, oneShot = false
     out.merges += s.merges;
   }
   out.counters = out.units * counter;
-  out.funds = ob.total - unitFunds + stream / (k * rounds);
+  out.funds = ob.total + inactiveStackFunds - unitFunds + stream / (k * rounds);
   cache.set(key, out);
   return out;
 }
@@ -2046,16 +2145,43 @@ function rewardOfferBrings(gd, ps, tier) {
  * `levelUp` is false for a tier a merge reward offer she is about to earn brings. Memoised per seat, round, funds and
  * owned set. { id, engine, price, level, levelUp, kind: 'obtain' | 'retrigger', reach }.
  */
+function ownedSummaryOf(gd, ps) {
+  const bases = new Set();
+  const counts = new Map();
+  for (const p of ps.allChess?.() || []) {
+    if (p?.kind !== 'chess') continue;
+    const base = gd.baseIdOf(p.id);
+    if (bases.has(base)) continue;
+    bases.add(base);
+    for (const b of gd.chess(p.id)?.bonds || []) {
+      counts.set(b, (counts.get(b) || 0) + 1);
+    }
+  }
+  return { bases, counts };
+}
+
 export function engineTarget(m, ps, ctx = null) {
   const gd = ctx?.gd || gdOf(m, ps);
   if (!ps?.allChess || m.round >= gd.bossRound || prtsLpDanger(m, ps)) return null;
-  const sig = `${m.round}|${ps.bandId}|${ps.shop?.level}|${ps.funds}|${ps.allChess().map((p) => p.id).sort().join(',')}`;
+  const policy = prtsEffectivePolicy(m, ps);
+  const st = ps.botStrategyState?.prts || {};
+  const disabledKey = Array.isArray(m.disabledBonds) ? [...m.disabledBonds].sort().join(',') : '';
+  const sig = `${m.round}|${ps.bandId}|${ps.shop?.level}|${ps.funds}|${policy.id}|${st.focus ?? ''}|${disabledKey}|${ps.allChess().map((p) => p.id).sort().join(',')}`;
   const memo = engineTargetMemo.get(ps);
   if (memo && memo.sig === sig) return memo.out;
-  const rc = ctx?.gd ? ctx : { gd };
+  const rc = ctx?.gd ? { ...ctx } : { gd };
+  if (!rc.owned) rc.owned = ownedSummaryOf(gd, ps);
   const table = retriggerTable(gd);
   const owned = new Set(ps.allChess().map((p) => gd.baseIdOf(p.id)));
   const ids = [...new Set([...table.obtain, ...table.operators.map((s) => gd.baseIdOf(s.chessId))])];
+  const allowSub = policy.wantsSubstituteEngine(m, ps);
+  const hasUnitGrantInPool = table.obtain.some((id) => {
+    const base = gd.baseIdOf(id);
+    if (typeof m.pool?.left === 'function' && !(m.pool.left(base) > 0)) return false;
+    const bonds = gd.chess(id)?.bonds || [];
+    if (bonds.length > 0 && bonds.every((b) => isBondBlocked(m, gd, b))) return false;
+    return traitsOf(gd, gd.chess(id)).some((t) => t.event === 'obtain' && t.kind === 'unit');
+  });
   let out = null;
   let later = null;
   const plan = seatEngine(m, ps, rc);
@@ -2065,6 +2191,7 @@ export function engineTarget(m, ps, ctx = null) {
     const retrigger = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
     let bestEngine = null;
     let bestAny = null;
+    let bestSub = null;
     for (const id of ids) {
       const base = gd.baseIdOf(id);
       // only operators this match's pool still holds (a drawn-off alliance's members are not in it)
@@ -2081,21 +2208,27 @@ export function engineTarget(m, ps, ctx = null) {
       const shopLv = ps.shop?.level ?? 1;
       const reach = prtsLevelRounds(m, ps, gd, level) + seeRounds(m, gd, base, Math.max(level, shopLv));
       const v = full * Math.max(0, rounds - reach) / rounds;
-      if (!(v > price)) continue;
       const kind = retrigger.has(base) ? 'retrigger' : 'obtain';
       // she does not level for a tier the reward offer of a merge she is about to finish brings
       const levelUp = shopLv < level && !rewardOfferBrings(gd, ps, level);
       const entry = { id, engine: v, price, level, levelUp, kind, reach };
       if (reach > ENGINE_HORIZON_ROUNDS) {
-        if (!later || v > later.engine) later = entry;
+        if (v > price && (!later || v > later.engine)) later = entry;
         continue;
       }
+      if (allowSub && !hasUnitGrantInPool && kind === 'obtain' && v > 0) {
+        const isSub = traitsOf(gd, gd.chess(id)).some(
+          (t) => t.event === 'obtain' && (t.kind === 'refresh' || t.kind === 'stacks' || t.kind === 'item'),
+        );
+        if (isSub && (!bestSub || v > bestSub.engine)) bestSub = entry;
+      }
+      if (!(v > price)) continue;
       if (!bestAny || v > bestAny.engine) bestAny = entry;
       const formsEngine = kind === 'obtain' && obtainTriggerFunds(m, ps, rc, gd.chess(id)).funds > ownedBest + 1e-9;
       if (formsEngine && (!bestEngine || v > bestEngine.engine)) bestEngine = entry;
     }
     // a missing engine operator comes before any re-trigger operator: the re-trigger pays most once it stands behind one
-    out = bestEngine || bestAny;
+    out = bestEngine || bestAny || bestSub;
   }
   engineTargetMemo.set(ps, { sig, out, later });
   return out;
@@ -2123,11 +2256,15 @@ export function engineSnipeScore(m, ps, id) {
  * more than the target's price plus the level-up's (ps.shop.upgradePrice); else 0. Her level curve takes it as its
  * target for this prep (botPrtsMacro.js prtsCurveLevelPrice / prtsLevelUp), within their reserve and hold checks.
  */
-export function engineLevelTarget(m, ps) {
+function computeEngineLevelTarget(m, ps) {
   const t = engineTarget(m, ps);
   if (!t || !t.levelUp) return 0;
   const cost = t.price + Math.max(0, ps.shop?.upgradePrice ?? 0);
   return t.engine > cost ? Math.min(t.level, (ps.shop?.level ?? 1) + 1) : 0;
+}
+
+export function engineLevelTarget(m, ps) {
+  return prtsEffectivePolicy(m, ps).engineLevelTarget(m, ps, () => computeEngineLevelTarget(m, ps));
 }
 
 /**

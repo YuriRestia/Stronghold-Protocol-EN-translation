@@ -164,6 +164,84 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   }
 
   /** @returns {number} */
+  engineLevelTarget(_m, _ps, computeFn) {
+    return typeof computeFn === 'function' ? computeFn() : 0;
+  }
+
+  /** @returns {boolean} */
+  allowInactiveTriggerStackCredit(ctx, bondId) {
+    if (!bondId) return false;
+    if (ctx?.focus && bondId === ctx.focus) return true;
+    const sec = ctx?.seconds;
+    if (sec && (typeof sec.has === 'function' ? sec.has(bondId) : Array.isArray(sec) && sec.includes(bondId))) {
+      return true;
+    }
+    return (ctx?.round ?? 1) < 7;
+  }
+
+  /** @returns {boolean} */
+  wantsSubstituteEngine(_m, _ps) {
+    return true;
+  }
+
+  /**
+   * Full HY6 + HY7 repeat chain for Hyper seats:
+   * 1) owned obtain-trait repeats (stacks/funds via ownedRepeat)
+   * 2) refresh/unit/item obtain rewards on obtainsLeft (plus reachable pool SERVER_GAIN makers of cp.focus
+   *    when the traitRepeat alliance is still unactivated)
+   * 3) recurring seatEngine firings × (times - 1) × env.preps
+   * 4) downstream stack conversion from extra ops (round_gain_char) and extra funds (spent counter)
+   */
+  valueTraitRepeat(_m, ps, env, cp, times, _units, helpers) {
+    const owned = typeof helpers === 'function'
+      ? helpers()
+      : (typeof helpers?.ownedRepeat === 'function'
+        ? helpers.ownedRepeat({ fullStackValue: true })
+        : { points: 0, fundsPerPrep: 0 });
+    const preps = Number.isFinite(env?.preps) ? env.preps : 0;
+    const basePoints = Number.isFinite(owned?.points) ? owned.points : 0;
+    const baseFunds = Number.isFinite(owned?.fundsPerPrep) ? owned.fundsPerPrep : 0;
+    if (!(times > 1) || !(preps > 0) || !helpers || typeof helpers !== 'object') {
+      return { points: basePoints, fundsPerPrep: baseFunds };
+    }
+
+    const bondId = helpers.bondId ?? null;
+    const isUnactivated = !!bondId && !ps?.bonds?.[bondId]?.active;
+    const poolMakers = (isUnactivated && cp?.focus && typeof helpers.poolObtainMakers === 'function')
+      ? helpers.poolObtainMakers()
+      : [];
+
+    const extra = typeof helpers.extraObtainRewards === 'function'
+      ? helpers.extraObtainRewards(poolMakers)
+      : { coreStacks: 0, funds: 0, ops: 0 };
+    const eng = typeof helpers.engineRepeatRewards === 'function'
+      ? helpers.engineRepeatRewards()
+      : { coreStacks: 0, funds: 0, ops: 0 };
+
+    const safe = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+    const extraCoreStacks = safe(extra.coreStacks) + safe(eng.coreStacks);
+    const extraFunds = safe(extra.funds) + safe(eng.funds);
+    const extraOps = safe(extra.ops) + safe(eng.ops);
+
+    const extraFundsPerPrep = extraFunds / preps;
+    const extraOpsPerPrep = extraOps / preps;
+    const rates = typeof helpers.counterRates === 'function'
+      ? helpers.counterRates()
+      : { roundGainCharRate: 0, spentCounterRate: 0 };
+    const opStacksPerPrep = extraOpsPerPrep * safe(rates.roundGainCharRate);
+    const fundStacksPerPrep = extraFundsPerPrep * safe(rates.spentCounterRate);
+    const totalExtraStacks = extraCoreStacks + (opStacksPerPrep + fundStacksPerPrep) * preps;
+    const extraPoints = (totalExtraStacks > 0 && typeof helpers.stacksToPoints === 'function')
+      ? safe(helpers.stacksToPoints(totalExtraStacks))
+      : 0;
+
+    return {
+      points: basePoints + extraPoints,
+      fundsPerPrep: baseFunds + extraFundsPerPrep,
+    };
+  }
+
+  /** @returns {number} */
   secondAllianceHorizon(preps) {
     return preps;
   }

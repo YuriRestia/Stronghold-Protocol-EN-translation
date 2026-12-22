@@ -435,14 +435,15 @@ test('PRTS buying: no path spends what the spending plan holds (row 6o guard)', 
 test('PRTS buying: a reachable engine level target is weighed before the buys; none in LP danger or beyond reach (rows 6o, 8d)', () => {
   // Suzuran's strategy (a re-trigger source): her engine target (botPrtsTraits.js engineTarget) sets a level target, but
   // only one she reaches within ENGINE_HORIZON_ROUNDS; a further one is engineGoal's `later`, which steers nothing.
-  // The seat: an anchor (the hyper Investor seat's level cap is the human curve, botPrtsRoles.js prtsLevelUpAllowed),
-  // a low-value unit in the shop, and funds for it or the level-up, not both.
-  const prepare = ({ lp, round, level, seed }) => {
+  // Slice 4a: only Hyper seats rush shop levels via engineLevelTarget (Anchors return 0 so AN1 stays intact).
+  // Disable investShip so the hyper seat uses the unconstrained curve rather than the Investor level cap.
+  const prepare = ({ lp, round, level, seed, role = 'hyper' }) => {
     const s = seat(seed, { round, level, funds: 0 });
-    const { p0, setShop, plainTier } = s;
+    const { h, p0, setShop, plainTier } = s;
+    h.m.disabledBonds = ['investShip'];
     p0.bandId = 'band_lisa';
     p0.lp = lp;
-    p0.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', foresight: true } };
+    p0.botStrategyState = { prts: { role, designatedRole: role, foresight: true } };
     const unit = plainTier(1)[0];
     setShop([unit]);
     p0.shop.upgradePrice = Math.max(1, p0.shop.upgradePrice);
@@ -454,7 +455,7 @@ test('PRTS buying: a reachable engine level target is weighed before the buys; n
     const { h, gd, p0, unit } = s;
     const before = p0.shop.level;
     runGen(prtsFillBuySteps(h.m, p0, { reserve: 0, foresight: true }));
-    prtsLevelUp(h.m, p0, { role: 'anchor', hold: prtsPlanHold(h.m, p0, { foresight: true, levelUp: true }) });
+    prtsLevelUp(h.m, p0, { role: 'hyper', hold: prtsPlanHold(h.m, p0, { foresight: true, levelUp: true }) });
     return {
       leveled: p0.shop.level > before,
       bought: p0.allChess().some((q) => gd.baseIdOf(q.id) === gd.baseIdOf(unit)),
@@ -470,10 +471,10 @@ test('PRTS buying: a reachable engine level target is weighed before the buys; n
   for (const seed of [81021, 81009]) {
     for (let round = 2; round <= 6 && !(inside && beyond); round++) {
       for (let level = 1; level <= 4 && !(inside && beyond); level++) {
-        const s = prepare({ lp: 25, round, level, seed });
+        const s = prepare({ lp: 25, round, level, seed, role: 'hyper' });
         try {
           const { h, p0 } = s;
-          if (levelTargetsOf(h.m, p0, 'anchor')[round] > level) continue;
+          if (levelTargetsOf(h.m, p0, 'hyper')[round] > level) continue;
           const t = engineTarget(h.m, p0);
           const later = engineGoal(h.m, p0).later;
           if (!inside && t?.levelUp && t.level === level + 1 && t.reach <= ENGINE_HORIZON_ROUNDS
@@ -488,6 +489,13 @@ test('PRTS buying: a reachable engine level target is weighed before the buys; n
   }
   assert.ok(inside, 'precondition: a reachable engine target one shop level up where the curve alone does not level');
   assert.ok(beyond, 'precondition: an engine goal beyond the horizon where the curve alone does not level');
+
+  const anchorCheck = prepare({ lp: 25, ...inside, role: 'anchor' });
+  try {
+    assert.equal(engineLevelTarget(anchorCheck.h.m, anchorCheck.p0), 0, 'anchor never rushes levels via engineLevelTarget');
+  } finally {
+    anchorCheck.h.m.dispose();
+  }
 
   const run = (where, lp) => {
     const s = prepare({ lp, ...where });

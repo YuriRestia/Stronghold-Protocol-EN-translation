@@ -1082,3 +1082,51 @@ test('AN4: miraShip scores positive on healthy and leaking Siracusa anchors whil
     leakYan.h.m.dispose();
   }
 });
+
+test('HY7: Yan hyper values investShip positively and not late; miraShip sees Provence free refreshes and own refresh stackers', () => {
+  const yanHyper = seat(777, 'yanShip', { role: 'hyper' });
+  try {
+    const { m, gd, p0 } = yanHyper;
+    p0.stats = { ...p0.stats, refreshes: 27, buys: 54 };
+    const suzuran = p0.newPiece('chess', 'chess_char_5_10_a', { poolCopies: 0 });
+    const at = freeTile(m, p0, 'chess_char_5_10_a');
+    p0.board.set(tileKey(at[0], at[1]), suzuran);
+    p0.recompute();
+    const read = prtsSecondAlliances(m, p0, 'yanShip');
+    const inv = read.ranked.find((o) => o.id === 'investShip');
+    assert.ok(inv && inv.worth > 0, `expected Yan hyper investShip worth > 0, got ${inv?.worth}`);
+    assert.equal(inv.late, false, 'expected Yan hyper investShip not marked late');
+    assert.ok(!read.late.includes('investShip'), 'investShip not in late list on Yan hyper');
+    assert.ok(gd.bond('investShip'), 'investShip exists');
+  } finally {
+    yanHyper.h.m.dispose();
+  }
+
+  // miraShip sees Provence free refreshes fired by Suzuran's seatEngine.
+  const withoutProv = seat(777, 'siracusaShip', { role: 'hyper' });
+  const withProv = seat(777, 'siracusaShip', { role: 'hyper' });
+  try {
+    const readBase = prtsSecondAlliances(withoutProv.m, withoutProv.p0, 'siracusaShip');
+    const miraBase = readBase.ranked.find((o) => o.id === 'miraShip');
+
+    for (const id of ['chess_char_5_10_a', 'chess_char_1_07_a']) {
+      const p = withProv.p0.newPiece('chess', id, { poolCopies: 0 });
+      const at = freeTile(withProv.m, withProv.p0, id);
+      if (at) withProv.p0.board.set(tileKey(at[0], at[1]), p);
+    }
+    withProv.p0.recompute();
+    const readProv = prtsSecondAlliances(withProv.m, withProv.p0, 'siracusaShip');
+    const miraProv = readProv.ranked.find((o) => o.id === 'miraShip');
+    assert.ok(
+      miraProv && miraBase && miraProv.parts.econFunds > miraBase.parts.econFunds,
+      `expected Provence+Suzuran econFunds ${miraProv?.parts.econFunds} > base ${miraBase?.parts.econFunds}`,
+    );
+  } finally {
+    withoutProv.h.m.dispose();
+    withProv.h.m.dispose();
+  }
+
+  // coreRefreshStacks accepts target === 'own' (source check avoids fragile global GameData mutation).
+  const saSrc = readFileSync(new URL('../../server/match/botPrtsSecondAlliance.js', import.meta.url), 'utf8');
+  assert.match(saSrc, /const targetsFocus = t\.target === 'own'\s*\?\s*bonds\.includes\(focus\)/, 'coreRefreshStacks accepts target === own');
+});

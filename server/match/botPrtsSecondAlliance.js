@@ -83,7 +83,7 @@ import {
 } from './botPrtsKnockouts.js';
 import { gdOf, isBondBlocked, ownedBandSummary, prtsState } from './botPrtsMacro.js';
 import { prtsRedeployProbe } from './botPrtsRedeploy.js';
-import { prtsPolicyForRole } from './botPrtsPolicy.js';
+import { prtsDesignatedPolicy, prtsPolicyForRole } from './botPrtsPolicy.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { litContext, projectionReach, prtsStackProjection } from './botPrtsStackProjection.js';
@@ -93,7 +93,11 @@ import {
   obtainRepeat,
   ownedSupplyMap,
   POINTS_PER_FUND,
+  prtsLevelRounds,
   recurringSupply,
+  retriggerTable,
+  seatEngine,
+  shopRollChance,
   stackFunds,
   SUPPLY_POINTS_CAP,
   SUPPLY_SHARED_W,
@@ -1147,7 +1151,8 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
       // Each free refresh can re-trigger another free refresh: geometric chain E[free] = p / (1 - p) per refresh.
       const p = Math.min(0.95, Math.max(0, num(valueAt(bb, e, stacks.layers))));
       const refreshStack = cp.focus ? coreRefreshStacks(gd, cp.focus, [...units, ...bridges, ...env.owned.values()]) : null;
-      const expRef = expectedRefreshesPerPrep(m, ps, !!refreshStack?.hasStacker);
+      const engFree = engineFreeRefreshesPerPrep(m, ps, env);
+      const expRef = expectedRefreshesPerPrep(m, ps, !!refreshStack?.hasStacker, engFree);
       const chain = p / (1 - p);
       const freePerPrep = expRef > 0 ? Math.min(expRef * 6, expRef * chain) : 0;
       econFunds += freePerPrep * Math.max(0, num(gd.refreshPrice, 1));
@@ -1185,21 +1190,24 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     }
     if (e.kind === 'traitRepeat' && e.reach === 'economy') {
       if (replacedFor(i, null) || !(effectCover(c, x) > 0)) return;
-      const rep = prtsPolicyForRole(env.role).valueTraitRepeat(
+      const repTimes = num(v) + num(e.plus);
+      const allUnits = [...units, ...bridges];
+      const helpers = buildTraitRepeatHelpers(m, ps, env, cp, bondId, repTimes, allUnits);
+      const rep = prtsDesignatedPolicy(m, ps).valueTraitRepeat(
         m,
         ps,
         env,
         cp,
-        num(v) + num(e.plus),
-        [...units, ...bridges],
-        () => repeatBenefit(m, ps, env, cp, num(v) + num(e.plus), [...units, ...bridges]),
+        repTimes,
+        allUnits,
+        helpers,
       );
       // UV32 (a): what an economy-reach effect yields, the core stacks of its repeat included, is economy: its own kind,
       // counted over the role's horizon (econPoints) like the funds, so the anchor rule below sees it
-      const pts = rep.points * (env.preps > 0 ? env.horizon / env.preps : 0);
+      const pts = num(rep?.points) * (env.preps > 0 ? env.horizon / env.preps : 0);
       parts.stacks += pts;
       parts.econStacks = (parts.econStacks || 0) + pts;
-      econFunds += rep.fundsPerPrep;
+      econFunds += num(rep?.fundsPerPrep);
       return;
     }
     // SP refunded on skill end: every such effect of the alliance read together per unit, below (UV28)
@@ -1415,13 +1423,21 @@ function discountFundsPerPrep(m, ps, env, bond, e, c, stacks, members) {
   return (disc * buys) / env.preps;
 }
 
+/** Buy-score points for repeat-multiplier stacks without the redundant-source `SUPPLY_SHARED_W` discount. */
+function repeatCorePoints(m, ps, env, cp, stacks) {
+  if (!(stacks > 0) || !cp.focus || !(env.preps > 0)) return 0;
+  const w = stackFunds(m, ps, env.ctx, cp.focus, { projected: stacks });
+  return stacks * w * POINTS_PER_FUND;
+}
+
 /**
  * The obtain-trait repeat (table kind 'traitRepeat': every obtain trait of the seat runs `times` times,
  * server/match/effectsMeta.js investRepeat): (times − 1) more of what each obtain trait of `units` pays (botPrtsTraits.js
  * eventFunds, read once per obtain) on the copies she still obtains of each (obtainsLeft). The core's stacks count as
- * stack points (corePoints, spread over the preps left), funds as an economy payout a prep.
+ * stack points (`corePoints` by default, `repeatCorePoints` when `fullStackValue` is true for Hyper), funds as an
+ * economy payout a prep.
  */
-function repeatBenefit(m, ps, env, cp, times, units) {
+function repeatBenefit(m, ps, env, cp, times, units, { fullStackValue = false } = {}) {
   const gd = env.gd;
   const out = { points: 0, fundsPerPrep: 0 };
   if (!(times > 1) || !(env.preps > 0)) return out;
@@ -1440,16 +1456,207 @@ function repeatBenefit(m, ps, env, cp, times, units) {
       else if (r.kind === 'funds') funds += once * (times - 1) * n;
     }
   }
-  if (coreStacks > 0 && cp.focus) out.points = corePoints(m, ps, env, cp, coreStacks / env.preps);
+  if (coreStacks > 0 && cp.focus) {
+    out.points = fullStackValue
+      ? repeatCorePoints(m, ps, env, cp, coreStacks)
+      : corePoints(m, ps, env, cp, coreStacks / env.preps);
+  }
   out.fundsPerPrep = funds / env.preps;
   return out;
 }
 
-/** Expected refreshes per prep from match history, floored to a small hunt baseline for refresh-stacking cores. */
-function expectedRefreshesPerPrep(m, ps, hasRefreshStacker) {
+/** Expected binomial copies (up to mergeCount) seen in the shop over `env.preps` preps. */
+function expectedPoolCopies(m, ps, env, id) {
+  const gd = env.gd;
+  const base = gd.baseIdOf(id);
+  const tier = num(gd.tierOf?.(base), 1);
+  const level = num(ps.shop?.level, 1);
+  const past = Math.max(1, num(m?.round, 1) - 1);
+  const rolls = 1 + num(ps?.stats?.refreshes) / past + engineFreeRefreshesPerPrep(m, ps, env);
+  const lvStep = tier > level ? prtsLevelRounds(m, ps, gd, tier) : 0;
+  const k = Math.max(1, num(gd.mergeCount?.(base), 3));
+  let missAll = 1;
+  let totalSeenPreps = 0;
+  for (let step = 0; step < env.preps; step++) {
+    if (step < lvStep) continue;
+    const roll = shopRollChance(m, gd, base, Math.max(level, tier));
+    const q = 1 - (1 - roll) ** rolls;
+    missAll *= (1 - q);
+    totalSeenPreps += q;
+  }
+  const seen = Math.max(0, Math.min(1, 1 - missAll));
+  if (!(seen > 0)) return 0;
+  return Math.min(k, Math.max(seen, totalSeenPreps));
+}
+
+/** Single-reward contribution scaled per base firing for HY6 + HY7 repeat valuation. */
+function rewardValueForRepeat(r, focus, now, { includeStacksAndFunds = true } = {}) {
+  const scale = 1 / Math.max(1, now);
+  if (r.kind === 'stacks') {
+    if (!includeStacksAndFunds || !focus || r.bond !== focus) return { coreStacks: 0, funds: 0, ops: 0 };
+    return { coreStacks: num(r.amount) * scale, funds: 0, ops: 0 };
+  }
+  if (r.kind === 'funds') {
+    if (!includeStacksAndFunds) return { coreStacks: 0, funds: 0, ops: 0 };
+    return { coreStacks: 0, funds: num(r.funds) * scale, ops: 0 };
+  }
+  if (r.kind === 'refresh' || r.kind === 'item') {
+    return { coreStacks: 0, funds: num(r.funds) * scale, ops: 0 };
+  }
+  if (r.kind === 'unit') {
+    return { coreStacks: 0, funds: num(r.funds) * scale, ops: num(r.amount) * scale };
+  }
+  return { coreStacks: 0, funds: 0, ops: 0 };
+}
+
+/** Builds policy callbacks for `PrtsRoleBase.valueTraitRepeat` / `PrtsHyperPolicy.valueTraitRepeat`. */
+function buildTraitRepeatHelpers(m, ps, env, cp, bondId, times, allUnits) {
+  const gd = env.gd;
+  const now = Math.max(1, obtainRepeat(gd, ps));
+  const rewardValue = (r, opts) => rewardValueForRepeat(r, cp.focus, now, opts);
+
+  return {
+    bondId,
+    rewardValue,
+    ownedRepeat: (opts) => repeatBenefit(m, ps, env, cp, times, allUnits, opts),
+    poolObtainMakers: () => {
+      if (!cp.focus || isBondBlocked(m, gd, cp.focus)) return [];
+      const out = [];
+      for (const id of retriggerTable(gd).obtain) {
+        const rec = gd.chess(id);
+        if (!rec || rec.isGolden) continue;
+        const base = gd.baseIdOf(id);
+        if (typeof m?.pool?.left === 'function' && !(m.pool.left(base) > 0)) continue;
+        const bonds = rec.bonds || [];
+        if (bonds.length > 0 && bonds.every((b) => isBondBlocked(m, gd, b))) continue;
+        const feedsFocus = traitsOf(gd, rec).some((t) => {
+          if (t.event !== 'obtain' || t.kind !== 'stacks' || t.nthRefresh) return false;
+          const targets = t.target === 'own' ? bonds : (t.bonds || []);
+          return targets.includes(cp.focus);
+        });
+        if (feedsFocus) out.push(id);
+      }
+      return out;
+    },
+    extraObtainRewards: (poolMakers = []) => {
+      let coreStacks = 0;
+      let funds = 0;
+      let ops = 0;
+      const seen = new Set();
+      for (const u of allUnits) {
+        if (seen.has(u.base)) continue;
+        seen.add(u.base);
+        const n = obtainsLeft(gd, ps, u);
+        if (!(n > 0)) continue;
+        const mult = (times - 1) * n;
+        for (const r of eventFunds(m, ps, env.ctx, u.rec, 'obtain').rewards) {
+          const rv = rewardValue(r, { includeStacksAndFunds: false });
+          coreStacks += rv.coreStacks * mult;
+          funds += rv.funds * mult;
+          ops += rv.ops * mult;
+        }
+      }
+      for (const id of poolMakers) {
+        const base = gd.baseIdOf(id);
+        if (seen.has(base)) continue;
+        seen.add(base);
+        const rec = gd.chess(id);
+        if (!rec) continue;
+        const expCopies = expectedPoolCopies(m, ps, env, id);
+        if (!(expCopies > 0)) continue;
+        const mult = (times - 1) * expCopies;
+        for (const r of eventFunds(m, ps, env.ctx, rec, 'obtain').rewards) {
+          const rv = rewardValue(r, { includeStacksAndFunds: true });
+          coreStacks += rv.coreStacks * mult;
+          funds += rv.funds * mult;
+          ops += rv.ops * mult;
+        }
+      }
+      return { coreStacks, funds, ops };
+    },
+    engineRepeatRewards: () => {
+      let coreStacks = 0;
+      let funds = 0;
+      let ops = 0;
+      const plan = seatEngine(m, ps, env.ctx);
+      if (!plan?.fired?.length) return { coreStacks, funds, ops };
+      const hits = new Map();
+      for (const f of plan.fired) {
+        for (const t of f.targets || []) {
+          hits.set(t.uid, (hits.get(t.uid) || 0) + 1);
+        }
+      }
+      for (const x of plan.targets || []) {
+        const k = hits.get(x.uid) || 0;
+        if (!(k > 0)) continue;
+        const mult = (times - 1) * k * env.preps;
+        const rec = gd.chess(x.id);
+        if (!rec) continue;
+        const ob = eventFunds(m, ps, env.ctx, rec, 'obtain', {
+          fielded: true,
+          projected: env.preps * times * k,
+        });
+        for (const r of ob.rewards) {
+          const rv = rewardValue(r, { includeStacksAndFunds: true });
+          coreStacks += rv.coreStacks * mult;
+          funds += rv.funds * mult;
+          ops += rv.ops * mult;
+        }
+      }
+      return { coreStacks, funds, ops };
+    },
+    counterRates: () => {
+      let roundGainCharRate = 0;
+      let spentCounterRate = 0;
+      if (!cp.focus) return { roundGainCharRate, spentCounterRate };
+      const onBoard = new Set([...(ps.board?.values?.() || [])].filter((p) => p?.kind === 'chess').map((p) => p.uid));
+      for (const p of ps.allChess?.() || []) {
+        const rec = gd.chess(p.id);
+        if (!rec) continue;
+        const bonds = rec.bonds || [];
+        for (const t of traitsOf(gd, rec)) {
+          if (t.kind !== 'stacks' || t.event !== 'prepEnd') continue;
+          if (t.inBoard && !onBoard.has(p.uid)) continue;
+          const targetsFocus = t.target === 'own'
+            ? bonds.includes(cp.focus)
+            : Array.isArray(t.bonds) && t.bonds.includes(cp.focus);
+          if (!targetsFocus) continue;
+          if (t.requireActive && !ps.bonds?.[cp.focus]?.active) continue;
+          if (t.counter === 'obtained') roundGainCharRate += num(t.rate);
+          else if (t.counter === 'spent') spentCounterRate += num(t.rate) / Math.max(1, num(t.per, 1));
+        }
+      }
+      return { roundGainCharRate, spentCounterRate };
+    },
+    stacksToPoints: (stacks) => repeatCorePoints(m, ps, env, cp, stacks),
+  };
+}
+
+/** Free refreshes per prep produced by the seat's re-trigger engine, scaled by active obtainRepeat. */
+function engineFreeRefreshesPerPrep(m, ps, env) {
+  const gd = env.gd;
+  const plan = seatEngine(m, ps, env.ctx);
+  if (!plan?.fired?.length) return 0;
+  let perPrep = 0;
+  for (const f of plan.fired) {
+    for (const target of f.targets || []) {
+      const rec = gd.chess(target.id);
+      if (!rec) continue;
+      for (const t of traitsOf(gd, rec)) {
+        if (t.event === 'obtain' && t.kind === 'refresh') {
+          perPrep += Math.max(0, num(t.amount));
+        }
+      }
+    }
+  }
+  return perPrep * Math.max(1, obtainRepeat(gd, ps));
+}
+
+/** Expected refreshes per prep from match history plus engine free refreshes, floored for refresh-stacking cores. */
+function expectedRefreshesPerPrep(m, ps, hasRefreshStacker, extraFree = 0) {
   const past = Math.max(1, num(m?.round, 1) - 1);
   const hist = num(ps?.stats?.refreshes) / past;
-  return Math.max(hist, hasRefreshStacker ? 2 : 0);
+  return Math.max(hist, hasRefreshStacker ? 2 : 0) + Math.max(0, num(extraFree));
 }
 
 /** Refresh-triggered stack traits owned/fielded for `focus` (parsed generically via botPrtsTraits.js traitsOf). */
@@ -1465,7 +1672,10 @@ function coreRefreshStacks(gd, focus, coreUnits) {
     if (!bonds.includes(focus)) continue;
     seen.add(base);
     for (const t of traitsOf(gd, rec)) {
-      if (t.kind !== 'stacks' || !Array.isArray(t.bonds) || !t.bonds.includes(focus)) continue;
+      const targetsFocus = t.target === 'own'
+        ? bonds.includes(focus)
+        : Array.isArray(t.bonds) && t.bonds.includes(focus);
+      if (t.kind !== 'stacks' || !targetsFocus) continue;
       if ((t.counter === 'refreshes' && num(t.rate) > 0) || (num(t.nthRefresh) > 0 && num(t.amount) > 0)) {
         traits.push(t);
       }
@@ -1516,6 +1726,16 @@ export function secondAllianceWorth(m, ps, cp, bondId, { ctx = null, env = null,
   const koFeeds = (u) => (defeatGains(gd, u.rec, (b) => b === bondId || b === cp.focus).size > 0 ? 1 : 0);
   const bySupply = pool.slice().sort((a, b) => (b.owned - a.owned) || (supplyOf(b) - supplyOf(a))
     || (koFeeds(b) - koFeeds(a)) || (b.deals - a.deals) || (a.id < b.id ? -1 : 1));
+  const checkCheapest = isEconomyAlliance(bondId)
+    && !ps.bonds?.[bondId]?.active
+    && prtsDesignatedPolicy(m, ps).secondAllianceHorizon(e.preps) > 1;
+  const byCheapest = checkCheapest
+    ? pool.slice().sort((a, b) => (b.owned - a.owned)
+      || (num(gd.chessPrice?.(a.id), num(a.rec?.price, 1)) - num(gd.chessPrice?.(b.id), num(b.rec?.price, 1)))
+      || (supplyOf(b) - supplyOf(a))
+      || (b.deals - a.deals)
+      || (a.id < b.id ? -1 : 1))
+    : null;
   // UV23: the redeploy probe fields the carriers and the candidate's stack sources first, at the first tier that has
   // its redeploys (one probe per candidate, measureRedeploys)
   const rdTier = allianceRow(bondId).redeploys?.tier;
@@ -1549,6 +1769,7 @@ export function secondAllianceWorth(m, ps, cp, bondId, { ctx = null, env = null,
       if (need > slots || need > pool.length) continue;
       reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, pool.slice(0, need), swap));
       if (need) reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, bySupply.slice(0, need), swap));
+      if (need && byCheapest) reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, byCheapest.slice(0, need), swap));
       // one more outsider: the next stack source, for a milestone the members alone do not reach (its slot counts)
       if (need + 1 <= slots && need + 1 <= bySupply.length && supplyOf(bySupply[need]) > 0) {
         reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, bySupply.slice(0, need + 1), swap));

@@ -969,3 +969,32 @@ test('expectedRoundCounters skips m.pool.entries when buys > 0', () => {
     obtained: 15 / 5,
   });
 });
+
+test('PRTS stack projection models Suzuran re-triggers and Saria copyFront cleanly without recursion', () => {
+  const { h, gd, p0 } = seat(40099, { round: 10, level: 5, funds: 12 });
+  try {
+    const DUSK = 'chess_char_5_12_a'; // yanShip, arcaneShip; prepEnd round_gain_char ×2
+    const SARIA = 'chess_char_5_11_a'; // copyFront prepEnd
+    const SUZURAN = 'chess_char_5_10_a'; // SERVER_TRIGGER_ANOTHER SERVER_GAIN
+    const YAN_OBTAIN = 'chess_char_4_17_a'; // SERVER_GAIN +8 own (yanShip)
+
+    const baseYan = prtsStackProjection(h.m, p0, { gd }, 'yanShip', {
+      lineup: [{ id: DUSK }, { id: YAN_OBTAIN }],
+    });
+    const rigYan = prtsStackProjection(h.m, p0, { gd }, 'yanShip', {
+      lineup: [{ id: DUSK }, { id: YAN_OBTAIN }, { id: SARIA }, { id: SUZURAN }],
+    });
+    assert.ok(Number.isFinite(rigYan.boss) && Number.isFinite(rigYan.mean), 'projection stays finite');
+    assert.ok(rigYan.boss > baseYan.boss, `expected rig boss ${rigYan.boss} > base ${baseYan.boss}`);
+    assert.ok(rigYan.sources.some((s) => s.from === 'retrigger'), 'Suzuran re-trigger credited');
+    assert.ok(rigYan.sources.some((s) => s.from === 'copyFront'), 'Saria copyFront credited');
+
+    // Two copiers together must never recurse or produce NaN/Infinity.
+    const twoCopiers = prtsStackProjection(h.m, p0, { gd }, 'yanShip', {
+      lineup: [{ id: DUSK }, { id: SARIA }, { id: 'chess_char_5_11_b' }],
+    });
+    assert.ok(Number.isFinite(twoCopiers.boss));
+  } finally {
+    h.m.dispose();
+  }
+});

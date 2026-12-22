@@ -19,6 +19,7 @@ import {
   prtsEngineState,
   prtsEngineSync,
 } from '../../server/match/botPrtsRetrigger.js';
+import { engineOpportunity } from '../../server/match/botPrtsEngine.js';
 import {
   ENGINE_HORIZON_ROUNDS,
   ENGINE_SNIPE_SCORE,
@@ -28,10 +29,12 @@ import {
   itemWorthOnBoard,
   engineSnipeScore,
   engineTarget,
+  eventFunds,
   obtainTriggerFunds,
   retriggerTable,
   SEARCH_SAVED_SHARE,
   seatEngine,
+  stackFunds,
   traitsOf,
 } from '../../server/match/botPrtsTraits.js';
 import { scoreForesightSlot } from '../../server/match/botPrtsForesight.js';
@@ -379,4 +382,68 @@ test('PRTS engine: a granted item is worth what it changes on her board, less fo
   const slots = gd.equipPerChess - 0;
   assert.equal(itemWorthOnBoard(m, p0, ctx, stat, { held: 0 }), gd.itemPrice(stat));
   assert.equal(itemWorthOnBoard(m, p0, ctx, stat, { held: slots + 2 }), 0, 'past the free carrier slots');
+});
+
+test('HY6: Kazimierz-banned substitute engine valuation, refresh chaining, and engineOpportunity/engineTarget fallback', () => {
+  const PROVENCE = 'chess_char_1_07_a'; // Siracusa, SERVER_GAIN +1 free refresh
+  const VULPISFOGLIA = 'chess_char_3_18_a'; // Siracusa + Swift, SERVER_GAIN +6 own stacks (no activation required)
+  const { h, gd, p0 } = seat(81017, { band: 'band_lisa', round: 8, level: 5, funds: 20 });
+  const m = h.m;
+  m.disabledBonds = ['kazimierzShip'];
+
+  // Substitute obtain engine remains available when Kazimierz is banned -> mode stays 'infinite'.
+  const oppWithSub = engineOpportunity(m, p0);
+  assert.equal(oppWithSub.hasKaz, false);
+  assert.equal(oppWithSub.hasObtainEngine, true);
+  assert.equal(oppWithSub.canInfinite, true);
+  assert.equal(oppWithSub.mode, 'infinite');
+
+  // Dynamic refresh chaining under active miraShip increases Provence obtain value.
+  p0.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper', focus: 'siracusaShip', second: ['miraShip'] } };
+  const baseRefreshVal = eventFunds(m, p0, { gd }, gd.chess(PROVENCE), 'obtain').total;
+  p0.bondCountBonus.miraShip = 4;
+  p0.layers.miraShip = 100;
+  p0.recompute();
+  const chainedRefreshVal = eventFunds(m, p0, { gd }, gd.chess(PROVENCE), 'obtain').total;
+  assert.ok(chainedRefreshVal > baseRefreshVal, `expected chained refresh ${chainedRefreshVal} > base ${baseRefreshVal}`);
+
+  // Inactive stack banking credit applies on Hyper (discounted) while global stackFunds stays strictly 0 and Anchor gets 0.
+  p0.bondCountBonus.miraShip = 0;
+  p0.recompute();
+  assert.equal(stackFunds(m, p0, { gd }, 'siracusaShip'), 0, 'global stackFunds remains 0 for inactive alliance');
+  const vulpHyper = obtainTriggerFunds(m, p0, { gd }, gd.chess(VULPISFOGLIA));
+  assert.ok(vulpHyper.funds > 0, `hyper credits discounted inactive banked stacks (got ${vulpHyper.funds})`);
+  p0.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', focus: 'siracusaShip' } };
+  const vulpAnchor = obtainTriggerFunds(m, p0, { gd }, gd.chess(VULPISFOGLIA));
+  assert.equal(vulpAnchor.funds, 0, 'anchor receives zero inactive stack credit');
+
+  // Drain all unit-granting and funds-granting obtain ops from pool -> hyper engineTarget selects a substitute refresh/stack/item op.
+  p0.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper', focus: 'siracusaShip', second: ['miraShip'] } };
+  const table = retriggerTable(gd);
+  for (const id of table.obtain) {
+    const isUnitOrFunds = traitsOf(gd, gd.chess(id)).some(
+      (t) => t.event === 'obtain' && (t.kind === 'unit' || t.kind === 'funds'),
+    );
+    const base = gd.baseIdOf(id);
+    if (isUnitOrFunds && m.pool.left(base) > 0) m.pool.take(base, m.pool.left(base));
+  }
+  const subTarget = engineTarget(m, p0);
+  assert.ok(subTarget, 'hyper picks a substitute obtain engine when no unit-granting obtain op remains');
+  assert.equal(subTarget.kind, 'obtain');
+  assert.ok(
+    traitsOf(gd, gd.chess(subTarget.id)).some(
+      (t) => t.event === 'obtain' && (t.kind === 'refresh' || t.kind === 'stacks' || t.kind === 'item'),
+    ),
+    `substitute target ${subTarget.id} has refresh/stacks/item obtain trait`,
+  );
+
+  // Remove all substitute obtain ops too -> engineOpportunity falls back cleanly from 'infinite'.
+  for (const id of table.obtain) {
+    const base = gd.baseIdOf(id);
+    if (m.pool.left(base) > 0) m.pool.take(base, m.pool.left(base));
+  }
+  const oppNoSub = engineOpportunity(m, p0);
+  assert.equal(oppNoSub.hasObtainEngine, false);
+  assert.equal(oppNoSub.canInfinite, false);
+  assert.equal(oppNoSub.mode, 'econ_hybrid');
 });

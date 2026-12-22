@@ -222,11 +222,22 @@ test('ANCHOR_POLICY, SUPPORT_POLICY (all 5 overrides), and HYPER_POLICY match ex
   assert.equal(HYPER_POLICY.plannerIsHyperBattery(m, ps), true);
   assert.equal(HYPER_POLICY.plannerIsHyperBattery(makeMockMatch({ disabledBonds: ['investShip', 'visiShip'], gd }), ps), false);
 
-  // Parity hooks on base preserve defaults
-  assert.equal(ANCHOR_POLICY.engineLevelTarget(m, ps, () => 5), 5);
+  // Slice 4a role hooks: only Hyper rushes levels via engineLevelTarget, credits inactive trigger stacks,
+  // and hunts substitute engines when unit-granting obtain ops are unavailable.
+  assert.equal(ANCHOR_POLICY.engineLevelTarget(m, ps, () => 5), 0);
+  assert.equal(SUPPORT_POLICY.engineLevelTarget(m, ps, () => 5), 0);
+  assert.equal(HYPER_POLICY.engineLevelTarget(m, ps, () => 5), 5);
+  assert.deepEqual(ANCHOR_POLICY.valueTraitRepeat(m, ps, {}, {}, 2, [], { ownedRepeat: () => ({ points: 7, fundsPerPrep: 1 }) }), { points: 7, fundsPerPrep: 1 });
   assert.equal(ANCHOR_POLICY.valueTraitRepeat(m, ps, {}, {}, 2, [], () => 'ok'), 'ok');
-  assert.equal(ANCHOR_POLICY.allowInactiveTriggerStackCredit({}, 'x'), false);
+  assert.equal(ANCHOR_POLICY.allowInactiveTriggerStackCredit({ focus: 'x', round: 3 }, 'x'), false);
+  assert.equal(SUPPORT_POLICY.allowInactiveTriggerStackCredit({ focus: 'x', round: 3 }, 'x'), false);
+  assert.equal(HYPER_POLICY.allowInactiveTriggerStackCredit({ focus: 'x', round: 10 }, 'x'), true);
+  assert.equal(HYPER_POLICY.allowInactiveTriggerStackCredit({ seconds: ['y'], round: 10 }, 'y'), true);
+  assert.equal(HYPER_POLICY.allowInactiveTriggerStackCredit({ focus: 'x', round: 4 }, 'z'), true);
+  assert.equal(HYPER_POLICY.allowInactiveTriggerStackCredit({ focus: 'x', round: 10 }, 'z'), false);
   assert.equal(ANCHOR_POLICY.wantsSubstituteEngine(m, ps), false);
+  assert.equal(SUPPORT_POLICY.wantsSubstituteEngine(m, ps), false);
+  assert.equal(HYPER_POLICY.wantsSubstituteEngine(m, ps), true);
 });
 
 test('botModuleFiles includes all role policy modules and botPrtsRoles stays a pure leaf', () => {
@@ -243,4 +254,47 @@ test('botModuleFiles includes all role policy modules and botPrtsRoles stays a p
   const rolesSrc = readFileSync(new URL('../../server/match/botPrtsRoles.js', import.meta.url), 'utf8');
   assert.ok(!/botPrtsPolicy\.js/.test(rolesSrc), 'botPrtsRoles.js must not import botPrtsPolicy.js');
   assert.ok(!/botPrtsRole(Base|Anchor|Hyper)\.js/.test(rolesSrc), 'botPrtsRoles.js must not import botPrtsRole*.js');
+});
+
+test('Slice 4a anchor isolation: Anchors ignore pool obtain makers and inactive stack credit', () => {
+  const m = makeMockMatch({ round: 10 });
+  const ps = makeMockPs({ bandId: 'band_sciurus', shopLevel: 5, lp: 25 });
+  let poolCalled = false;
+  let extraCalled = false;
+  let engineCalled = false;
+  const helpers = {
+    bondId: 'investShip',
+    ownedRepeat: () => ({ points: 2, fundsPerPrep: 0 }),
+    poolObtainMakers: () => {
+      poolCalled = true;
+      return ['chess_char_4_17_a'];
+    },
+    extraObtainRewards: () => {
+      extraCalled = true;
+      return { coreStacks: 50, funds: 10, ops: 5 };
+    },
+    engineRepeatRewards: () => {
+      engineCalled = true;
+      return { coreStacks: 40, funds: 8, ops: 4 };
+    },
+    counterRates: () => ({ roundGainCharRate: 2, spentCounterRate: 1 }),
+    stacksToPoints: (s) => s * 2,
+  };
+
+  const anchorRes = ANCHOR_POLICY.valueTraitRepeat(m, ps, { preps: 4 }, { focus: 'kjeragShip' }, 2, [], helpers);
+  assert.deepEqual(anchorRes, { points: 2, fundsPerPrep: 0 });
+  assert.equal(poolCalled, false, 'anchor must never scan pool SERVER_GAIN makers');
+  assert.equal(extraCalled, false, 'anchor must never add hyper extra obtain rewards');
+  assert.equal(engineCalled, false, 'anchor must never add hyper engine repeat rewards');
+
+  const supportRes = SUPPORT_POLICY.valueTraitRepeat(m, ps, { preps: 4 }, { focus: 'siracusaShip' }, 2, [], helpers);
+  assert.deepEqual(supportRes, { points: 2, fundsPerPrep: 0 });
+  assert.equal(poolCalled, false, 'support must never scan pool SERVER_GAIN makers');
+
+  const hyperRes = HYPER_POLICY.valueTraitRepeat(m, ps, { preps: 4 }, { focus: 'yanShip' }, 2, [], helpers);
+  assert.equal(poolCalled, true, 'hyper scans pool SERVER_GAIN makers when unactivated');
+  assert.equal(extraCalled, true, 'hyper includes extra obtain rewards');
+  assert.equal(engineCalled, true, 'hyper includes recurring seatEngine repeat rewards');
+  assert.ok(hyperRes.points > anchorRes.points, 'hyper repeat valuation exceeds anchor owned-only');
+  assert.ok(hyperRes.fundsPerPrep > anchorRes.fundsPerPrep, 'hyper repeat funds exceed anchor owned-only');
 });

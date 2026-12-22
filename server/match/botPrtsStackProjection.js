@@ -61,6 +61,9 @@ import {
 
 /** Stack cap of an alliance (docs/design/match.md §6.3 BOND_LAYER_CAP). */
 const LAYER_CAP = 999;
+/** Cap on extra trigger firings per target and copied prep-effect instances per projection (prevents blowup). */
+const MAX_TRIGGER_HITS = 4;
+const MAX_COPIERS = 4;
 
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 
@@ -318,6 +321,120 @@ export function prtsStackProjection(m, ps, ctx, bondId, { lineup = [], perBattle
       obtain[t] += once * (seen - seenBefore);
       credit(id, 'pool', p);
       seenBefore = seen;
+    }
+  }
+
+  // Single-pass modeling of operator re-trigger rigs (SERVER_TRIGGER_ANOTHER / SERVER_TRIGGER_FRONT_COUNT) and
+  // prep-start/prep-end front copiers (SERVER_FRONT_SAME_EFFECT_PREP_FIN / PREP_START), read generically from traitsOf.
+  const unitList = [...units.values()];
+  const obtainTargets = unitList
+    .map((u) => {
+      const rec = gd.chess(u.id);
+      return rec ? { u, rec, once: obtainOnce(rec) } : null;
+    })
+    .filter((x) => x && x.once > 0)
+    .sort((a, b) => (b.once - a.once) || (a.u.base < b.u.base ? -1 : 1));
+
+  if (obtainTargets.length > 0) {
+    const triggerHits = new Map();
+    for (const u of unitList) {
+      const rec = gd.chess(u.id);
+      if (!rec) continue;
+      const elite = !!rec.isGolden;
+      const merge = num(gd.mergeCount?.(u.base), 3);
+      const held = u.owned ? (typeof ps.countCopies === 'function' ? num(ps.countCopies(u.base), 1) : 1) : 1;
+      const want = elite ? 0 : Math.max(0, merge - held);
+      const q = want > 0 ? odds(u.base, num(gd.tierOf?.(u.base), 1), 0) : 0;
+      const eliteRec = !elite && want > 0 && gd.goldenIdOf ? gd.chess(gd.goldenIdOf(u.base)) : null;
+
+      const trigCountOf = (r) => traitsOf(gd, r)
+        .filter((tr) => tr.kind === 'trigger' && tr.fires === 'obtain' && tr.rule !== 'copyFront' && (!tr.inBoard || u.fielded))
+        .reduce((s, tr) => s + Math.max(1, num(tr.count, 1)), 0);
+      const baseCount = trigCountOf(rec);
+      const eliteCount = eliteRec ? trigCountOf(eliteRec) : baseCount;
+      if (!(baseCount > 0) && !(eliteCount > 0)) continue;
+
+      for (let t = 0; t < steps; t++) {
+        const pe = eliteRec ? atLeast(t + 1, q, want) : 0;
+        const count = Math.min(MAX_TRIGGER_HITS, baseCount + pe * Math.max(0, eliteCount - baseCount));
+        if (!(count > 0)) continue;
+        const targets = obtainTargets.filter((x) => x.u.base !== u.base).slice(0, Math.ceil(count));
+        for (let i = 0; i < targets.length; i++) {
+          const share = Math.min(1, count - i);
+          if (!(share > 0)) continue;
+          const prev = triggerHits.get(`${t}|${targets[i].u.base}`) || 0;
+          const next = Math.min(MAX_TRIGGER_HITS, prev + share);
+          const added = next - prev;
+          if (added > 0) {
+            triggerHits.set(`${t}|${targets[i].u.base}`, next);
+            const bonus = num(targets[i].once * added);
+            obtain[t] += bonus;
+            credit(targets[i].u.id, 'retrigger', bonus);
+          }
+        }
+      }
+    }
+  }
+
+  let copiersCounted = 0;
+  for (const u of unitList) {
+    if (copiersCounted >= MAX_COPIERS) break;
+    if (!u.fielded) continue;
+    const rec = gd.chess(u.id);
+    if (!rec) continue;
+    const copyEvents = new Set(
+      traitsOf(gd, rec)
+        .filter((tr) => tr.kind === 'trigger' && tr.rule === 'copyFront' && (tr.event === 'prepEnd' || tr.event === 'prepStart'))
+        .map((tr) => tr.event),
+    );
+    if (!copyEvents.size) continue;
+    copiersCounted++;
+
+    for (const ev of copyEvents) {
+      // Find the single best fielded non-copier source with a matching prepStart/prepEnd stack trait.
+      const sourceEntries = unitList
+        .filter((other) => other.fielded && other.base !== u.base)
+        .map((other) => ({ other, rec: gd.chess(other.id) }))
+        .filter(({ rec: oRec }) => oRec && traitsOf(gd, oRec).some(
+          (tr) => tr.kind === 'stacks' && tr.event === ev && tr.rule !== 'copyFront',
+        ));
+      if (!sourceEntries.length) continue;
+
+      for (let t = 0; t < steps; t++) {
+        let bestGain = 0;
+        let bestId = null;
+        for (const { other, rec: oRec } of sourceEntries) {
+          const isCopier = traitsOf(gd, oRec).some((tr) => tr.kind === 'trigger' && tr.rule === 'copyFront');
+          if (isCopier) continue;
+          const cntKey = `cnt|${t}`;
+          let counters = supplied.get(cntKey);
+          if (!counters) {
+            counters = countersAt(m, ps, gd, t);
+            supplied.set(cntKey, counters);
+          }
+          const elite = !!oRec.isGolden;
+          const merge = num(gd.mergeCount?.(other.base), 3);
+          const held = other.owned ? (typeof ps.countCopies === 'function' ? num(ps.countCopies(other.base), 1) : 1) : 1;
+          const want = elite ? 0 : Math.max(0, merge - held);
+          const q = want > 0 ? odds(other.base, num(gd.tierOf?.(other.base), 1), 0) : 0;
+          const eliteRec = !elite && want > 0 && gd.goldenIdOf ? gd.chess(gd.goldenIdOf(other.base)) : null;
+          const pe = eliteRec ? atLeast(t + 1, q, want) : 0;
+
+          const baseGain = num(recurringSupply(m, ps, lit, oRec, { fielded: true, only: 'prep', counters }).get(bondId));
+          const eliteGain = eliteRec
+            ? num(recurringSupply(m, ps, lit, eliteRec, { fielded: true, only: 'prep', counters }).get(bondId))
+            : baseGain;
+          const gain = baseGain + pe * Math.max(0, eliteGain - baseGain);
+          if (gain > bestGain) {
+            bestGain = gain;
+            bestId = u.id;
+          }
+        }
+        if (bestGain > 0 && bestId) {
+          prep[t] += bestGain;
+          credit(bestId, 'copyFront', bestGain);
+        }
+      }
     }
   }
 

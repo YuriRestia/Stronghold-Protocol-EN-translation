@@ -7,7 +7,7 @@ import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
-import { prtsPriceToken, traitBuyValues } from './botPrtsTraits.js';
+import { prtsPriceToken, retriggerTable, traitBuyValues, traitsOf } from './botPrtsTraits.js';
 import { prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   ASTGENNE_BASE,
@@ -196,8 +196,34 @@ export function topUncappedActiveBond(ps, cap = BOND_LAYER_CAP) {
   return best;
 }
 
+const HIGH_STACK_ENGINE_THRESHOLD = 5;
+
+function hasSubstituteObtainEngine(m, ps, gd) {
+  if (!gd) return false;
+  const shopLevel = ps?.shop?.level ?? 1;
+  const table = retriggerTable(gd);
+  for (const id of table.obtain) {
+    const rec = gd.chess(id);
+    if (!rec) continue;
+    const base = gd.baseIdOf(id);
+    if (typeof m?.pool?.left === 'function' && !(m.pool.left(base) > 0)) continue;
+    const bonds = rec.bonds || [];
+    if (bonds.length > 0 && bonds.every((b) => isBondBlocked(m, gd, b))) continue;
+    for (const t of traitsOf(gd, rec)) {
+      if (t.event !== 'obtain') continue;
+      if (t.kind === 'unit' || t.kind === 'refresh') return true;
+      if (t.kind === 'stacks') {
+        if ((t.amount || 0) >= HIGH_STACK_ENGINE_THRESHOLD) return true;
+        if (Array.isArray(t.amounts) && t.amounts.some((n) => (n || 0) >= HIGH_STACK_ENGINE_THRESHOLD)) return true;
+        if (t.counter === 'shopLevel' && (t.rate || 0) * shopLevel >= HIGH_STACK_ENGINE_THRESHOLD) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * Inspect disabledBonds (public match state) to classify the seed's economic ceiling.
+ * Inspect disabledBonds (public match state) and pool obtain engines to classify the seed's economic ceiling.
  */
 export function engineOpportunity(m, ps) {
   const gd = gdOf(m, ps);
@@ -205,9 +231,10 @@ export function engineOpportunity(m, ps) {
   const hasVisi = !isBondBlocked(m, gd, 'visiShip');
   const hasMira = !isBondBlocked(m, gd, 'miraShip');
   const hasKaz = !isBondBlocked(m, gd, 'kazimierzShip');
-  const canInfinite = hasInvest && (hasVisi || hasMira) && hasKaz;
+  const hasObtainEngine = hasSubstituteObtainEngine(m, ps, gd);
+  const canInfinite = hasInvest && (hasVisi || hasMira) && hasObtainEngine;
   const mode = canInfinite ? 'infinite' : (hasInvest || hasVisi || hasMira) ? 'econ_hybrid' : 'pos_stack';
-  return { hasInvest, hasVisi, hasMira, hasKaz, canInfinite, mode };
+  return { hasInvest, hasVisi, hasMira, hasKaz, hasObtainEngine, canInfinite, mode };
 }
 
 /**
