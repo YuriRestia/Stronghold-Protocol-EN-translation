@@ -23,12 +23,14 @@ import {
 import { scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
 import { sustainNeedOf } from '../../server/match/botPrtsItems.js';
 import {
+  anchorCoreProfile,
   buildPrtsRoundPlan,
   fundsReserveOf,
   hasTeamMedic,
   ownedBandSummary,
   prtsCurveLevelPrice,
   prtsLevelWant,
+  prtsStabilizeHold,
   prtsState,
   teamMedicCoversSeat,
   teamMedicReserveActive,
@@ -91,8 +93,12 @@ function makeSeat(seed, { round = 6, level = 3, funds = 10, lp = 25, band = 'ban
 }
 
 test('eco1 fix 1: bleedingOnCurve holds back expensive on-curve pushes without trapping behind-curve seats', () => {
+  const cleanMates = (m, self) => new Map(
+    m.order.filter((p) => p !== self).map((p) => [p.playerId, { perfect: true, leaked: [] }]),
+  );
   const { h, p0, setShop, field, plainTier } = makeSeat(42001, { round: 10, level: 3, funds: 12, lp: 7 });
   try {
+    h.m.lastResults = cleanMates(h.m, p0);
     field(plainTier(2).slice(0, 6));
     setShop([]);
     p0.shop.upgradePrice = 6;
@@ -107,6 +113,7 @@ test('eco1 fix 1: bleedingOnCurve holds back expensive on-curve pushes without t
     // Bleeding on-curve R9 L4 seat (price 10, LP 12, 0 elites) is held back until stabilized or price <= 6.
     const onCurve = makeSeat(42010, { round: 9, level: 4, funds: 12, lp: 12 });
     try {
+      onCurve.h.m.lastResults = cleanMates(onCurve.h.m, onCurve.p0);
       onCurve.field(onCurve.plainTier(2).slice(0, 6));
       onCurve.setShop([]);
       onCurve.p0.shop.upgradePrice = 10;
@@ -993,5 +1000,212 @@ test('AN3: prtsNativeSellJunk protects 1 swap-partner outsider at >=6 Kjerag and
     assert.ok(p0.find(sixth.uid), 'unique benched 6th Kjerag member stays protected when at 5 fielded');
   } finally {
     under.h.m.dispose();
+  }
+});
+
+test('AN2+AN5: anchorCoreProfile classifies real gd data and caches per gd', () => {
+  const { h, gd } = makeSeat(42050, { round: 4, level: 2, funds: 8, role: 'anchor' });
+  try {
+    const sargon = anchorCoreProfile(gd, 'sargonShip');
+    const siracusa = anchorCoreProfile(gd, 'siracusaShip');
+    const kjerag = anchorCoreProfile(gd, 'kjeragShip');
+    const victoria = anchorCoreProfile(gd, 'victoriaShip');
+    const missing = anchorCoreProfile(gd, 'nonexistentBond');
+
+    assert.deepEqual(sargon, { earlyBlockers: 3, earlyMembers: 5, allCombatItemGated: false });
+    assert.deepEqual(siracusa, { earlyBlockers: 3, earlyMembers: 5, allCombatItemGated: false });
+    assert.deepEqual(kjerag, { earlyBlockers: 1, earlyMembers: 5, allCombatItemGated: false });
+    assert.deepEqual(victoria, { earlyBlockers: 0, earlyMembers: 4, allCombatItemGated: true });
+    assert.deepEqual(missing, { earlyBlockers: 0, earlyMembers: 0, allCombatItemGated: false });
+    assert.equal(anchorCoreProfile(gd, 'sargonShip'), sargon, 'profile is cached per gd');
+    assert.equal(Object.isFrozen(sargon), true, 'cached profile is frozen');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('AN2+AN5: early anchor boosts frontline cores, penalizes/softens item-gated core, leaves hyper and R7+ unchanged', () => {
+  const visMembers = (gd, bondId) => (gd.bond(bondId)?.members || []).filter((id) => {
+    const r = gd.chess(id);
+    return r && r.visible && !gd.isGolden(id) && !r.isDiy && !r.isHidden && !r.diyFor;
+  });
+
+  // 1) Early anchor (R4) with equal owned count prefers frontline Sargon (3 blockers, 5 early -> +11) over Yan (1 blocker, 4 early -> +3).
+  //    Give Yan 10 layers (+6.0 score) to outweigh Sargon's pool-reach edge (+3.0) without outweighing the anchor frontline delta (+8.0).
+  const frontline = makeSeat(42051, { round: 4, level: 2, funds: 8, band: 'band_justin', role: 'anchor' });
+  try {
+    const { h, gd, p0, field } = frontline;
+    h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'sargonShip' && id !== 'yanShip');
+    p0.diy = {};
+    field([...visMembers(gd, 'yanShip').slice(0, 2), ...visMembers(gd, 'sargonShip').slice(0, 2)]);
+    p0.layers = { yanShip: 10, sargonShip: 0 };
+    prtsState(p0).focus = null;
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'sargonShip', 'early anchor favors high-frontline core over low-blocker core');
+
+    // Hyper role on the exact same R4 board does not get anchor frontline bonus, so Yan's layer lead wins.
+    p0.botStrategyState.prts.role = 'hyper';
+    p0.botStrategyState.prts.designatedRole = 'hyper';
+    prtsState(p0).focus = null;
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'yanShip', 'hyper role ignores anchor frontline bonus');
+  } finally {
+    frontline.h.m.dispose();
+  }
+
+  // 2) Early anchor (R5) holding prevFocus=victoriaShip (3 owned, 0 equipped items, <25 layers):
+  //    softened lockBonus (12 vs 60) + -18 penalty lets 3-owned sargonShip take focus.
+  //    With >=25 layers, >=2 equipped items, or >=4 owned, victoriaShip keeps focus.
+  const gated = makeSeat(42052, { round: 5, level: 3, funds: 8, band: 'band_justin', role: 'anchor' });
+  try {
+    const { h, gd, p0, field } = gated;
+    h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'victoriaShip' && id !== 'sargonShip');
+    p0.diy = {};
+    const vic = visMembers(gd, 'victoriaShip');
+    const sar = visMembers(gd, 'sargonShip');
+    field([...vic.slice(0, 3), ...sar.slice(0, 3)]);
+    p0.layers = { victoriaShip: 0, sargonShip: 0 };
+    prtsState(p0).focus = 'victoriaShip';
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'sargonShip', 'item-gated prevFocus with <2 items, <4 owned, <25 layers pivots to frontline');
+
+    // Layers >= 25 restores full lockBonus=60 (keeps victoriaShip).
+    p0.layers = { victoriaShip: 25, sargonShip: 0 };
+    prtsState(p0).focus = 'victoriaShip';
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'victoriaShip', 'layers >= 25 preserves lockBonus=60');
+
+    // Equipped items >= 2 lifts item-gated penalty & softening (keeps victoriaShip).
+    p0.layers = { victoriaShip: 0, sargonShip: 0 };
+    const plainItem = Object.keys(DATA.items).find((id) => {
+      const r = gd.item(id);
+      return r && !r.isGolden && !r.canGiveBond && !r.giveBondId && r.itemType === 'EQUIP';
+    });
+    assert.ok(plainItem, 'found a plain equip item');
+    const holders = p0.allChess().slice(0, 2);
+    holders[0].items = [{ uid: 90001, kind: 'item', id: plainItem }];
+    holders[1].items = [{ uid: 90002, kind: 'item', id: plainItem }];
+    prtsState(p0).focus = 'victoriaShip';
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'victoriaShip', 'equippedItems >= 2 lifts item-gated penalty');
+
+    // Owned >= 4 lifts item-gated penalty & softening even with 0 items and <25 layers.
+    holders[0].items = [];
+    holders[1].items = [];
+    const fourthVic = give(h.m, p0, vic[3], 'hand');
+    p0.recompute();
+    prtsState(p0).focus = 'victoriaShip';
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'victoriaShip', 'ownedCount >= 4 lifts item-gated penalty');
+
+    // Round 7+ lockedPrev is completely unchanged even with 0 items, <25 layers, and ownedCount === 3.
+    p0.sell(fourthVic.uid);
+    p0.recompute();
+    h.m.round = 7;
+    prtsState(p0).focus = 'victoriaShip';
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'victoriaShip', 'R7+ lockedPrev stays untouched');
+  } finally {
+    gated.h.m.dispose();
+  }
+});
+
+test('AN1: prtsStabilizeHold covers eco1c, R7 0-elite L4 trap, and leaking teammate-risk anchor', () => {
+  const { h, p0, setShop, field, plainTier } = makeSeat(42053, { round: 7, level: 3, funds: 10, lp: 24, role: 'anchor' });
+  try {
+    const cleanMates = new Map(
+      h.m.order.filter((p) => p !== p0).map((p) => [p.playerId, { perfect: true, leaked: [] }]),
+    );
+    const leakingSelfAndMate = new Map([
+      [p0.playerId, { perfect: false, leaked: [{ enemyKey: 'enemy_1001_liskam' }] }],
+      ...h.m.order.filter((p) => p !== p0).map((p) => [p.playerId, { perfect: false, leaked: [{ enemyKey: 'enemy_1001_liskam' }] }]),
+    ]);
+
+    // Base guards: price <= 6, curLv !== target - 1, nextLv < 4 never hold.
+    h.m.lastResults = leakingSelfAndMate;
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 6, effRole: 'anchor' }), false);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 2, nextLv: 3, target: 3, eliteCount: 0, price: 9, effRole: 'anchor' }), false);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 5, eliteCount: 0, price: 9, effRole: 'anchor' }), false);
+
+    // 1) eco1c: lp <= 14 && eliteCount < 2
+    p0.lp = 14;
+    p0.funds = 20;
+    h.m.lastResults = cleanMates;
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'hyper' }), true);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 8, effRole: 'hyper' }), false);
+
+    // 2) R7 0-elite L4 trap: effRole === 'anchor' && nextLv === 4 && eliteCount === 0 && funds - price < 4
+    p0.lp = 25;
+    p0.funds = 11; // 11 - 8 = 3 < 4
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 8, effRole: 'anchor' }), true);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 8, effRole: 'hyper' }), false);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'anchor' }), false);
+    p0.funds = 12; // 12 - 8 = 4 >= 4
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 8, effRole: 'anchor' }), false);
+
+    // 3) Leaking teammate-risk anchor: effRole === 'anchor' && !isSolo && teammateMayLeak && leakedLastRound && eliteCount < 2 && lp <= 20
+    p0.lp = 20;
+    p0.funds = 20;
+    h.m.lastResults = leakingSelfAndMate;
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 4, nextLv: 5, target: 5, eliteCount: 1, price: 8, effRole: 'anchor' }), true);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 4, nextLv: 5, target: 5, eliteCount: 2, price: 8, effRole: 'anchor' }), false);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 4, nextLv: 5, target: 5, eliteCount: 1, price: 8, effRole: 'hyper' }), false);
+    p0.lp = 21;
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 4, nextLv: 5, target: 5, eliteCount: 1, price: 8, effRole: 'anchor' }), false);
+
+    // Wired into both prtsCurveLevelPrice and prtsLevelWant (R7 0-elite anchor with funds 11, price 8).
+    p0.lp = 25;
+    p0.funds = 11;
+    p0.shop.upgradePrice = 8;
+    h.m.lastResults = cleanMates;
+    field(plainTier(2).slice(0, 6));
+    setShop([]);
+    prtsState(p0).fillRound = h.m.round;
+    assert.equal(prtsCurveLevelPrice(h.m, p0, { role: 'anchor' }), 0, 'prtsCurveLevelPrice holds R7 0-elite L4 trap');
+    assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), -1, 'prtsLevelWant holds R7 0-elite L4 trap');
+    p0.funds = 12;
+    assert.equal(prtsCurveLevelPrice(h.m, p0, { role: 'anchor' }), 8, 'funds - price === 4 unlocks curve price');
+    assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), 8, 'funds - price === 4 unlocks prtsLevelWant');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('AN1: board-first gate holds anchor level-up on r >= 6 when teammateMayLeak and ownedN < deployCap', () => {
+  const { h, p0, setShop, field, plainTier } = makeSeat(42054, { round: 7, level: 3, funds: 16, lp: 25, role: 'anchor' });
+  try {
+    const cleanMates = new Map(
+      h.m.order.filter((p) => p !== p0).map((p) => [p.playerId, { perfect: true, leaked: [] }]),
+    );
+    const leakingMate = new Map(
+      h.m.order.filter((p) => p !== p0).map((p, idx) => [
+        p.playerId,
+        idx === 0 ? { perfect: false, leaked: [{ enemyKey: 'enemy_1001_liskam' }] } : { perfect: true, leaked: [] },
+      ]),
+    );
+    p0.shop.upgradePrice = 6;
+    setShop([]);
+    const units = plainTier(2).slice(0, p0.deployCap);
+    assert.ok(units.length === p0.deployCap && p0.deployCap >= 7, 'gathered full deployCap units');
+    field(units.slice(0, 6));
+
+    // Teammate leaking, anchor under deployCap (6 < 8) on R7: must hold (do not bypass with || r >= 6).
+    h.m.lastResults = leakingMate;
+    assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), -1, 'leaking teammate holds anchor level-up below deployCap on R7');
+
+    // Hyper seat on same board is not gated.
+    assert.equal(prtsLevelWant(h.m, p0, { role: 'hyper' }), 6, 'hyper seat bypasses anchor board-first gate');
+
+    // Clean teammates release the gate even below deployCap.
+    h.m.lastResults = cleanMates;
+    assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), 6, 'clean teammates allow anchor level-up on R7');
+
+    // Full board (ownedN >= deployCap) releases the gate even when a teammate leaks.
+    h.m.lastResults = leakingMate;
+    field(units.slice(6));
+    assert.equal(p0.allChess().length, p0.deployCap);
+    assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), 6, 'full board unlocks anchor level-up despite leaking teammate');
+  } finally {
+    h.m.dispose();
   }
 });

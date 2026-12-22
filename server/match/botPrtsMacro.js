@@ -9,9 +9,10 @@ import { modZOf } from '../../shared/modZ.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { planOf } from './aiPlan.js';
 import { pieceBonds } from './bondsMeta.js';
-import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
+import { allianceRow, obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { prtsBandFactor, prtsBandWorth } from './botPrtsDraft.js';
 import { engineOpportunity } from './botPrtsEngine.js';
+import { prtsLeakedLastRound, prtsTeammateMayLeak } from './botPrtsLeakSignal.js';
 import { prtsBountyKillChance } from './botPrtsOdds.js';
 import {
   bandHyperAffinity,
@@ -1284,6 +1285,58 @@ function secondDetailOf(round, read) {
   return { round, rows, core: { id: read.centerpiece?.focus ?? null, boss: proj ? r1(proj.boss) : null } };
 }
 
+const ANCHOR_CORE_PROFILE_CACHE = new WeakMap();
+
+/**
+ * Cached per-`gd` structural profile for an alliance's early anchor suitability (`AN2`, `AN5`):
+ * - `earlyMembers`: count of unique visible non-golden non-DIY T1-T3 member bases.
+ * - `earlyBlockers`: count of those T1-T3 bases that are melee (`MELEE` or `ALL`) with `blockCnt >= 2`.
+ * - `allCombatItemGated`: true when `allianceRow(bondId)` defines >= 1 tier-1 non-economy effect and every such
+ *   effect requires `condition.type === 'carriesItem'`.
+ */
+export function anchorCoreProfile(gd, bondId) {
+  if (!gd || !bondId) {
+    return { earlyBlockers: 0, earlyMembers: 0, allCombatItemGated: false };
+  }
+  let byBond = ANCHOR_CORE_PROFILE_CACHE.get(gd);
+  if (!byBond) {
+    byBond = new Map();
+    ANCHOR_CORE_PROFILE_CACHE.set(gd, byBond);
+  }
+  const cached = byBond.get(bondId);
+  if (cached) return cached;
+
+  const bond = gd.bond?.(bondId);
+  const seenBases = new Set();
+  let earlyMembers = 0;
+  let earlyBlockers = 0;
+  for (const id of bond?.members || []) {
+    const rec = gd.chess?.(id);
+    if (!rec || !rec.visible || gd.isGolden(id) || rec.isGolden || rec.isDiy || rec.isHidden || rec.diyFor) {
+      continue;
+    }
+    const tier = gd.tierOf(id) || 1;
+    if (tier < 1 || tier > 3) continue;
+    const base = gd.baseIdOf(id);
+    if (seenBases.has(base)) continue;
+    seenBases.add(base);
+    earlyMembers++;
+    if ((rec.position === 'MELEE' || rec.position === 'ALL') && (rec.stats?.blockCnt ?? 0) >= 2) {
+      earlyBlockers++;
+    }
+  }
+
+  const t1Combat = (allianceRow(bondId)?.effects || []).filter(
+    (e) => e.tier === 1 && e.reach !== 'economy',
+  );
+  const allCombatItemGated = t1Combat.length > 0
+    && t1Combat.every((e) => e.condition?.type === 'carriesItem');
+
+  const prof = Object.freeze({ earlyBlockers, earlyMembers, allCombatItemGated });
+  byBond.set(bondId, prof);
+  return prof;
+}
+
 /**
  * The seat's own round plan: its focus bond and second alliances (ps.botStrategyState.prts `focus`, `seconds` best
  * first and `second` the first of them, which every PRTS decision reads through prtsSecondList / isPrtsSecond) and the
@@ -1312,6 +1365,10 @@ export function buildPrtsRoundPlan(m, ps) {
   let focus = bandCore ?? (soloKjerag ? KJERAG_BOND : null);
   if (!focus) {
     const prevFocus = st.focus ?? null;
+    const isEarlyAnchor = designatedPrtsRole(m, ps) === 'anchor' && m.round <= 6;
+    const equippedItems = isEarlyAnchor
+      ? ps.allChess().reduce((sum, p) => sum + (p?.items?.length || 0), 0)
+      : 0;
     let bestFocusScore = -Infinity;
     for (const id of gd.bondIds) {
       const bond = gd.bond(id);
@@ -1320,11 +1377,26 @@ export function buildPrtsRoundPlan(m, ps) {
       const reach = poolReachCount(m, gd, id, owned.bases, Math.min(6, ps.shop.level + 2));
       const layers = ps.layers?.[id] || 0;
       const lockedPrev = id === prevFocus && (m.round >= 7 && (ownedCount >= 3 || layers >= 35));
-      const lockBonus = lockedPrev ? 120 : (id === prevFocus ? (ownedCount >= 3 || layers >= 25 ? 60 : 12) : 0);
+      const prof = isEarlyAnchor && !lockedPrev ? anchorCoreProfile(gd, id) : null;
+      const itemGatedEarly = !!(prof?.allCombatItemGated && equippedItems < 2 && ownedCount < 4);
+      let lockBonus = 0;
+      if (lockedPrev) {
+        lockBonus = 120;
+      } else if (id === prevFocus) {
+        if (ownedCount >= 3 || layers >= 25) {
+          lockBonus = itemGatedEarly && layers < 25 ? 12 : 60;
+        } else {
+          lockBonus = 12;
+        }
+      }
+      const anchorFrontlineBonus = prof
+        ? prof.earlyBlockers * 3 + Math.max(0, prof.earlyMembers - 4) * 2
+        : 0;
+      const anchorItemPenalty = itemGatedEarly ? 18 : 0;
       const diySynergy = diyBonds.has(id) ? 5 : 0;
       const conflictPenalty = mateClaims.has(id) && !lockedPrev ? 38 : 0;
       const score = ownedCount * 12 + Math.min(6, reach) * 1.5 + Math.min(90, layers * 0.6)
-        + lockBonus + diySynergy - conflictPenalty;
+        + lockBonus + diySynergy + anchorFrontlineBonus - conflictPenalty - anchorItemPenalty;
       if (score > bestFocusScore) {
         bestFocusScore = score;
         focus = id;
@@ -1435,6 +1507,32 @@ export function fundsReserveOf(m, ps) {
 }
 
 /**
+ * Shared stabilize hold check (`AN1` + `eco1c`): true when an expensive paid upgrade (`price > 6`) reaching shop
+ * level 4+ on the role curve should wait for the board to stabilize:
+ * 1. `eco1c`: `lp <= 14 && eliteCount < 2`.
+ * 2. R7 `0`-elite L4 trap: `effRole === 'anchor' && nextLv === 4 && eliteCount === 0 && funds - price < 4`.
+ * 3. Leaking teammate-risk anchor: `effRole === 'anchor' && !isSolo && teammateMayLeak && leakedLastRound
+ *    && eliteCount < 2 && lp <= 20`.
+ */
+export function prtsStabilizeHold(m, ps, { curLv, nextLv, target, eliteCount, price, effRole }) {
+  if (!(nextLv >= 4 && curLv === target - 1 && price > 6)) return false;
+  const lp = ps.lp ?? 0;
+  if (lp <= 14 && eliteCount < 2) return true;
+  if (effRole === 'anchor' && nextLv === 4 && eliteCount === 0 && ps.funds - price < 4) return true;
+  if (
+    effRole === 'anchor'
+    && !m.isSolo
+    && eliteCount < 2
+    && lp <= 20
+    && prtsTeammateMayLeak(m, ps)
+    && prtsLeakedLastRound(m, ps)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Row 6o: the price of the paid level-up her level rules take this prep, or 0: one that prtsLevelWant takes now, or the
  * curve's step (below the role's target for this round, not bleeding weak, below shop level 6, within the hyper seat's
  * cap) whose full-board gate the prep's buys may still meet. From the fill pass (botPrtsEconomy.js prtsFillBuySteps
@@ -1464,7 +1562,14 @@ export function prtsCurveLevelPrice(m, ps, { role = null } = {}) {
   const engineLv = engineLevelTarget(m, ps);
   const target = Math.max(targets[Math.min(targets.length - 1, r)], engineLv);
   const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
-  const bleedingOnCurve = curLv + 1 >= 4 && curLv === target - 1 && (ps.lp ?? 0) <= 14 && eliteCount < 2 && price > 6;
+  const bleedingOnCurve = prtsStabilizeHold(m, ps, {
+    curLv,
+    nextLv: curLv + 1,
+    target,
+    eliteCount,
+    price,
+    effRole,
+  });
   return !bleedingOnCurve && curLv < target ? price : 0;
 }
 
@@ -1536,7 +1641,10 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
     const target = targets[Math.min(targets.length - 1, r)];
     const nextTarget = targets[Math.min(targets.length - 1, r + 1)];
     const ownedN = ps.allChess().length;
-    const boardReady = ownedN >= (r <= 4 ? ps.deployCap : Math.min(ps.deployCap, 6));
+    const needFullBoard = effRole === 'anchor' && !m.isSolo && r >= 5 && r <= 10 && prtsTeammateMayLeak(m, ps);
+    const boardReady = needFullBoard
+      ? ownedN >= ps.deployCap
+      : ownedN >= (r <= 4 ? ps.deployCap : Math.min(ps.deployCap, 6));
     const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
 
     if (nextLv === 6) {
@@ -1598,12 +1706,19 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
       // row 6o: when the spending plan weighed this level-up against a specific live-shop buy and rejected it,
       // do not override that decision before the spare pass
       if (!spare && decidedHere && !choice.kept) return -1;
-      const bleedingOnCurve = nextLv >= 4 && curLv === target - 1 && (ps.lp ?? 0) <= 14 && eliteCount < 2 && price > 6;
+      const bleedingOnCurve = prtsStabilizeHold(m, ps, {
+        curLv,
+        nextLv,
+        target,
+        eliteCount,
+        price,
+        effRole,
+      });
       let want = false;
       if (!bleedingOnCurve && decidedHere && choice.kept && curLv < Math.max(target, engineLevelTarget(m, ps))) {
         want = true;
       }
-      if (!want && !bleedingOnCurve && curLv < target && (boardReady || r >= 6)) want = true;
+      if (!want && !bleedingOnCurve && curLv < target && (boardReady || (!needFullBoard && r >= 6))) want = true;
       // row 8d: her re-trigger engine's operator first shows at a higher shop level (engineLevelTarget, reserve kept)
       if (!want && !bleedingOnCurve && curLv < engineLevelTarget(m, ps) && ps.funds >= price + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
