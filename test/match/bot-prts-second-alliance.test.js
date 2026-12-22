@@ -17,7 +17,9 @@ import path from 'node:path';
 
 import { FIELD, canPlace, placeClass, tileKey } from '../../server/match/board.js';
 import { allianceRow } from '../../server/match/botPrtsAllianceTable.js';
+import { scoreForesightSlot } from '../../server/match/botPrtsForesight.js';
 import { buildPrtsRoundPlan, ownedBandSummary, prtsState } from '../../server/match/botPrtsMacro.js';
+import { ANCHOR_POLICY, HYPER_POLICY } from '../../server/match/botPrtsPolicy.js';
 import {
   PROBE_BATTLES_PER_PREP,
   prtsProbeBattles,
@@ -1273,5 +1275,48 @@ test('Slice 4b: Hyper economy buckets, inactive Yan repeat valuation, cheapest t
   } finally {
     anchorBase.h.m.dispose();
     anchorProv.h.m.dispose();
+  }
+});
+
+test('Slice 5a + Bucket 1: Hyper foresight pieces #1/#2 >= 92 vs Anchor 0, and Anchor prefersCheaperEconomyCommit === false', () => {
+  const s = seat(777, 'yanShip', { role: 'hyper' });
+  try {
+    const { m, gd, p0 } = s;
+    m.round = 6;
+    const invOp = (gd.bond('investShip')?.members || []).find((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
+    assert.ok(invOp, 'found investShip member');
+    const slot = { kind: 'chess', id: invOp, basePrice: gd.chessPrice(invOp) };
+    const hyperRead = scoreForesightSlot(m, p0, gd, slot, {
+      role: 'hyper',
+      focus: 'yanShip',
+      ownedCounts: new Map(),
+      ownedInvestBases: new Set(),
+      ownedSwire304: 0,
+    });
+    const anchorRead = scoreForesightSlot(m, p0, gd, slot, {
+      role: 'anchor',
+      focus: 'yanShip',
+      ownedCounts: new Map(),
+      ownedInvestBases: new Set(),
+      ownedSwire304: 0,
+    });
+    assert.ok(hyperRead && hyperRead.score >= 92, `expected Hyper piece #1 score >= 92, got ${hyperRead?.score}`);
+    assert.equal(anchorRead, null, 'Anchor must not override unowned engine piece #1 as a snipe');
+
+    const secondBase = (gd.bond('investShip')?.members || [])
+      .map((id) => gd.baseIdOf(id))
+      .find((b) => b !== gd.baseIdOf(invOp));
+    const hyperRead2 = scoreForesightSlot(m, p0, gd, slot, {
+      role: 'hyper',
+      focus: 'yanShip',
+      ownedCounts: new Map(),
+      ownedInvestBases: new Set([secondBase]),
+      ownedSwire304: 0,
+    });
+    assert.ok(hyperRead2 && hyperRead2.score >= 92, `expected Hyper piece #2 score >= 92, got ${hyperRead2?.score}`);
+    assert.equal(HYPER_POLICY.prefersCheaperEconomyCommit(m, p0), true);
+    assert.equal(ANCHOR_POLICY.prefersCheaperEconomyCommit(m, p0), false);
+  } finally {
+    s.h.m.dispose();
   }
 });

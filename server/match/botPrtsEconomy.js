@@ -92,6 +92,7 @@ import {
   prtsUsePager,
 } from './botPrtsPager.js';
 import {
+  prtsDesignatedPolicy,
   prtsEffectivePolicy,
   prtsPolicyForRole,
 } from './botPrtsPolicy.js';
@@ -100,15 +101,10 @@ import {
   CIVILIGHT_BASE,
   CUSTOM_KEEP_TIER,
   customKeepUids,
-  designatedPrtsRole,
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   INES_BASE,
-  investorKeepUids,
-  investorOfferPick,
-  investorShopPick,
-  isAssemblingInvestor,
   isCustomKeepId,
   isSaleLocked,
   MOUNTAIN_BASE,
@@ -1411,7 +1407,7 @@ function promoteHigherTierUnits(m, ps, ctx, best, standalone, scoreOpts, call = 
     if (tr) finishPromoteTrace(trace, tr, best.set, [], !m.wave ? 'no wave' : best.bench.length ? 'boss round' : 'empty bench');
     return best;
   }
-  const keepUids = investorKeepUids(m, ps);
+  const keepUids = prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps);
   const hyperFarm = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps);
   let set = best.set.slice();
   let bench = best.bench.slice();
@@ -2035,7 +2031,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
   let worst = null;
   let worstScore = Infinity;
   const candidates = handOnly ? ps.hand : [...(ps.temp || []), ...ps.hand];
-  const investorKeep = investorKeepUids(m, ps);
+  const investorKeep = prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps);
   const pagerKeep = pagerKeepUids(m, ps);
 
   for (const piece of candidates) {
@@ -2420,12 +2416,21 @@ export function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps), chosenUids = 
  */
 export function buyInvestorMembersFirst(m, ps, { reserve = 0, hold = null } = {}) {
   if (!ps?.shop?.slots) return 0;
+  const policy = prtsDesignatedPolicy(m, ps);
   let bought = 0;
   // each purchase adds a member base the seat did not own, so the shop's slot count bounds the loop
   for (let guard = 0; guard < ps.shop.slots.length; guard++) {
-    const pick = investorShopPick(m, ps, { reserve });
+    const pick = policy.assemblyShopPick(m, ps, { reserve });
     if (pick < 0) break;
-    if (hold && ps.funds - ps.priceOf(ps.shop.slots[pick]) < hold(pick)) break;
+    if (hold) {
+      if (policy.shouldBypassHoldForEnginePick(m, ps)) {
+        const plan = prtsCurrentPlan(m, ps);
+        const levelHold = plan?.level?.kept ? (plan.level.price || 0) : 0;
+        if (ps.funds - ps.priceOf(ps.shop.slots[pick]) < Math.max(reserve, levelHold)) break;
+      } else if (ps.funds - ps.priceOf(ps.shop.slots[pick]) < hold(pick)) {
+        break;
+      }
+    }
     if (freeSlot(ps.hand) < 0 && !makePrtsHandRoom(m, ps)) break;
     if (!buyMissingInvestorMember(m, ps, { reserve })) break;
     bought++;
@@ -2481,10 +2486,12 @@ const LEGACY_SPEND_DOWN_REFRESHES = 4;
  * refresh and after the last. Returns false (nothing done) for every other seat, which keeps its own spend-down.
  */
 export function prtsInvestorSpendDown(m, ps) {
-  if (!ps || !isAssemblingInvestor(m, ps, designatedPrtsRole(m, ps))) return false;
+  if (!ps || !prtsDesignatedPolicy(m, ps).wantsEngineSpendDown(m, ps)) return false;
   const gd = gdOf(m, ps);
   if (gd.leftoverKeptBands?.includes(ps.bandId)) return false;
   const reserve = fundsReserveOf(m, ps);
+  const maxPaid = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).maxPaidRefreshesForRound(m, ps, gd);
+  let paidRefreshes = 0;
   for (let guard = 0; guard < LEGACY_SPEND_DOWN_REFRESHES; guard++) {
     buyInvestorMembersFirst(m, ps, { reserve });
     if (ps.shop.frozen || ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
@@ -2492,7 +2499,9 @@ export function prtsInvestorSpendDown(m, ps) {
       break;
     }
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+    if (cost > 0 && paidRefreshes >= maxPaid) break;
     if (ps.funds < cost || (cost === 0 && guard > 0) || !tryAction(() => ps.refresh())) break;
+    if (cost > 0) paidRefreshes++;
     prtsTakeOffers(m, ps);
   }
   buyInvestorMembersFirst(m, ps, { reserve });
@@ -2516,7 +2525,6 @@ export function prtsInvestorSpendDown(m, ps) {
 export function prtsOfferPick(m, ps, offer, ctx, { offerAt = null } = {}) {
   const gd = ctx.gd;
   const focus = ctx.focus;
-  const ownEffect = gd.band(ps.bandId)?.effectRef ?? ps.bandId;
   const boardUnits = m.round >= 8 ? [...ps.board.values()].filter((p) => p?.kind === 'chess') : null;
   const baseNnue = boardUnits ? nnueScoreBoard(m, ps, boardUnits).value : 0;
   let best = -1;
@@ -2534,7 +2542,7 @@ export function prtsOfferPick(m, ps, offer, ctx, { offerAt = null } = {}) {
       else if (effKey === 'use_equip_upgrade_char' || effKey === 'equip_round_start_upgrade_char') sc = 50;
       else if (effKey === 'use_equip_reward_char_chess') sc = 35;
       else if (effKey === 'use_equip_reward_special_goods_char_chess') sc = 30;
-      else if (rec?.giveBondId && rec.giveBondId === focus && ownEffect !== 'band_cannot') sc = 32;
+      else if (rec?.giveBondId && rec.giveBondId === focus && !gd.leftoverKeptBands?.includes(ps.bandId)) sc = 32;
       else sc = 10 + (gd.tierOf(slot.id) || 1) * 5;
     } else {
       sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt });
@@ -2569,7 +2577,7 @@ export function prtsOfferPick(m, ps, offer, ctx, { offerAt = null } = {}) {
 
   // the hyper seat assembling Investor takes a member it does not own yet over the scored pick, and so does the
   // solo Jessica seat assembling Kjerag (botPrtsPager.js pagerOfferPick)
-  const investorPick = investorOfferPick(m, ps, offer);
+  const investorPick = prtsDesignatedPolicy(m, ps).assemblyOfferPick(m, ps, offer);
   const pagerPick = pagerOfferPick(m, ps, offer);
   if (investorPick >= 0) best = investorPick;
   else if (pagerPick >= 0) best = pagerPick;
@@ -2758,7 +2766,7 @@ export function prtsSellJunk(m, ps) {
 
   const keep = [];
   const disposable = [];
-  const investorKeep = investorKeepUids(m, ps);
+  const investorKeep = prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps);
 
   for (const piece of bench) {
     if (!piece || piece.kind !== 'chess' || chosenSet.has(piece.uid) || investorKeep.has(piece.uid)) continue;
@@ -3327,7 +3335,9 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
   const handFree = countFree(ps.hand);
   const free = Math.max(0, ps.shop.freeRefreshes || 0);
   const refreshPrice = Math.max(1, gd.refreshPrice ?? 1);
-  const reach = free + Math.floor(Math.max(0, budget) / refreshPrice);
+  const maxPaid = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).maxPaidRefreshesForRound(m, ps, gd);
+  const paidReach = maxPaid <= 0 ? 0 : Math.min(maxPaid, Math.floor(Math.max(0, budget) / refreshPrice));
+  const reach = free + paidReach;
   const capped = Math.min(PLAN_MAX_DEPTH, maxDepth);
   const depth = Math.max(0, Math.min(capped, reach, shops ? shops.length : capped));
   const minBuyScore = full ? 6 : 2;
@@ -3846,6 +3856,10 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
   let memo = null;
   const cachedModel = fieldModel(m, ps);
   const reserve = fundsReserveOf(m, ps);
+  const maxPaidRefreshes = Math.min(
+    maxRefreshes,
+    prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).maxPaidRefreshesForRound(m, ps, gd),
+  );
   // row 6o: the paths before the plan's own buy leave the funds the spending plan holds (prtsPlanHold)
   const planHold = prtsPlanHoldFn(m, ps, { foresight });
 
@@ -3897,7 +3911,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     // 3) leaves the funds it holds (`hold`), and the item lines it chose are bought by step 3 on the plan's carrier.
     // (prtsCurrentPlan: the plan of this state, which the paths' hold reads too; its inputs are this loop's)
     const evalOpts = { fillOnly, reserve, boardFull, cur };
-    const remRefreshes = Math.max(0, maxRefreshes - paidRefreshes) + Math.max(0, ps.shop.freeRefreshes || 0);
+    const remRefreshes = Math.max(0, maxPaidRefreshes - paidRefreshes) + Math.max(0, ps.shop.freeRefreshes || 0);
     const maxDepth = !fillOnly && remRefreshes < PLAN_MAX_DEPTH ? remRefreshes : null;
     const plan = foresight
       ? prtsCurrentPlan(m, ps, { foresight: true, ctx, cur, ...(maxDepth != null ? { maxDepth } : {}) })
@@ -4033,7 +4047,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
 
     const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     const rollBuffer = refreshCost > 0 ? Math.max(2, reserve) : reserve;
-    const canPaidRefresh = !fillOnly && paidRefreshes < maxRefreshes
+    const canPaidRefresh = !fillOnly && paidRefreshes < maxPaidRefreshes
       && ps.funds >= refreshCost + rollBuffer;
     const minBuyScore = boardFull ? 6 : 2;
     let shouldBuy = bestSlot >= 0 && bestScore >= minBuyScore;
@@ -4095,15 +4109,16 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
       continue;
     }
 
-    if (bandRigged && ps.funds >= refreshCost + 2 + reserve) {
+    const canTakePaid = refreshCost === 0 || paidRefreshes < maxPaidRefreshes;
+    if (bandRigged && canTakePaid && ps.funds >= refreshCost + 2 + reserve) {
       if (!tryAction(() => ps.refresh())) return;
-      paidRefreshes++;
+      if (refreshCost > 0) paidRefreshes++;
       continue;
     }
 
-    if (!fillOnly && refreshLayerGain >= 2 && ps.funds >= refreshCost + 2 + reserve) {
+    if (!fillOnly && canTakePaid && refreshLayerGain >= 2 && ps.funds >= refreshCost + 2 + reserve) {
       if (!tryAction(() => ps.refresh())) return;
-      paidRefreshes++;
+      if (refreshCost > 0) paidRefreshes++;
       continue;
     }
 
@@ -4132,6 +4147,8 @@ export function prtsSpendDown(m, ps, { foresight = true } = {}) {
   const cachedModel = fieldModel(m, ps);
 
   const reserve = fundsReserveOf(m, ps);
+  const maxPaidRefreshes = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).maxPaidRefreshesForRound(m, ps, gd);
+  let paidRefreshes = 0;
   // row 6o: each pass asks the spending plan first; the purchases before its own buy leave the funds it holds
   const planHold = prtsPlanHoldFn(m, ps, { foresight });
   for (let guard = 0; guard < 10; guard++) {
@@ -4191,7 +4208,7 @@ export function prtsSpendDown(m, ps, { foresight = true } = {}) {
     if (ps.shop.frozen || holdsWanted) break;
 
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-    if (cost > 0 && prtsHandStuck(m, ps)) break;
+    if (cost > 0 && (prtsHandStuck(m, ps) || paidRefreshes >= maxPaidRefreshes)) break;
     // rows 6b / 6o: a refresh needs a target the next shops show (the spending plan above, items included through the
     // snipe list and its item lines); without foresight it must leave at least the cheapest card's fund
     if (plan) {
@@ -4200,6 +4217,7 @@ export function prtsSpendDown(m, ps, { foresight = true } = {}) {
       break;
     }
     if (ps.funds < cost || !tryAction(() => ps.refresh())) break;
+    if (cost > 0) paidRefreshes++;
   }
   bankLeftoverWithCoin(m, ps);
 }
@@ -4417,7 +4435,7 @@ export function prtsMaybeFreeze(m, ps) {
   };
 
   // the Investor member the assembling hyper seat would buy at any price, frozen when it cannot pay it
-  const investorIdx = investorShopPick(m, ps, { reserve: -Infinity });
+  const investorIdx = prtsDesignatedPolicy(m, ps).assemblyShopPick(m, ps, { reserve: -Infinity });
   const investorSlot = investorIdx >= 0 ? ps.shop.slots[investorIdx] : null;
   if (investorSlot && ps.priceOf(investorSlot) > ps.funds - fundsReserveOf(m, ps) && worth(investorSlot)) {
     freezeFor([investorSlot.id]);
@@ -4520,12 +4538,14 @@ export function prtsInvestorTradeLoop(m, ps, { maxSteps = 6, postBuy = false, ho
       });
       if (bestIdx < 0) {
         const refreshCost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
+        const maxPaid = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).maxPaidRefreshesForRound(m, ps, gd);
         const maxHcRefreshes = postBuy
           ? (pushUrgent ? 3 : 2)
           : (curLayers >= hcTarget - 100 ? 2 : 1);
         const refMinFunds = postBuy ? refreshCost + reserve + 3 : refreshCost + reserve + 7;
         const refFloor = postBuy ? hcTarget - 220 : hcTarget - 260;
         if (curLayers >= refFloor && hcRefreshes < maxHcRefreshes
+          && (refreshCost === 0 || hcRefreshes < maxPaid)
           && ps.funds >= refMinFunds && tryAction(() => ps.refresh())) {
           hcRefreshes++;
           continue;
@@ -4749,7 +4769,7 @@ export function protectZeroTouchSustain(m, ps) {
  */
 export function protectInvestorMembers(m, ps) {
   if (!ps) return 0;
-  const keep = investorKeepUids(m, ps);
+  const keep = prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps);
   if (!keep.size) return 0;
   const uids = ensureAdvisorUids(m, ps);
   let added = 0;

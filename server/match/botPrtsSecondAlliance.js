@@ -1831,11 +1831,14 @@ export function secondAllianceWorth(m, ps, cp, bondId, { ctx = null, env = null,
       if (!need) break;
     }
     if (reads.length) {
-      const betterRead = (a, b) => {
-        if (!b.late !== !a.late) return !b.late ? b : a;
-        if (Math.abs(b.worth - a.worth) > 1e-9) return b.worth > a.worth ? b : a;
-        return (b.parts?.commit ?? Infinity) < (a.parts?.commit ?? Infinity) ? b : a;
-      };
+      const preferCheaperCommit = prtsDesignatedPolicy(m, ps).prefersCheaperEconomyCommit(m, ps);
+      const betterRead = preferCheaperCommit
+        ? (a, b) => {
+          if (!b.late !== !a.late) return !b.late ? b : a;
+          if (Math.abs(b.worth - a.worth) > 1e-9) return b.worth > a.worth ? b : a;
+          return (b.parts?.commit ?? Infinity) < (a.parts?.commit ?? Infinity) ? b : a;
+        }
+        : (a, b) => (b.worth > a.worth ? b : a);
       out.options.push(reads.reduce(betterRead));
     }
   });

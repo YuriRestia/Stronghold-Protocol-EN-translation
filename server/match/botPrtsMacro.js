@@ -22,7 +22,6 @@ import {
 import {
   bandHyperAffinity,
   CUSTOM_KEEP_TIER,
-  designatedPrtsRole,
   HYPER_BAND_ORDER,
   isCarrySuited,
   isHyperLeaningBand,
@@ -656,7 +655,7 @@ export function collectPublicTeammateClaims(m, ps, gd) {
         claimed.add(bondId);
       }
     }
-    const mateIsHyper = designatedPrtsRole(m, mate) === 'hyper';
+    const mateIsHyper = prtsDesignatedPolicy(m, mate).isPrimaryCarryRole();
     for (const bondId of gd.bondIds) {
       const bond = gd.bond(bondId);
       if (!bond?.isCore || isBondBlocked(m, gd, bondId) || ownBandBonds.has(bondId)) continue;
@@ -1509,6 +1508,12 @@ export function buildPrtsRoundPlan(m, ps) {
   const focusOwned = focus ? (owned.counts.get(focus) || 0) : 0;
   if (m.round >= 5 && focusOwned >= 3) {
     for (const id of seconds) bonds.push(Object.freeze({ id, priority: 2 }));
+  } else if (
+    prtsDesignatedPolicy(m, ps).includePinnedEngineInPlan(m, ps)
+    && engineBond
+    && seconds[0] === engineBond
+  ) {
+    bonds.push(Object.freeze({ id: engineBond, priority: 2 }));
   }
 
   const keepSet = new Set();
@@ -1559,7 +1564,7 @@ export function fundsReserveOf(m, ps) {
   const cap = Number.isFinite(rawCap) && rawCap > 0 ? rawCap : 5;
   // data/bands.json coin_carry_over is { capital: 5, interest: 1, max: 1 }: interest caps at 1g total,
   // so reserving 2x capital in R4-R6 froze dead cash with zero extra interest (sweep 50857179217).
-  return cap;
+  return prtsEffectivePolicy(m, ps).fundsReserve(m, ps, gd, cap);
 }
 
 /**

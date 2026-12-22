@@ -21,7 +21,7 @@
 //
 // Pure ESM (browser Worker safe): no Node APIs.
 
-import { designatedPrtsRole } from './botPrtsRoles.js';
+import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
 
 /** The seat field of the forecast (a `_bot*` field: it travels with the bot's memo and in every snapshot). */
 export const LEAK_SIGNAL_FIELD = '_botLeakSignal';
@@ -87,7 +87,7 @@ function teammatesOf(m, ps) {
  */
 export function prtsAnchorsQuiet(m, ps) {
   return teammatesOf(m, ps)
-    .filter((p) => designatedPrtsRole(m, p) !== 'hyper')
+    .filter((p) => !prtsDesignatedPolicy(m, p).isPrimaryCarryRole())
     .every((p) => !prtsMateMayLeak(m, ps, p));
 }
 

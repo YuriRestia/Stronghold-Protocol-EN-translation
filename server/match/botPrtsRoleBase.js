@@ -445,6 +445,111 @@ export class PrtsRoleBase {
   }
 
   /**
+   * Shop slot index for assembling this role's engine alliance, or -1.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _opts
+   * @returns {number}
+   */
+  assemblyShopPick(_m, _ps, _opts) {
+    return -1;
+  }
+
+  /**
+   * Offer option index for assembling this role's engine alliance, or -1.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _offer
+   * @returns {number}
+   */
+  assemblyOfferPick(_m, _ps, _offer) {
+    return -1;
+  }
+
+  /**
+   * Uids kept from selling while assembling this role's engine alliance.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {Set<number>}
+   */
+  assemblyKeepUids(_m, _ps) {
+    return new Set();
+  }
+
+  /**
+   * True when this role uses the engine-assembly spend-down loop.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  wantsEngineSpendDown(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when buying an unowned engine piece bypasses refresh/generic buy holds
+   * (while still respecting a kept level-up hold).
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  shouldBypassHoldForEnginePick(_m, _ps, _ctx) {
+    return false;
+  }
+
+  /**
+   * True when this role keeps its pinned engine bond in `plan.bonds` from R5+ even below 3 focus pieces.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  includePinnedEngineInPlan(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when equal-worth second-alliance reads break ties by `!late` and lower `parts.commit`.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  prefersCheaperEconomyCommit(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * Role-specific reserve adjustment over the data-driven coin carry-over base reserve.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @param {number} baseReserve
+   * @returns {number}
+   */
+  fundsReserve(_m, _ps, _gd, baseReserve) {
+    return baseReserve;
+  }
+
+  /**
+   * Maximum paid shop refreshes allowed in the current round (Infinity = uncapped).
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @returns {number}
+   */
+  maxPaidRefreshesForRound(_m, _ps, _gd) {
+    return Infinity;
+  }
+
+  /**
+   * True when this role is a primary carry seat (e.g., hyper) for teammate claims and leak signals.
+   * @returns {boolean}
+   */
+  isPrimaryCarryRole() {
+    return false;
+  }
+
+  /**
    * True when a non-hyper seat may add the anchor `engine-cycle` planner branch.
    * @param {any} _m
    * @param {any} _ps

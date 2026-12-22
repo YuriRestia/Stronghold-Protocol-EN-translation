@@ -48,12 +48,11 @@ import { prtsEquip } from './botPrtsHumanItems.js';
 import { drainPerSecond, drainStackGain } from './botPrtsKnockouts.js';
 import { compareSupplyLines, stackSupplyPoints, SUPPLY_POINTS_CAP } from './botPrtsTraits.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
-import { prtsEffectivePolicy } from './botPrtsPolicy.js';
+import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   customKeepUids,
   EXECUTOR_ALTER_BASE,
   HYPER_FARM_ITEM_PREFIXES,
-  investorKeepUids,
   isHyperFarmItemId,
 } from './botPrtsRoles.js';
 
@@ -1343,7 +1342,7 @@ function sellOffYanMorphBringers(m, ps) {
   const keepMorphBringer = (!!focus && topBondThreshold(gd, focus) > ps.deployCap)
     || !!ps.bonds?.yanShip?.active;
   if (keepMorphBringer) return;
-  const investorKeep = investorKeepUids(m, ps);
+  const investorKeep = prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps);
   for (const p of ps.allChess()) {
     if (!p || p.kind !== 'chess' || gd.isGolden(p.id) || (p.items || []).length > 0) continue;
     if (planProtected(m, ps, p) || investorKeep.has(p.uid)) continue;

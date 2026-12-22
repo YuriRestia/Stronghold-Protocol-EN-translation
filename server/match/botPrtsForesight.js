@@ -30,10 +30,10 @@ import {
   PROJECTION_ENGINE_BASES,
   scoreCycleShopSlot,
 } from './botPrtsEngine.js';
+import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { prtsPolicyForRole } from './botPrtsPolicy.js';
 import {
   EXECUTOR_ALTER_BASE,
-  isBondBlockedSimple,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import { engineSnipeScore } from './botPrtsTraits.js';
@@ -293,14 +293,17 @@ export function scoreForesightSlot(m, ps, gd, slot, {
 
     const policy = prtsPolicyForRole(role);
     const extras = policy.scoreForesightExtras(m, ps, gd, slot, {
-      isInvestCompletion: !isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active
-        && bonds.includes('investShip') && ownedInvestBases
-        && !ownedInvestBases.has(base) && ownedInvestBases.size >= 2,
-      isSwireMergeHit: base === SWIRE_ALTER_BASE && m.round <= 11
-        && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'yanShip'))
-        && ownedSwire304 < 4 && merges,
-      isExecutorVisiHit: base === EXECUTOR_ALTER_BASE && !isBondBlockedSimple(m, gd, 'visiShip')
-        && (ps.layers?.visiShip || 0) < 150 && (owned === 0 || merges),
+      base,
+      bonds,
+      owned,
+      merges,
+      ownedInvestBases,
+      ownedSwire304,
+      engineBond: obtainRepeatAlliance(gd),
+      swireAlterBase: SWIRE_ALTER_BASE,
+      executorAlterBase: EXECUTOR_ALTER_BASE,
+      visiBond: 'visiShip',
+      yanBond: 'yanShip',
     });
 
     let score = 0;

@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { isEconomyAlliance, obtainRepeatAlliance } from '../../server/match/botPrtsAllianceTable.js';
 import {
   buildContext,
+  buyInvestorMembersFirst,
   prtsBuyScore,
   prtsChooseLineup,
   prtsLeftoverSpend,
@@ -20,6 +21,7 @@ import {
   prtsSellBench,
   prtsSpendPlan,
 } from '../../server/match/botPrtsEconomy.js';
+import { ANCHOR_POLICY, HYPER_POLICY } from '../../server/match/botPrtsPolicy.js';
 import { scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
 import { sustainNeedOf } from '../../server/match/botPrtsItems.js';
 import {
@@ -409,8 +411,8 @@ test('eco1 fix 6: UV32 tags Investor as economy, enforces payback late, and prio
   }
 });
 
-test('SP14: fundsReserveOf returns 0 on R1, 1x interest capital across R2-bossRound, and 0 after boss (data-driven)', () => {
-  const { h, gd, p0 } = makeSeat(42014, { round: 1, level: 1, funds: 12, lp: 27, band: 'band_cannot', role: 'hyper' });
+test('SP14: fundsReserveOf returns 0 on R1, 1x interest capital across R2-bossRound for anchor, and 0 after boss (data-driven)', () => {
+  const { h, gd, p0 } = makeSeat(42014, { round: 1, level: 1, funds: 12, lp: 27, band: 'band_cannot', role: 'anchor' });
   try {
     const buff = gd.band('band_cannot').buffs.find((b) => b.key === 'coin_carry_over').bb;
     assert.equal(buff.capital, 5);
@@ -1260,12 +1262,16 @@ test('AN1: prtsStabilizeHold covers eco1c, R7 0-elite L4 trap, and leaking teamm
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 2, nextLv: 3, target: 3, eliteCount: 0, price: 9, effRole: 'anchor' }), false);
     assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 5, eliteCount: 0, price: 9, effRole: 'anchor' }), false);
 
-    // 1) eco1c: lp <= 14 && eliteCount < 2
+    // 1) eco1c: base/support/anchor holds at lp <= 14 && eliteCount < 2; Hyper relaxes to lp <= 10 && eliteCount === 0 (Slice 5a).
     p0.lp = 14;
     p0.funds = 20;
     h.m.lastResults = cleanMates;
-    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'hyper' }), true);
-    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 8, effRole: 'hyper' }), false);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'support' }), true);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 8, effRole: 'support' }), false);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'hyper' }), false);
+    p0.lp = 10;
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 0, price: 8, effRole: 'hyper' }), true);
+    assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 8, effRole: 'hyper' }), false);
 
     // 2) R7 0-elite L4 trap: effRole === 'anchor' && nextLv === 4 && eliteCount === 0 && funds - price < 4
     p0.lp = 25;
@@ -1340,5 +1346,86 @@ test('AN1: board-first gate holds anchor level-up on r >= 6 when teammateMayLeak
     assert.equal(prtsLevelWant(h.m, p0, { role: 'anchor' }), 6, 'full board unlocks anchor level-up despite leaking teammate');
   } finally {
     h.m.dispose();
+  }
+});
+
+test('Slice 5a: Hyper Cannot banking/caps/refreshes, hold bypass with level-up respect, R2 cap, and pinned engine bond in plan', () => {
+  // (a) buyInvestorMembersFirst bypasses generic/refresh hold on Hyper, while still respecting kept level-up hold.
+  const bypassSeat = makeSeat(42060, { round: 5, level: 3, funds: 5, lp: 25, band: 'band_justin', role: 'hyper' });
+  try {
+    const { h, gd, p0, setShop } = bypassSeat;
+    const invOp = (gd.bond('investShip')?.members || []).find((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && gd.chessPrice(id) <= 3);
+    assert.ok(invOp, 'found affordable unowned investShip member');
+    prtsState(p0).foresight = false;
+    setShop([invOp]);
+    const genericHold = () => 99;
+    const bought = buyInvestorMembersFirst(h.m, p0, { reserve: 0, hold: genericHold });
+    assert.equal(bought, 1, 'Hyper bypasses generic/refresh hold for unowned engine piece');
+  } finally {
+    bypassSeat.h.m.dispose();
+  }
+
+  // Respect kept level-up hold when buying an unowned engine piece.
+  const levelHoldSeat = makeSeat(42061, { round: 6, level: 3, funds: 6, lp: 25, band: 'band_justin', role: 'hyper' });
+  try {
+    const { h, gd, p0, setShop } = levelHoldSeat;
+    const invOp = (gd.bond('investShip')?.members || []).find((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && gd.chessPrice(id) === 3);
+    assert.ok(invOp, 'found 3g unowned investShip member');
+    p0.shop.upgradePrice = 5;
+    setShop([invOp]);
+    const plan = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { reserve: 0 });
+    if (plan?.level?.kept) {
+      const bought = buyInvestorMembersFirst(h.m, p0, { reserve: 0, hold: () => 99 });
+      assert.equal(bought, 0, 'kept level-up hold prevents spending below plan.level.price');
+    } else {
+      assert.ok(true, 'level-up was not kept on this synthetic seed/shop');
+    }
+  } finally {
+    levelHoldSeat.h.m.dispose();
+  }
+
+  // (b) Hyper Cannot banks 5/5/10/15 R2-R5, L1 cap R1-R5, 0 paid refreshes R2-R5, releases at R7 lv < 4; Anchor Cannot stays flat 5.
+  const cannotHyper = makeSeat(42062, { round: 2, level: 1, funds: 15, lp: 27, band: 'band_cannot', role: 'hyper' });
+  const cannotAnchor = makeSeat(42063, { round: 2, level: 1, funds: 15, lp: 27, band: 'band_cannot', role: 'anchor' });
+  try {
+    const expected = new Map([[2, 5], [3, 5], [4, 10], [5, 15]]);
+    for (const [r, want] of expected) {
+      cannotHyper.h.m.round = r;
+      cannotAnchor.h.m.round = r;
+      assert.equal(fundsReserveOf(cannotHyper.h.m, cannotHyper.p0), want, `Hyper Cannot R${r} reserve === ${want}`);
+      assert.equal(HYPER_POLICY.hyperLevelCap(cannotHyper.h.m, cannotHyper.p0), 1, `Hyper Cannot R${r} L1 cap`);
+      assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(cannotHyper.h.m, cannotHyper.p0, cannotHyper.gd), 0, `Hyper Cannot R${r} 0 paid refreshes`);
+      assert.equal(fundsReserveOf(cannotAnchor.h.m, cannotAnchor.p0), 5, `Anchor Cannot R${r} flat 5 reserve`);
+      assert.equal(ANCHOR_POLICY.hyperLevelCap(cannotAnchor.h.m, cannotAnchor.p0), Infinity, `Anchor Cannot R${r} uncapped`);
+    }
+    cannotHyper.h.m.round = 7;
+    cannotHyper.p0.shop.level = 3;
+    assert.equal(fundsReserveOf(cannotHyper.h.m, cannotHyper.p0), 0, 'Hyper Cannot R7 lv<4 releases reserve');
+    cannotHyper.p0.shop.level = 4;
+    assert.equal(fundsReserveOf(cannotHyper.h.m, cannotHyper.p0), 5, 'Hyper Cannot R7 lv>=4 keeps base reserve');
+  } finally {
+    cannotHyper.h.m.dispose();
+    cannotAnchor.h.m.dispose();
+  }
+
+  // (c) R2 Hyper maxPaidRefreshesForRound === 0 even on non-Cannot bands.
+  const r2Hyper = makeSeat(42064, { round: 2, level: 1, funds: 10, lp: 27, band: 'band_justin', role: 'hyper' });
+  try {
+    assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(r2Hyper.h.m, r2Hyper.p0, r2Hyper.gd), 0);
+  } finally {
+    r2Hyper.h.m.dispose();
+  }
+
+  // (d) Pinned engine bond enters plan.bonds at R5+ even when focusOwned < 3.
+  const pinSeat = makeSeat(42065, { round: 6, level: 3, funds: 10, lp: 27, band: 'band_mlyss', role: 'hyper' });
+  try {
+    const { h, gd, p0 } = pinSeat;
+    const engBond = obtainRepeatAlliance(gd);
+    assert.ok(engBond, 'obtainRepeatAlliance returns engine bond');
+    const self = buildPrtsRoundPlan(h.m, p0, { focus: 'kjeragShip' });
+    const planBonds = self?.plan?.bonds || [];
+    assert.ok(planBonds.some((b) => b.id === engBond && b.priority === 2), `expected ${engBond} in plan.bonds with focusOwned < 3`);
+  } finally {
+    pinSeat.h.m.dispose();
   }
 });

@@ -8,13 +8,16 @@ import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
 import { prtsPriceToken, retriggerTable, traitBuyValues, traitsOf } from './botPrtsTraits.js';
-import { prtsEffectivePolicy } from './botPrtsPolicy.js';
+import {
+  prtsDesignatedPolicy,
+  prtsEffectivePolicy,
+  prtsPolicyIds,
+} from './botPrtsPolicy.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
   DUSK_BASE,
   EXECUTOR_ALTER_BASE,
-  investorShopPick,
   isCustomKeepId,
   isInfiniteViableSeed,
   saleLockedUids,
@@ -132,7 +135,7 @@ export function isDesignatedEngineSeat(m, ps) {
   if (!ps) return false;
   if (m?.isSolo) return true;
   const cachedRole = ps.botStrategyState?.prts?.role;
-  if (cachedRole === 'hyper' || cachedRole === 'anchor' || cachedRole === 'support') {
+  if (cachedRole && prtsPolicyIds().includes(cachedRole)) {
     return prtsEffectivePolicy(m, ps, { rawRole: cachedRole }).isDesignatedEngineSeat(m, ps);
   }
   // a seat not synced yet: its team role from the strategies held (prtsRoleOf: prtsTeamRoles with the ban worth), as
@@ -454,7 +457,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
  */
 export function buyMissingInvestorMember(m, ps, { reserve = 0 } = {}) {
   if (!ps || freeSlot(ps.hand) < 0) return false;
-  const idx = investorShopPick(m, ps, { reserve });
+  const idx = prtsDesignatedPolicy(m, ps).assemblyShopPick(m, ps, { reserve });
   return idx >= 0 && tryAction(() => ps.buy(idx));
 }
 

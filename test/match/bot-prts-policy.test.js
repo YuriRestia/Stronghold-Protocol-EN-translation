@@ -333,3 +333,82 @@ test('Slice 4b: valuesRefreshChainRewards, economyKindKey, and shouldPinEngineAs
   assert.equal(ANCHOR_POLICY.shouldPinEngineAsFirstSecond(r7, ps, { engineBond: 'investShip', blocked: false, late: false, paybackPreps: 5 }), false);
   assert.equal(SUPPORT_POLICY.shouldPinEngineAsFirstSecond(r7, ps, { engineBond: 'investShip', blocked: false, late: false, paybackPreps: 5 }), false);
 });
+
+test('Slice 5a + Bucket 1: base defaults vs Hyper overrides (Cannot curve/banking, holds, refreshes, assembly, foresight)', () => {
+  const base = new PrtsRoleBase();
+  const gd = { ...makeMockGd({ bossRound: 14 }), leftoverKeptBands: ['band_cannot'] };
+  const psBase = { ...makeMockPs({ gd, lp: 10, level: 3, bonds: {} }), bandId: 'band_cannot', allChess: () => [], shop: { level: 3, upgradePrice: 6, slots: [] } };
+  const mR4 = makeMockMatch({ round: 4, gd });
+
+  // Base / Anchor / Support safe defaults
+  for (const pol of [base, ANCHOR_POLICY, SUPPORT_POLICY]) {
+    assert.equal(pol.assemblyShopPick(mR4, psBase, {}), -1);
+    assert.equal(pol.assemblyOfferPick(mR4, psBase, { slots: [] }), -1);
+    assert.equal(pol.assemblyKeepUids(mR4, psBase).size, 0);
+    assert.equal(pol.wantsEngineSpendDown(mR4, psBase), false);
+    assert.equal(pol.shouldBypassHoldForEnginePick(mR4, psBase), false);
+    assert.equal(pol.includePinnedEngineInPlan(mR4, psBase), false);
+    assert.equal(pol.prefersCheaperEconomyCommit(mR4, psBase), false);
+    assert.equal(pol.fundsReserve(mR4, psBase, gd, 5), 5);
+    assert.equal(pol.maxPaidRefreshesForRound(mR4, psBase, gd), Infinity);
+    assert.equal(pol.isPrimaryCarryRole(), false);
+  }
+
+  // Hyper overrides
+  assert.equal(HYPER_POLICY.isPrimaryCarryRole(), true);
+  assert.equal(HYPER_POLICY.prefersCheaperEconomyCommit(mR4, psBase), true);
+  assert.equal(HYPER_POLICY.wantsEngineSpendDown(mR4, psBase), true);
+  assert.equal(HYPER_POLICY.shouldBypassHoldForEnginePick(mR4, psBase), true);
+  assert.equal(HYPER_POLICY.includePinnedEngineInPlan(makeMockMatch({ round: 4, gd }), psBase), false);
+  assert.equal(HYPER_POLICY.includePinnedEngineInPlan(makeMockMatch({ round: 5, gd }), psBase), true);
+
+  // Hyper shouldStabilizeHold: lp <= 10 && eliteCount === 0
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 14 }, { eliteCount: 0 }), false);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 1 }), false);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 0 }), true);
+
+  // Leftover-bank Hyper curve, caps, reserve, and paid refresh limits
+  assert.deepEqual(HYPER_POLICY.levelTargets(mR4, psBase), [1, 1, 1, 1, 1, 1, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6]);
+  for (let r = 1; r <= 5; r++) {
+    assert.equal(HYPER_POLICY.hyperLevelCap(makeMockMatch({ round: r, gd }), psBase), 1);
+  }
+  assert.equal(HYPER_POLICY.hyperLevelCap(makeMockMatch({ round: 6, gd }), psBase), 3);
+  assert.equal(ANCHOR_POLICY.hyperLevelCap(mR4, psBase), Infinity);
+
+  assert.equal(HYPER_POLICY.fundsReserve(makeMockMatch({ round: 2, gd }), psBase, gd, 5), 5);
+  assert.equal(HYPER_POLICY.fundsReserve(makeMockMatch({ round: 3, gd }), psBase, gd, 5), 5);
+  assert.equal(HYPER_POLICY.fundsReserve(makeMockMatch({ round: 4, gd }), psBase, gd, 5), 10);
+  assert.equal(HYPER_POLICY.fundsReserve(makeMockMatch({ round: 5, gd }), psBase, gd, 5), 15);
+  assert.equal(HYPER_POLICY.fundsReserve(makeMockMatch({ round: 7, gd }), { ...psBase, shop: { level: 3 } }, gd, 5), 0);
+  assert.equal(HYPER_POLICY.fundsReserve(makeMockMatch({ round: 7, gd }), { ...psBase, shop: { level: 4 } }, gd, 5), 5);
+  assert.equal(ANCHOR_POLICY.fundsReserve(makeMockMatch({ round: 4, gd }), psBase, gd, 5), 5);
+
+  // Paid refreshes: R2 Hyper = 0 (any band); Cannot Hyper R2-R5 = 0; R6+ = Infinity
+  const nonCannot = { ...psBase, bandId: 'band_justin' };
+  assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: 2, gd }), nonCannot, gd), 0);
+  assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: 3, gd }), nonCannot, gd), Infinity);
+  for (let r = 2; r <= 5; r++) {
+    assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: r, gd }), psBase, gd), 0);
+  }
+  assert.equal(HYPER_POLICY.maxPaidRefreshesForRound(makeMockMatch({ round: 6, gd }), psBase, gd), Infinity);
+
+  // scoreForesightExtras: pieces #1/#2 at R5+ get 92, piece #3 gets 118, Anchor gets 0
+  const mR5 = makeMockMatch({ round: 5, gd });
+  const piece1 = {
+    base: 'op_inv_1',
+    bonds: ['investShip'],
+    owned: 0,
+    merges: false,
+    ownedInvestBases: new Set(),
+    ownedSwire304: 0,
+    engineBond: 'investShip',
+  };
+  const piece2 = { ...piece1, base: 'op_inv_2', ownedInvestBases: new Set(['op_inv_1']) };
+  const piece3 = { ...piece1, base: 'op_inv_3', ownedInvestBases: new Set(['op_inv_1', 'op_inv_2']) };
+  assert.equal(HYPER_POLICY.scoreForesightExtras(mR4, psBase, gd, null, piece1).minOverrideScore, 0);
+  assert.equal(HYPER_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece1).minOverrideScore, 92);
+  assert.equal(HYPER_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece2).minOverrideScore, 92);
+  assert.equal(HYPER_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece3).minOverrideScore, 118);
+  assert.equal(ANCHOR_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece1).minOverrideScore, 0);
+  assert.equal(ANCHOR_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece3).minOverrideScore, 0);
+});

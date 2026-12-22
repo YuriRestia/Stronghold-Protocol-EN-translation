@@ -46,7 +46,7 @@ import {
   prtsState,
   tryAction,
 } from './botPrtsMacro.js';
-import { prtsEffectivePolicy } from './botPrtsPolicy.js';
+import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
@@ -55,7 +55,6 @@ import {
   customKeepUids,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
-  investorKeepUids,
   MOUNTAIN_BASE,
   SANTALLA_BASE,
   SARIA_BASE,
@@ -2685,7 +2684,7 @@ export function optimizeLisaGainTrigger(m, ps) {
  * is sold instead (makePrtsHandRoom) and it goes to the hand; with no such piece it stays on the board.
  */
 function sellUnchosenBoardPiece(m, ps, piece, chosenUids) {
-  if (investorKeepUids(m, ps).has(piece.uid)) return;
+  if (prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps).has(piece.uid)) return;
   if (!customKeepUids(m, ps).has(piece.uid)) {
     tryAction(() => ps.sell(piece.uid));
     return;
@@ -3739,7 +3738,7 @@ export function deployBenchedInvestorMembers(m, ps) {
   if (!ps) return 0;
   const free = ps.deployCap - ps.deployCount;
   if (free <= 0) return 0;
-  const keep = investorKeepUids(m, ps);
+  const keep = prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps);
   const benched = [];
   for (const uid of keep) {
     const loc = ps.find(uid);

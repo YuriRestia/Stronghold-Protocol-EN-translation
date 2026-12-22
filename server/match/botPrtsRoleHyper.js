@@ -4,10 +4,18 @@
 import { PrtsRoleBase } from './botPrtsRoleBase.js';
 import {
   INVESTOR_BOND,
+  investorKeepUids,
+  investorOfferPick,
+  investorShopPick,
+  isAssemblingInvestor,
   isBondBlockedSimple,
   isInfiniteViableSeed,
   ROLE_POLICY,
 } from './botPrtsRoles.js';
+
+const LEFTOVER_BANK_HYPER_CURVE = Object.freeze([
+  1, 1, 1, 1, 1, 1, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6,
+]);
 
 /**
  * Policy for PRTS Hyper seats: follows the human Investor curve when unbanned,
@@ -27,6 +35,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {readonly number[]} */
   levelTargets(m, ps, ctx) {
+    if ((ps?.gd || m?.gd)?.leftoverKeptBands?.includes(ps?.bandId)) {
+      return LEFTOVER_BANK_HYPER_CURVE;
+    }
     if (!this.isInvestorHyperSeat(m, ps, ctx)) {
       return ROLE_POLICY.hyper.investBlockedLevelTargets || ROLE_POLICY.hyper.levelTargets;
     }
@@ -35,10 +46,79 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {number} */
   hyperLevelCap(m, ps, ctx) {
+    if ((ps?.gd || m?.gd)?.leftoverKeptBands?.includes(ps?.bandId)) {
+      const round = Math.max(0, m?.round ?? 0);
+      return LEFTOVER_BANK_HYPER_CURVE[Math.min(LEFTOVER_BANK_HYPER_CURVE.length - 1, round)];
+    }
     if (!this.isInvestorHyperSeat(m, ps, ctx)) return Infinity;
     const round = Math.max(0, m?.round ?? 0);
     const curve = ROLE_POLICY.hyper.levelTargets;
     return curve[Math.min(curve.length - 1, round)];
+  }
+
+  /** @returns {boolean} */
+  shouldStabilizeHold(_m, ps, info) {
+    return (ps?.lp ?? 0) <= 10 && (info?.eliteCount ?? 0) === 0;
+  }
+
+  /** @returns {boolean} */
+  isPrimaryCarryRole() {
+    return true;
+  }
+
+  /** @returns {number} */
+  assemblyShopPick(m, ps, opts) {
+    return investorShopPick(m, ps, { ...(opts || {}), role: 'hyper' });
+  }
+
+  /** @returns {number} */
+  assemblyOfferPick(m, ps, offer) {
+    return investorOfferPick(m, ps, offer, 'hyper');
+  }
+
+  /** @returns {Set<number>} */
+  assemblyKeepUids(m, ps) {
+    return investorKeepUids(m, ps, 'hyper');
+  }
+
+  /** @returns {boolean} */
+  wantsEngineSpendDown(m, ps) {
+    return isAssemblingInvestor(m, ps, 'hyper');
+  }
+
+  /** @returns {boolean} */
+  shouldBypassHoldForEnginePick(m, ps) {
+    return isAssemblingInvestor(m, ps, 'hyper');
+  }
+
+  /** @returns {boolean} */
+  includePinnedEngineInPlan(m, ps) {
+    return (m?.round ?? 0) >= 5 && isAssemblingInvestor(m, ps, 'hyper');
+  }
+
+  /** @returns {boolean} */
+  prefersCheaperEconomyCommit() {
+    return true;
+  }
+
+  /** @returns {number} */
+  fundsReserve(m, ps, gd, baseReserve) {
+    if (gd?.leftoverKeptBands?.includes(ps?.bandId)) {
+      const r = m?.round ?? 0;
+      if (r === 2 || r === 3) return Math.max(baseReserve, 5);
+      if (r === 4) return Math.max(baseReserve, 10);
+      if (r === 5) return Math.max(baseReserve, 15);
+      if (r === 7 && (ps?.shop?.level ?? 1) < 4) return 0;
+    }
+    return baseReserve;
+  }
+
+  /** @returns {number} */
+  maxPaidRefreshesForRound(m, ps, gd) {
+    const r = m?.round ?? 0;
+    if (r === 2) return 0;
+    if (gd?.leftoverKeptBands?.includes(ps?.bandId) && r >= 2 && r <= 5) return 0;
+    return Infinity;
   }
 
   /** @returns {boolean} */
@@ -290,11 +370,41 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     };
   }
 
-  scoreForesightExtras(_m, _ps, _gd, _slot, state) {
+  scoreForesightExtras(m, ps, gd, _slot, state) {
+    const engineBond = state?.engineBond || INVESTOR_BOND;
+    const bonds = Array.isArray(state?.bonds) ? state.bonds : [];
+    const unownedEnginePiece = !!engineBond
+      && !isBondBlockedSimple(m, gd, engineBond)
+      && !ps?.bonds?.[engineBond]?.active
+      && bonds.includes(engineBond)
+      && !!state?.ownedInvestBases
+      && !state.ownedInvestBases.has(state.base);
+    const isInvestCompletion = state?.isInvestCompletion
+      ?? (unownedEnginePiece && state.ownedInvestBases.size >= 2);
+    const isInvestEarlyPiece = unownedEnginePiece
+      && state.ownedInvestBases.size < 2
+      && (m?.round ?? 0) >= 5;
+    const isSwireMergeHit = state?.isSwireMergeHit
+      ?? (!!state?.swireAlterBase
+        && state?.base === state.swireAlterBase
+        && (m?.round ?? 0) <= 11
+        && (!isBondBlockedSimple(m, gd, engineBond) || !isBondBlockedSimple(m, gd, state?.yanBond))
+        && (state?.ownedSwire304 ?? 0) < 4
+        && !!state?.merges);
+    const isExecutorVisiHit = state?.isExecutorVisiHit
+      ?? (!!state?.executorAlterBase
+        && state?.base === state.executorAlterBase
+        && !!state?.visiBond
+        && !isBondBlockedSimple(m, gd, state.visiBond)
+        && (ps?.layers?.[state.visiBond] || 0) < 150
+        && ((state?.owned ?? 0) === 0 || !!state?.merges));
+
     let minOverrideScore = 0;
-    if (state?.isInvestCompletion) minOverrideScore = 118;
-    else if (state?.isSwireMergeHit) minOverrideScore = 106;
-    else if (state?.isExecutorVisiHit) minOverrideScore = 102;
+    if (isInvestCompletion) minOverrideScore = 118;
+    else if (isSwireMergeHit) minOverrideScore = 106;
+    else if (isExecutorVisiHit) minOverrideScore = 102;
+    else if (isInvestEarlyPiece) minOverrideScore = 92;
+
     return {
       kind: 'hyper',
       t6FocusScore: 96,
