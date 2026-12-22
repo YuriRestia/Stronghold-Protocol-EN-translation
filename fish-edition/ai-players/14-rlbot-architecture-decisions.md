@@ -120,7 +120,9 @@ Remove **Technique `T2` ("model-based economy planning / power curve vs. require
 
 ### Deferred `blindfold` (Jan 19) `V(state)` Blueprint & Refactor Prerequisite
 
-Answering [TODO-ORCA.md](../TODO-ORCA.md) directly: **Should we pursue `V(state)` at all?** **Yes, ONLY for `blindfold` (`#86`), ONLY at end-of-prep state transitions, and ONLY after landing Prerequisite `P0`.** Do not attempt per-click action `Q(s, a)`.
+> **Full `P0` API spec, detailed answers to Fish's three `V(state)` questions, and audit of Yuri's `feature/prts-native-split` branch (`base: 'none'`, `botPrtsTrace.js`, `botRehearsalPool.js`, `botPrtsUnitProfile.js`, `botPrtsStackProjection.js`, `botPrtsNnue.js`, seed-peeking boundaries):** see [15-v-state-and-tactics-v2.md](15-v-state-and-tactics-v2.md).
+
+Answering Fish (`2026-12-22`) directly: **Should we pursue `V(state)` at all?** **Yes, ONLY for `blindfold` (`#86`), ONLY at end-of-prep state transitions, and ONLY after landing Prerequisite `P0`.** Do not attempt per-click action `Q(s, a)`.
 
 #### Prerequisite `P0` (must land before any `blindfold` ML training)
 1. **Per-tactic decision-attribution logger** in `botTactics.js` (`actionSource` counter per tactic layer vs `legacy` fallback) to catch silent legacy overrides.
