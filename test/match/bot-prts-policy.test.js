@@ -372,7 +372,23 @@ test('Slice 5a + Bucket 1: base defaults vs Hyper overrides (Cannot curve/bankin
   assert.equal(HYPER_POLICY.isPrimaryCarryRole(), true);
   assert.equal(HYPER_POLICY.prefersCheaperEconomyCommit(mR4, psBase), true);
   assert.equal(HYPER_POLICY.wantsEngineSpendDown(mR4, psBase), true);
-  assert.equal(HYPER_POLICY.shouldBypassHoldForEnginePick(mR4, psBase), true);
+  assert.equal(HYPER_POLICY.shouldBypassHoldForEnginePick(mR4, psBase), false, 'lp=10 with 0 Investor units does not bypass hold');
+  const invGd = {
+    ...gd,
+    chess: (id) => (id === 'inv_op' ? { bonds: [INVESTOR_BOND] } : { bonds: [] }),
+  };
+  assert.equal(HYPER_POLICY.shouldBypassHoldForEnginePick(
+    makeMockMatch({ round: 4, gd: invGd }),
+    { ...psBase, gd: invGd, lp: 8, allChess: () => [] },
+  ), false, 'lp=8 with 0 owned Investor units returns false');
+  assert.equal(HYPER_POLICY.shouldBypassHoldForEnginePick(
+    makeMockMatch({ round: 4, gd: invGd }),
+    { ...psBase, gd: invGd, lp: 8, allChess: () => [{ kind: 'chess', id: 'inv_op' }] },
+  ), true, 'lp=8 with >= 1 owned Investor unit returns true');
+  assert.equal(HYPER_POLICY.shouldBypassHoldForEnginePick(
+    makeMockMatch({ round: 4, gd: invGd }),
+    { ...psBase, gd: invGd, lp: 15, allChess: () => [] },
+  ), true, 'lp=15 with 0 owned Investor units returns true');
   assert.equal(HYPER_POLICY.includePinnedEngineInPlan(makeMockMatch({ round: 4, gd }), psBase), false);
   assert.equal(HYPER_POLICY.includePinnedEngineInPlan(makeMockMatch({ round: 5, gd }), psBase), true);
 

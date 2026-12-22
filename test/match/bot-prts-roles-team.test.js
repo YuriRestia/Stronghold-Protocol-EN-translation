@@ -433,3 +433,29 @@ test('PRTS on a human seat handed to the AI never destroys the human\'s equipped
     h.m.dispose();
   }
 });
+
+test('Slice 5c: at R8+ a dead designated Hyper keeps occupying its slot instead of promoting an Anchor', () => {
+  const h = teamMatch([], { hypers: 1 });
+  try {
+    setBands(h, ['band_jesica', 'band_justin', 'band_paganini', 'band_chiave']);
+    h.m.round = 1;
+    assert.deepEqual(roles(h), ['hyper', 'anchor', 'anchor', 'anchor']);
+
+    // Kill the designated Hyper at R9: surviving Anchor stays 'anchor' and dead seat stays out of the returned map.
+    h.m.order[0].alive = false;
+    h.m.round = 9;
+    const r9Map = prtsRoles.prtsTeamRoles(h.m, h.m.gd);
+    assert.equal(r9Map.has(h.m.order[0]), false, 'dead seat omitted from returned roles map');
+    assert.equal(r9Map.get(h.m.order[1]), 'anchor', 'surviving Anchor stays anchor at R9');
+    assert.equal(r9Map.get(h.m.order[2]), 'anchor');
+    assert.equal(r9Map.get(h.m.order[3]), 'anchor');
+
+    // At R1 behavior is unchanged: the dead seat is excluded and the next-best alive seat becomes hyper.
+    h.m.round = 1;
+    const r1Map = prtsRoles.prtsTeamRoles(h.m, h.m.gd);
+    assert.equal(r1Map.has(h.m.order[0]), false, 'dead seat omitted at R1');
+    assert.equal(r1Map.get(h.m.order[1]), 'hyper', 'R1 promotes surviving best-ranked seat');
+  } finally {
+    h.m.dispose();
+  }
+});

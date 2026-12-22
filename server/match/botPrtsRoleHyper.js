@@ -95,7 +95,13 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {boolean} */
   shouldBypassHoldForEnginePick(m, ps) {
-    return isAssemblingInvestor(m, ps, 'hyper');
+    if (!isAssemblingInvestor(m, ps, 'hyper')) return false;
+    if ((ps?.lp ?? 0) > 10) return true;
+    const gd = ps?.gd || m?.gd;
+    if (typeof ps?.allChess !== 'function' || typeof gd?.chess !== 'function') return false;
+    return ps.allChess().some(
+      (p) => p?.kind === 'chess' && (gd.chess(p.id)?.bonds || []).includes(INVESTOR_BOND),
+    );
   }
 
   /** @returns {boolean} */

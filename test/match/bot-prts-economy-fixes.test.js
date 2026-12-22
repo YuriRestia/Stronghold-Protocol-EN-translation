@@ -1433,3 +1433,24 @@ test('Slice 5a: Hyper Cannot banking/caps/refreshes, hold bypass with level-up r
     pinSeat.h.m.dispose();
   }
 });
+
+test('Slice 5c: prtsStabilizeHold gates critical low-LP paid upgrades without blocking free upgrades or >= 2 elites', () => {
+  const { h, p0 } = makeSeat(42066, { round: 8, level: 3, funds: 10, lp: 8, band: 'band_justin', role: 'anchor' });
+  try {
+    h.m.lastResults = new Map();
+    for (const effRole of ['anchor', 'hyper']) {
+      p0.lp = 8;
+      assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 4, effRole }), true,
+        `${effRole} holds paid upgrade at lp=8, price=4, eliteCount=1`);
+      assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 0, effRole }), false,
+        `${effRole} allows free upgrade at lp=8, price=0, eliteCount=1`);
+      assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 4, effRole }), false,
+        `${effRole} allows paid upgrade at lp=8, price=4, eliteCount=2`);
+      p0.lp = 12;
+      assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 4, effRole }), false,
+        `${effRole} does not hold lp=12, price=4, eliteCount=1`);
+    }
+  } finally {
+    h.m.dispose();
+  }
+});

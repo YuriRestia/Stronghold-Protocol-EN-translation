@@ -1579,7 +1579,8 @@ export function fundsReserveOf(m, ps) {
  *    && eliteCount < 2 && lp <= 20`.
  */
 export function prtsStabilizeHold(m, ps, { curLv, nextLv, target, eliteCount, price, effRole }) {
-  if (!(nextLv >= 4 && curLv === target - 1 && price > 6)) return false;
+  const criticalLowLp = (ps?.lp ?? 0) <= 10 && price > 0;
+  if (!(nextLv >= 4 && curLv === target - 1 && (price > 6 || criticalLowLp))) return false;
   const checkMateLeak = !m.isSolo && eliteCount < 2 && (ps.lp ?? 0) <= 20;
   return prtsPolicyForRole(effRole).shouldStabilizeHold(m, ps, {
     curLv,
@@ -1783,7 +1784,7 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
       if (!want && !bleedingOnCurve && curLv < target && (boardReady || (!needFullBoard && r >= 6))) want = true;
       // row 8d: her re-trigger engine's operator first shows at a higher shop level (engineLevelTarget, reserve kept)
       if (!want && !bleedingOnCurve && curLv < engineLv && ps.funds >= price + reserve) want = true;
-      if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
+      if (!want && !bleedingOnCurve && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && nextLv === 5 && r >= 8
         && ps.lp >= 20 && eliteCount >= 2 && ps.funds >= price + 6 + reserve) want = true;
       if (!want && spare && curLv < target + 1 && curLv < 4 && boardReady

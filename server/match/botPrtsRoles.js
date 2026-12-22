@@ -347,14 +347,18 @@ export function prtsTeamRoles(m, gd = m?.gd, { bandFactor = null } = {}) {
   const roles = new Map();
   const order = m?.order || [];
   const alive = (typeof m?.alivePlayers === 'function' ? m.alivePlayers() : order).filter((p) => p && p.alive !== false);
-  const ai = alive.filter(aiPlayed);
-  const humans = alive.filter((p) => !aiPlayed(p));
+  const keepDeadSlots = (m?.round ?? 0) >= 8;
+  const aliveSet = new Set(alive);
+  const roster = keepDeadSlots ? order.filter(Boolean) : alive;
+  const ai = roster.filter(aiPlayed);
+  const humans = roster.filter((p) => !aiPlayed(p));
   const seatOf = (p) => p.seat ?? order.indexOf(p);
   const candidates = [];
   for (const p of ai) {
-    if (isTeamMedicBand(gd, p.bandId)) roles.set(p, 'support');
-    else {
-      roles.set(p, 'anchor');
+    if (isTeamMedicBand(gd, p.bandId)) {
+      if (aliveSet.has(p)) roles.set(p, 'support');
+    } else {
+      if (aliveSet.has(p)) roles.set(p, 'anchor');
       candidates.push(p);
     }
   }
@@ -380,7 +384,9 @@ export function prtsTeamRoles(m, gd = m?.gd, { bandFactor = null } = {}) {
     : prtsHyperSlots({ ...team, target: mode });
   const slots = Math.min(candidates.length, wanted);
   for (let i = 0; i < slots; i++) {
-    roles.set(ranked[i].p, 'hyper');
+    if (aliveSet.has(ranked[i].p)) {
+      roles.set(ranked[i].p, 'hyper');
+    }
   }
   return roles;
 }
