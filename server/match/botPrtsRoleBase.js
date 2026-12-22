@@ -611,7 +611,7 @@ export class PrtsRoleBase {
 
   /**
    * Combat equipment purchase policy for this role.
-   * Anchors and Support inherit open R4+ buying; Hyper overrides R4-R8 conservatively.
+   * All roles route loose gear through prtsSpendPlan and spend-down rather than Step 2 vacuuming.
    * @param {any} _m
    * @param {any} _ps
    * @returns {{ minRound: number, allowLooseInBuyLoop: boolean, looseReserve: number, minTier: number }}
@@ -619,9 +619,9 @@ export class PrtsRoleBase {
   combatGearPolicy(_m, _ps) {
     return {
       minRound: 4,
-      allowLooseInBuyLoop: true,
-      looseReserve: 2,
-      minTier: 1,
+      allowLooseInBuyLoop: false,
+      looseReserve: 4,
+      minTier: 3,
     };
   }
 }

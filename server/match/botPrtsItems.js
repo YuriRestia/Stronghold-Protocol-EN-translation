@@ -103,9 +103,9 @@ const NON_DEF_KEYS = new Set([
   'disarmed_duration',
   'ammo_percent',
 ]);
-const COMBAT_PLAN_BASE_BY_TIER = Object.freeze([0, 9, 11, 14, 17, 21, 25]);
-const COMBAT_PLAN_MIN = 10;
-const COMBAT_PLAN_MAX = 34;
+const COMBAT_PLAN_BASE_BY_TIER = Object.freeze([0, 3, 5, 8, 12, 16, 20]);
+const COMBAT_PLAN_MIN = 0;
+const COMBAT_PLAN_MAX = 28;
 
 function collectItemBuffParams(rec) {
   const buffKeys = new Set();
@@ -126,7 +126,7 @@ function addsLayerOnSkillCast(gd, chessRec) {
   });
 }
 
-function hasDeployedHealerOnBoard(m, ps, gd) {
+export function hasDeployedHealerOnBoard(m, ps, gd) {
   const round = m?.round ?? 1;
   for (const p of ps.board.values()) {
     if (p?.kind !== 'chess') continue;
@@ -236,11 +236,7 @@ export function scoreCombatShopItem(m, ps, rec, opts = {}) {
 
   const isDrain = drainPerSecond(rec) > 0;
   const stacker = isDrain ? drainStackCarrier(m, ps, rec) : null;
-  if (isDrain && !stacker) {
-    if (!hasDeployedHealerOnBoard(m, ps, gd)) return null;
-    carriers = carriers.filter(({ rec: c }) => !isHealerRec(c) && c.attackKind !== 'none');
-    if (!carriers.length) return null;
-  }
+  if (isDrain && !stacker) return null;
 
   const params = collectItemBuffParams(rec);
   const kind = classifyCombatItem(rec, params);
@@ -1116,7 +1112,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
       }
     } else if (ps.completesItemMerge?.(slot.id) && ((rec.tier || 1) >= 4 || (m.round >= gd.bossRound && COMBAT_ITEM_CATEGORIES.includes(rec.category)))
       && ps.funds - price >= bankReserve
-      && !(drainPerSecond(rec) > 0 && !drainStackCarrier(m, ps, rec) && !hasDeployedHealerOnBoard(m, ps, gd))) {
+      && !(drainPerSecond(rec) > 0 && !drainStackCarrier(m, ps, rec))) {
       const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && hasFreeEquipSlot(m, ps, p, rec));
       if (hasCarrier) priority = 58 + (rec.tier || 1);
     }
@@ -1233,13 +1229,15 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
         priority = 84;
       }
     } else if (spareOnly && m.round >= 8 && ps.completesItemMerge?.(slot.id) && faItemMods(rec)
+      && !(drainPerSecond(rec) > 0 && !drainStackCarrier(m, ps, rec))
       && ps.funds - price >= reserve + 2) {
       const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess'
         && hasFreeEquipSlot(m, ps, p, rec)
         && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
       if (hasCarrier) priority = 82;
     } else if (spareOnly && m.round >= 9 && m.round < gd.bossRound && tier >= 3 && !rec.canGiveBond && !rec.giveBondId
-      && freeHandCount >= 2 && ps.funds - price >= reserve + 4) {
+      && freeHandCount >= 2 && ps.funds - price >= reserve + 4
+      && !(drainPerSecond(rec) > 0 && !drainStackCarrier(m, ps, rec))) {
       const mods = faItemMods(rec);
       if (mods && (mods.atk > 0 || mods.aspd > 0 || mods.resPen > 0 || mods.weak)
         && equippedCount < equipCap && hasValidCombatCarrier(rec)) {
@@ -1691,7 +1689,7 @@ function sellOffYanMorphBringers(m, ps) {
  * those with a free slot it may take; ties by uid. { piece, stacks } or null when none gains (not a drain item, no exit
  * alliance active or planned, no knock-out stacker on the board).
  */
-function drainStackCarrier(m, ps, itemRec) {
+export function drainStackCarrier(m, ps, itemRec) {
   if (!(drainPerSecond(itemRec) > 0)) return null;
   const gd = gdOf(m, ps);
   let best = null;
@@ -1902,16 +1900,28 @@ export function equipPrtsItemsFull(m, ps) {
   equipRemainingPrtsItems(m, ps);
 }
 
-function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = faRehearsalTicks(m) * TICK) {
+export function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = faRehearsalTicks(m) * TICK) {
   const gd = gdOf(m, ps);
   equipDoctorsProjection(m, ps);
   for (const item of [...ps.hand, ...(ps.temp || [])]) {
     if (!item || item.kind !== 'item') continue;
     const rec = gd.item(item.id);
-    if (!rec || !faItemMods(rec)) continue;
+    if (!rec) continue;
+    const stacker = drainStackCarrier(m, ps, rec);
+    if (stacker) {
+      tryAction(() => ps.equip(item.uid, stacker.piece.uid));
+      continue;
+    }
+    if (!faItemMods(rec)) continue;
+    const isDrain = drainPerSecond(rec) > 0;
+    if (isDrain && !hasDeployedHealerOnBoard(m, ps, gd)) continue;
     let best = null;
     let bestVal = -Infinity;
     for (const p of ps.board.values()) {
+      if (isDrain) {
+        const c = gd.chess(p.id);
+        if (!c || isHealerRec(c) || c.attackKind === 'none') continue;
+      }
       const v = scoreBossItemOnCarrier(m, ps, p, rec, model, T);
       if (v > bestVal) {
         bestVal = v;
@@ -1952,7 +1962,7 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
         && (gd.tierOf(p.id) || 1) >= minPromoTier
         && !(forbidsDiy && chessIsDiy(gd.chess(p.id))));
       if (hasPromoTarget) prio = 120 + (rec.tier || 1);
-    } else if (faItemMods(rec)) {
+    } else if (faItemMods(rec) && !(drainPerSecond(rec) > 0 && !drainStackCarrier(m, ps, rec))) {
       const mergesItem = !!ps.completesItemMerge?.(slot.id);
       let bestDelta = 0;
       for (const p of ps.board.values()) {

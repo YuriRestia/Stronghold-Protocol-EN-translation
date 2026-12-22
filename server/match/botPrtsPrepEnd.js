@@ -19,7 +19,15 @@ import { ASPD_MIN, TICK } from '../sim/constants.js';
 import { fundsReserveOf, gdOf, isHealerRec, prtsState, tryAction } from './botPrtsMacro.js';
 import { buildContext } from './botPrtsEconomy.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
-import { hasFreeEquipSlot, isImmediateFundsItem, itemEffectKey, scoreBossItemOnCarrier } from './botPrtsItems.js';
+import {
+  drainStackCarrier,
+  hasDeployedHealerOnBoard,
+  hasFreeEquipSlot,
+  isImmediateFundsItem,
+  itemEffectKey,
+  scoreBossItemOnCarrier,
+} from './botPrtsItems.js';
+import { drainPerSecond } from './botPrtsKnockouts.js';
 import { isSaleLocked } from './botPrtsRoles.js';
 
 /** Item effect of the mutation cell (突变细胞) [src: server/match/bot.js:4060]. */
@@ -388,6 +396,11 @@ function relativeGain(m, ps, piece, itemRec, model, T) {
  * custom operator refuses). Ties: the lower uid. null: nobody gains.
  */
 export function prtsFaCarrier(m, ps, itemRec, model, T, lead = rehearsedLeaderDamage(m, ps)) {
+  if (itemRec && drainPerSecond(itemRec) > 0) {
+    const stacker = drainStackCarrier(m, ps, itemRec);
+    if (stacker) return stacker.piece;
+    if (!hasDeployedHealerOnBoard(m, ps, gdOf(m, ps))) return null;
+  }
   const pick = (pieceValue) => {
     let best = null;
     let bestValue = 0;
@@ -410,11 +423,23 @@ function equipHeldDamageItems(m, ps, model, T, lead) {
   const gd = gdOf(m, ps);
   const tried = new Set();
   for (let guard = 0; guard < FA_EQUIP_GUARD; guard++) {
-    const item = [...ps.hand, ...ps.temp].find((p) => p && p.kind === 'item' && !tried.has(p.uid)
-      && faItemMods(gd.item(p.id)));
+    const item = [...ps.hand, ...ps.temp].find((p) => {
+      if (!p || p.kind !== 'item' || tried.has(p.uid)) return false;
+      const rec = gd.item(p.id);
+      return !!rec && (faItemMods(rec) || (drainPerSecond(rec) > 0 && !!drainStackCarrier(m, ps, rec)));
+    });
     if (!item) return;
     tried.add(item.uid);
-    const target = prtsFaCarrier(m, ps, gd.item(item.id), model, T, lead);
+    const rec = gd.item(item.id);
+    if (drainPerSecond(rec) > 0) {
+      const stacker = drainStackCarrier(m, ps, rec);
+      if (stacker) {
+        prtsEquip(m, ps, item, stacker.piece);
+        continue;
+      }
+      if (!hasDeployedHealerOnBoard(m, ps, gd)) continue;
+    }
+    const target = prtsFaCarrier(m, ps, rec, model, T, lead);
     if (target) prtsEquip(m, ps, item, target);
   }
 }
@@ -450,8 +475,14 @@ export function prtsFinalAssaultHunt(m, ps, { isProtected = NOTHING_PROTECTED, m
   for (let guard = 0; guard < FA_HUNT_GUARD; guard++) {
     // a full hand buys nothing (PlayerState.buy), so a refresh would be wasted
     if (freeSlot(ps.hand) < 0) break;
-    const i = ps.shop.slots.findIndex((s) => s && !s.sold && s.kind === 'item'
-      && ps.priceOf(s) <= ps.funds - reserve && !!prtsFaCarrier(m, ps, gd.item(s.id), model, T, lead));
+    const i = ps.shop.slots.findIndex((s) => {
+      if (!s || s.sold || s.kind !== 'item') return false;
+      if (ps.priceOf(s) > ps.funds - reserve) return false;
+      const rec = gd.item(s.id);
+      if (!rec) return false;
+      if (drainPerSecond(rec) > 0) return !!drainStackCarrier(m, ps, rec);
+      return !!prtsFaCarrier(m, ps, rec, model, T, lead);
+    });
     if (i >= 0) {
       if (!tryAction(() => ps.buy(i))) break;
       equipHeldDamageItems(m, ps, model, T, lead);

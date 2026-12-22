@@ -526,7 +526,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   }
 
   /**
-   * Keeps Hyper R4-R8 gold on leveling and engine setup while still allowing R9+ combat gear.
+   * Keeps Hyper R4-R8 gold on leveling and engine setup, and routes R9+ T3+ gear through prtsSpendPlan.
    * @param {any} m
    * @param {any} _ps
    * @returns {{ minRound: number, allowLooseInBuyLoop: boolean, looseReserve: number, minTier: number }}
@@ -542,9 +542,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     }
     return {
       minRound: 4,
-      allowLooseInBuyLoop: true,
-      looseReserve: 2,
-      minTier: 1,
+      allowLooseInBuyLoop: false,
+      looseReserve: 4,
+      minTier: 3,
     };
   }
 }
