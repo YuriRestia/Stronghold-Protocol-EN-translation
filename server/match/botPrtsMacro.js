@@ -1471,6 +1471,7 @@ export function buildPrtsRoundPlan(m, ps) {
       engineBond,
       blocked: isBondBlocked(m, gd, engineBond),
       late: (read.late || []).includes(engineBond),
+      paybackPreps: read.paybackPreps?.[engineBond] ?? Math.max(0, (gd.bossRound - m.round) - 1),
     })) {
     seconds = [engineBond, ...seconds.filter((id) => id !== engineBond)];
   }

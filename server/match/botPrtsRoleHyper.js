@@ -150,9 +150,14 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   /** @returns {boolean} */
   shouldPinEngineAsFirstSecond(m, ps, ctx) {
     const engineBond = ctx?.engineBond;
-    if (!engineBond || ctx?.blocked || ctx?.late) return false;
+    if (!engineBond || ctx?.blocked) return false;
+    const round = m?.round ?? 0;
     const bossRound = (ps?.gd || m?.gd)?.bossRound ?? 14;
-    return (m?.round ?? 0) < bossRound && !ps?.bonds?.[engineBond]?.active;
+    if (round >= bossRound || ps?.bonds?.[engineBond]?.active) return false;
+    if (ctx?.late) {
+      return round <= 9 && (ctx?.paybackPreps ?? 0) >= 2;
+    }
+    return true;
   }
 
   /** @returns {boolean} */
@@ -184,11 +189,31 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     return true;
   }
 
+  /** @returns {boolean} */
+  valuesRefreshChainRewards(_m, _ps) {
+    return true;
+  }
+
+  /** @returns {string} */
+  economyKindKey(_m, _ps, _bondId, row, ctx) {
+    const effects = Array.isArray(row?.effects) ? row.effects : [];
+    if (effects.some((e) => e.kind === 'traitRepeat' && e.reach === 'economy')) {
+      return 'economy_repeat';
+    }
+    if (
+      effects.some((e) => e.kind === 'refresh' && e.reach === 'economy')
+      && (ctx?.hasOwnedRefreshTrigger || ctx?.hasRefreshStacker)
+    ) {
+      return 'economy_refresh';
+    }
+    return 'economy';
+  }
+
   /**
    * Full HY6 + HY7 repeat chain for Hyper seats:
    * 1) owned obtain-trait repeats (stacks/funds via ownedRepeat)
    * 2) refresh/unit/item obtain rewards on obtainsLeft (plus reachable pool SERVER_GAIN makers of cp.focus
-   *    when the traitRepeat alliance is still unactivated)
+   *    and top pool obtain engine makers when the traitRepeat alliance is still unactivated)
    * 3) recurring seatEngine firings × (times - 1) × env.preps
    * 4) downstream stack conversion from extra ops (round_gain_char) and extra funds (spent counter)
    */
@@ -196,7 +221,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const owned = typeof helpers === 'function'
       ? helpers()
       : (typeof helpers?.ownedRepeat === 'function'
-        ? helpers.ownedRepeat({ fullStackValue: true })
+        ? helpers.ownedRepeat({ fullStackValue: true, assumeFocusActive: true })
         : { points: 0, fundsPerPrep: 0 });
     const preps = Number.isFinite(env?.preps) ? env.preps : 0;
     const basePoints = Number.isFinite(owned?.points) ? owned.points : 0;
@@ -207,9 +232,13 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
     const bondId = helpers.bondId ?? null;
     const isUnactivated = !!bondId && !ps?.bonds?.[bondId]?.active;
-    const poolMakers = (isUnactivated && cp?.focus && typeof helpers.poolObtainMakers === 'function')
+    const focusMakers = (isUnactivated && cp?.focus && typeof helpers.poolObtainMakers === 'function')
       ? helpers.poolObtainMakers()
       : [];
+    const engineMakers = (isUnactivated && typeof helpers.poolObtainEngineMakers === 'function')
+      ? helpers.poolObtainEngineMakers()
+      : [];
+    const poolMakers = [...new Set([...focusMakers, ...engineMakers])];
 
     const extra = typeof helpers.extraObtainRewards === 'function'
       ? helpers.extraObtainRewards(poolMakers)
@@ -226,13 +255,13 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const extraFundsPerPrep = extraFunds / preps;
     const extraOpsPerPrep = extraOps / preps;
     const rates = typeof helpers.counterRates === 'function'
-      ? helpers.counterRates()
+      ? helpers.counterRates({ assumeFocusActive: true })
       : { roundGainCharRate: 0, spentCounterRate: 0 };
     const opStacksPerPrep = extraOpsPerPrep * safe(rates.roundGainCharRate);
     const fundStacksPerPrep = extraFundsPerPrep * safe(rates.spentCounterRate);
     const totalExtraStacks = extraCoreStacks + (opStacksPerPrep + fundStacksPerPrep) * preps;
     const extraPoints = (totalExtraStacks > 0 && typeof helpers.stacksToPoints === 'function')
-      ? safe(helpers.stacksToPoints(totalExtraStacks))
+      ? safe(helpers.stacksToPoints(totalExtraStacks, { assumeFocusActive: true }))
       : 0;
 
     return {

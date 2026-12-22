@@ -298,3 +298,38 @@ test('Slice 4a anchor isolation: Anchors ignore pool obtain makers and inactive 
   assert.ok(hyperRes.points > anchorRes.points, 'hyper repeat valuation exceeds anchor owned-only');
   assert.ok(hyperRes.fundsPerPrep > anchorRes.fundsPerPrep, 'hyper repeat funds exceed anchor owned-only');
 });
+
+test('Slice 4b: valuesRefreshChainRewards, economyKindKey, and shouldPinEngineAsFirstSecond window', () => {
+  const gd = makeMockGd({ bossRound: 14 });
+  const r7 = makeMockMatch({ round: 7, gd });
+  const r11 = makeMockMatch({ round: 11, gd });
+  const ps = makeMockPs({ gd, bonds: {} });
+  const repeatRow = { effects: [{ kind: 'traitRepeat', reach: 'economy' }] };
+  const refreshRow = { effects: [{ kind: 'refresh', reach: 'economy' }] };
+  const fundsRow = { effects: [{ kind: 'funds', reach: 'economy' }] };
+
+  const base = new PrtsRoleBase();
+  assert.equal(base.valuesRefreshChainRewards(r7, ps), false);
+  assert.equal(ANCHOR_POLICY.valuesRefreshChainRewards(r7, ps), false);
+  assert.equal(SUPPORT_POLICY.valuesRefreshChainRewards(r7, ps), false);
+  assert.equal(HYPER_POLICY.valuesRefreshChainRewards(r7, ps), true);
+
+  for (const pol of [base, ANCHOR_POLICY, SUPPORT_POLICY]) {
+    assert.equal(pol.economyKindKey(r7, ps, 'investShip', repeatRow, { hasOwnedRefreshTrigger: true, hasRefreshStacker: true }), 'economy');
+    assert.equal(pol.economyKindKey(r7, ps, 'miraShip', refreshRow, { hasOwnedRefreshTrigger: true, hasRefreshStacker: true }), 'economy');
+    assert.equal(pol.economyKindKey(r7, ps, 'visiShip', fundsRow, {}), 'economy');
+  }
+
+  assert.equal(HYPER_POLICY.economyKindKey(r7, ps, 'investShip', repeatRow, {}), 'economy_repeat');
+  assert.equal(HYPER_POLICY.economyKindKey(r7, ps, 'miraShip', refreshRow, { hasOwnedRefreshTrigger: true, hasRefreshStacker: false }), 'economy_refresh');
+  assert.equal(HYPER_POLICY.economyKindKey(r7, ps, 'miraShip', refreshRow, { hasOwnedRefreshTrigger: false, hasRefreshStacker: true }), 'economy_refresh');
+  assert.equal(HYPER_POLICY.economyKindKey(r7, ps, 'miraShip', refreshRow, { hasOwnedRefreshTrigger: false, hasRefreshStacker: false }), 'economy');
+  assert.equal(HYPER_POLICY.economyKindKey(r7, ps, 'visiShip', fundsRow, {}), 'economy');
+
+  assert.equal(HYPER_POLICY.shouldPinEngineAsFirstSecond(r7, ps, { engineBond: 'investShip', blocked: false, late: true, paybackPreps: 5 }), true);
+  assert.equal(HYPER_POLICY.shouldPinEngineAsFirstSecond(r11, ps, { engineBond: 'investShip', blocked: false, late: true, paybackPreps: 5 }), false);
+  assert.equal(HYPER_POLICY.shouldPinEngineAsFirstSecond(r7, ps, { engineBond: 'investShip', blocked: false, late: true, paybackPreps: 1 }), false);
+  assert.equal(HYPER_POLICY.shouldPinEngineAsFirstSecond(r11, ps, { engineBond: 'investShip', blocked: false, late: false, paybackPreps: 1 }), true);
+  assert.equal(ANCHOR_POLICY.shouldPinEngineAsFirstSecond(r7, ps, { engineBond: 'investShip', blocked: false, late: false, paybackPreps: 5 }), false);
+  assert.equal(SUPPORT_POLICY.shouldPinEngineAsFirstSecond(r7, ps, { engineBond: 'investShip', blocked: false, late: false, paybackPreps: 5 }), false);
+});

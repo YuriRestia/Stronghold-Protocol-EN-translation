@@ -387,11 +387,11 @@ function activeStackFundsValue(m, ps, ctx, bond, bondId, { joining = null, proje
   return v;
 }
 
-export function stackFunds(m, ps, ctx, bondId, { joining = null, projected = 0 } = {}) {
+export function stackFunds(m, ps, ctx, bondId, { joining = null, projected = 0, assumeActive = false } = {}) {
   const gd = ctx?.gd || gdOf(m, ps);
   const bond = gd.bond(bondId);
   if (!bond || isBondBlocked(m, gd, bondId) || bond.noStack) return 0;
-  if (!activeOrLit(gd, ps, ctx, bondId, joining)) return 0;
+  if (!assumeActive && !activeOrLit(gd, ps, ctx, bondId, joining)) return 0;
   return activeStackFundsValue(m, ps, ctx, bond, bondId, { joining, projected });
 }
 
@@ -1167,7 +1167,13 @@ export function eventFunds(m, ps, ctx, rec, event, { depth = 0, fielded = false,
     if (t.handIfActive && !fielded && !t.handIfActive.some((b) => ps.bonds?.[b]?.active)) continue;
     const push = (kind, amount, funds, bond = null) => rewards.push({ on: event, kind, bond, amount, funds, trait: t.garrisonId });
     if (t.kind === 'funds') push('funds', t.amount * times, t.amount * times);
-    else if (t.kind === 'refresh') push('refresh', t.amount * times, refreshRewardFunds(m, ps, ctx, t.amount * times));
+    else if (t.kind === 'refresh') {
+      const n = t.amount * times;
+      const funds = prtsEffectivePolicy(m, ps).valuesRefreshChainRewards(m, ps)
+        ? refreshRewardFunds(m, ps, ctx, n)
+        : n * Math.max(0, num(gd.refreshPrice, 1));
+      push('refresh', n, funds);
+    }
     else if (t.kind === 'stacks') {
       if (t.nthRefresh) continue; // fires on a refresh, not on this event
       for (const [b, n] of stacksOf(m, ps, t, rec)) {
@@ -2216,13 +2222,13 @@ export function engineTarget(m, ps, ctx = null) {
         if (v > price && (!later || v > later.engine)) later = entry;
         continue;
       }
-      if (allowSub && !hasUnitGrantInPool && kind === 'obtain' && v > 0) {
+      if (!(v > price)) continue;
+      if (allowSub && !hasUnitGrantInPool && kind === 'obtain') {
         const isSub = traitsOf(gd, gd.chess(id)).some(
           (t) => t.event === 'obtain' && (t.kind === 'refresh' || t.kind === 'stacks' || t.kind === 'item'),
         );
         if (isSub && (!bestSub || v > bestSub.engine)) bestSub = entry;
       }
-      if (!(v > price)) continue;
       if (!bestAny || v > bestAny.engine) bestAny = entry;
       const formsEngine = kind === 'obtain' && obtainTriggerFunds(m, ps, rc, gd.chess(id)).funds > ownedBest + 1e-9;
       if (formsEngine && (!bestEngine || v > bestEngine.engine)) bestEngine = entry;

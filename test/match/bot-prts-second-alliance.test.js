@@ -36,7 +36,7 @@ import {
   skillCycleFacts,
   skillUptimeGain,
 } from '../../server/match/botPrtsSkillUptime.js';
-import { allianceGainFor, allianceReceived, defeatStackTraits, recurringSupply } from '../../server/match/botPrtsTraits.js';
+import { allianceGainFor, allianceReceived, defeatStackTraits, eventFunds, recurringSupply } from '../../server/match/botPrtsTraits.js';
 import { runSteps } from '../../server/match/bot.js';
 import { prtsArrangeSteps, prtsDefeatStackerPlan } from '../../server/match/botPrtsPlacement.js';
 import { rehearsalCap, rehearsalOutcome, RehearsalScore } from '../../server/sim/rehearsal.js';
@@ -1129,4 +1129,149 @@ test('HY7: Yan hyper values investShip positively and not late; miraShip sees Pr
   // coreRefreshStacks accepts target === 'own' (source check avoids fragile global GameData mutation).
   const saSrc = readFileSync(new URL('../../server/match/botPrtsSecondAlliance.js', import.meta.url), 'utf8');
   assert.match(saSrc, /const targetsFocus = t\.target === 'own'\s*\?\s*bonds\.includes\(focus\)/, 'coreRefreshStacks accepts target === own');
+});
+
+test('Slice 4b: Hyper economy buckets, inactive Yan repeat valuation, cheapest tie-break, pinning, and Anchor parity', () => {
+  // (a) R7 Yan hyper with yanShip inactive still scores investShip raw repeat benefit positively and pins it when paybackPreps >= 2.
+  const r7 = seat(777, null, { role: 'hyper' });
+  try {
+    const { m, gd, p0 } = r7;
+    m.round = 7;
+    m.wave = buildNormalWave(gd, m.rngWaves, m.factions, 7);
+    const yanMembers = gd.bond('yanShip').members
+      .filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor)
+      .slice(0, 2); // below yanShip threshold -> inactive
+    for (const id of yanMembers) {
+      const p = p0.newPiece('chess', id, { poolCopies: 0 });
+      const at = freeTile(m, p0, id);
+      if (at) p0.board.set(tileKey(at[0], at[1]), p);
+    }
+    p0.stats = { ...p0.stats, refreshes: 18, buys: 36 };
+    const suzuran = p0.newPiece('chess', 'chess_char_5_10_a', { poolCopies: 0 });
+    const sAt = freeTile(m, p0, 'chess_char_5_10_a');
+    if (sAt) p0.board.set(tileKey(sAt[0], sAt[1]), suzuran);
+    p0.recompute();
+    assert.equal(!!p0.bonds?.yanShip?.active, false, 'yanShip must be inactive for test (a)');
+
+    const read = prtsSecondAlliances(m, p0, 'yanShip');
+    const inv = read.ranked.find((o) => o.id === 'investShip');
+    assert.ok(inv, 'investShip evaluated on R7 inactive Yan hyper');
+    const raw = (inv.parts?.econ || 0) + (inv.parts?.econStacks || 0);
+    assert.ok(raw > 0, `expected raw investShip repeat/econ benefit > 0 with yanShip inactive, got ${raw}`);
+    assert.ok((read.paybackPreps?.investShip ?? 0) >= 2, `expected paybackPreps >= 2 at R7, got ${read.paybackPreps?.investShip}`);
+
+    buildPrtsRoundPlan(m, p0);
+    const seconds = prtsState(p0).seconds || [];
+    assert.equal(seconds[0], 'investShip', `expected investShip pinned first on R7 Yan hyper, got ${JSON.stringify(seconds)}`);
+  } finally {
+    r7.h.m.dispose();
+  }
+
+  // (b) byCheapest beats bySupply when both clamp to equal worth (benefit = 0).
+  const cheap = seat(777, 'yanShip', { role: 'hyper' });
+  try {
+    const { m, gd, p0 } = cheap;
+    m.round = 12;
+    m.wave = buildNormalWave(gd, m.rngWaves, m.factions, 12);
+    p0.stats = { ...p0.stats, refreshes: 0, buys: 0 };
+    p0.recompute();
+    const cp = prtsCenterpiece(m, p0, 'yanShip');
+    const res = secondAllianceWorth(m, p0, cp, 'investShip', { slots: 4 });
+    assert.ok(res.best, 'investShip option exists at R12');
+    const need = res.best.members.length;
+    const bridgeBases = new Set(res.best.bridges.map((id) => gd.baseIdOf(id)));
+    const cheapestPrices = gd.bond('investShip').members
+      .filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor
+        && !bridgeBases.has(gd.baseIdOf(id)) && m.pool.left(gd.baseIdOf(id)) > 0)
+      .map((id) => gd.chessPrice(id))
+      .sort((a, b) => a - b)
+      .slice(0, need);
+    const chosenPrices = res.best.members.map((id) => gd.chessPrice(id)).sort((a, b) => a - b);
+    const sum = (arr) => arr.reduce((s, v) => s + v, 0);
+    assert.equal(sum(chosenPrices), sum(cheapestPrices), `expected cheapest members ${chosenPrices} (sum ${sum(cheapestPrices)}), got ${res.best.members}`);
+  } finally {
+    cheap.h.m.dispose();
+  }
+
+  // (c) visiShip does NOT displace investShip on Hyper.
+  const hyperInv = seat(777, 'yanShip', { role: 'hyper' });
+  try {
+    const { m, p0 } = hyperInv;
+    p0.stats = { ...p0.stats, refreshes: 27, buys: 54 };
+    p0.layers.visiShip = 160;
+    const suzuran = p0.newPiece('chess', 'chess_char_5_10_a', { poolCopies: 0 });
+    const at = freeTile(m, p0, 'chess_char_5_10_a');
+    if (at) p0.board.set(tileKey(at[0], at[1]), suzuran);
+    p0.recompute();
+    const read = prtsSecondAlliances(m, p0, 'yanShip');
+    const inv = read.ranked.find((o) => o.id === 'investShip');
+    assert.ok(inv, 'investShip evaluated on Hyper alongside visiShip');
+    assert.equal(inv.parts?.displaced?.economy_repeat, undefined, 'visiShip must not displace investShip economy_repeat on Hyper');
+    assert.ok((inv.kinds?.economy_repeat || 0) > 0, `expected investShip kinds.economy_repeat > 0, got ${JSON.stringify(inv.kinds)}`);
+  } finally {
+    hyperInv.h.m.dispose();
+  }
+
+  // (d) Provence-owned Hyper does NOT have miraShip displaced by visiShip or investShip.
+  const hyperMira = seat(777, 'siracusaShip', { role: 'hyper' });
+  try {
+    const { m, p0 } = hyperMira;
+    p0.stats = { ...p0.stats, refreshes: 20, buys: 50 };
+    p0.layers.visiShip = 160;
+    p0.layers.miraShip = 120;
+    for (const id of ['chess_char_5_10_a', 'chess_char_1_07_a']) {
+      const p = p0.newPiece('chess', id, { poolCopies: 0 });
+      const at = freeTile(m, p0, id);
+      if (at) p0.board.set(tileKey(at[0], at[1]), p);
+    }
+    p0.recompute();
+    const read = prtsSecondAlliances(m, p0, 'siracusaShip');
+    const mira = read.ranked.find((o) => o.id === 'miraShip');
+    assert.ok(mira, 'miraShip evaluated on Provence-owned Hyper');
+    assert.equal(mira.parts?.displaced?.economy_refresh, undefined, 'miraShip economy_refresh must not be displaced on Hyper');
+    assert.ok((mira.kinds?.economy_refresh || 0) > 0, `expected miraShip kinds.economy_refresh > 0, got ${JSON.stringify(mira.kinds)}`);
+  } finally {
+    hyperMira.h.m.dispose();
+  }
+
+  // (e) Anchor keeps shared 'economy' bucket, 0 engineFreeRefreshesPerPrep, and exact t.amount * times * gd.refreshPrice in eventFunds.
+  const anchorBase = seat(777, 'siracusaShip', { role: 'anchor' });
+  const anchorProv = seat(777, 'siracusaShip', { role: 'anchor' });
+  try {
+    const readBase = prtsSecondAlliances(anchorBase.m, anchorBase.p0, 'siracusaShip');
+    const miraBase = readBase.ranked.find((o) => o.id === 'miraShip');
+    assert.ok(miraBase, 'miraShip evaluated on Anchor');
+    assert.equal(miraBase.kinds?.economy_refresh, undefined, 'Anchor must use shared economy bucket, not economy_refresh');
+    assert.equal(miraBase.kinds?.economy_repeat, undefined, 'Anchor must not use economy_repeat');
+
+    for (const id of ['chess_char_5_10_a', 'chess_char_1_07_a']) {
+      const p = anchorProv.p0.newPiece('chess', id, { poolCopies: 0 });
+      const at = freeTile(anchorProv.m, anchorProv.p0, id);
+      if (at) anchorProv.p0.board.set(tileKey(at[0], at[1]), p);
+    }
+    anchorProv.p0.recompute();
+    const readProv = prtsSecondAlliances(anchorProv.m, anchorProv.p0, 'siracusaShip');
+    const miraProv = readProv.ranked.find((o) => o.id === 'miraShip');
+    assert.ok(miraProv, 'miraShip evaluated on Anchor with Provence + Suzuran');
+    assert.equal(
+      miraProv.parts?.econFunds,
+      miraBase.parts?.econFunds,
+      `Anchor engineFreeRefreshesPerPrep must be 0 (${miraProv.parts?.econFunds} === ${miraBase.parts?.econFunds})`,
+    );
+
+    // eventFunds on Anchor returns exact t.amount * times * gd.refreshPrice even with miraShip active at 100 layers.
+    const { m, gd, p0 } = anchorProv;
+    p0.bondCountBonus.miraShip = 4;
+    p0.layers.miraShip = 100;
+    p0.recompute();
+    const provRec = gd.chess('chess_char_1_07_a');
+    const refRes = eventFunds(m, p0, { gd }, provRec, 'obtain').rewards.filter((r) => r.kind === 'refresh');
+    assert.ok(refRes.length > 0, 'Provence has refresh obtain reward');
+    for (const r of refRes) {
+      assert.equal(r.funds, r.amount * Math.max(0, gd.refreshPrice), `Anchor refresh reward must not chain (${r.funds} vs ${r.amount * gd.refreshPrice})`);
+    }
+  } finally {
+    anchorBase.h.m.dispose();
+    anchorProv.h.m.dispose();
+  }
 });

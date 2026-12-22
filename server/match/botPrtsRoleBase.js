@@ -421,6 +421,30 @@ export class PrtsRoleBase {
   }
 
   /**
+   * True when the role values free-refresh chain rewards and marginal refresh stacks in `eventFunds` / `engineFreeRefreshesPerPrep`.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  valuesRefreshChainRewards(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * Opportunity-cost bucket key for an alliance's economy-reach benefit in `tierWorth`.
+   * Default preserves the shared `'economy'` bucket for Anchors and Support.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {string} _bondId
+   * @param {any} _row
+   * @param {any} _ctx
+   * @returns {string}
+   */
+  economyKindKey(_m, _ps, _bondId, _row, _ctx) {
+    return 'economy';
+  }
+
+  /**
    * True when a non-hyper seat may add the anchor `engine-cycle` planner branch.
    * @param {any} _m
    * @param {any} _ps

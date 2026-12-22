@@ -447,3 +447,49 @@ test('HY6: Kazimierz-banned substitute engine valuation, refresh chaining, and e
   assert.equal(oppNoSub.canInfinite, false);
   assert.equal(oppNoSub.mode, 'econ_hybrid');
 });
+
+test('Slice 4b: engineTarget never returns a negative-ROI substitute op while keeping profitable substitutes', () => {
+  const LOW_STACK_OP = 'chess_char_1_12_a'; // stack op with full value < price on R1
+  const PROVENCE = 'chess_char_1_07_a'; // Siracusa refresh obtain op
+  const VULPISFOGLIA = 'chess_char_3_18_a'; // Siracusa + Swift stack obtain op
+
+  const { h, gd, p0 } = seat(81018, { band: 'band_lisa', round: 1, level: 1, funds: 5 });
+  const m = h.m;
+  m.disabledBonds = ['kazimierzShip'];
+  p0.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper', focus: 'siracusaShip' } };
+  // Keep ordinary pool cards intact and remove every other obtain op so only a negative-ROI substitute remains.
+  const keepBase = gd.baseIdOf(LOW_STACK_OP);
+  for (const id of retriggerTable(gd).obtain) {
+    const base = gd.baseIdOf(id);
+    if (base !== keepBase && m.pool.left(base) > 0) m.pool.take(base, m.pool.left(base));
+  }
+  const lowVal = engineBuyValue(m, p0, buildContext(m, p0), LOW_STACK_OP).engine;
+  assert.ok(lowVal <= gd.chessPrice(keepBase), `precondition: ${LOW_STACK_OP} ROI <= 0 (${lowVal} <= ${gd.chessPrice(keepBase)})`);
+  const r1Target = engineTarget(m, p0);
+  assert.equal(r1Target, null, `expected null on R1 negative-ROI substitute pool, got ${JSON.stringify(r1Target)}`);
+
+  // On a healthy mid-game hyper seat with Flametail banned, profitable Provence/Vulpisfoglia substitutes are still chosen.
+  const sub = seat(81019, { band: 'band_lisa', round: 8, level: 5, funds: 20 });
+  const sm = sub.h.m;
+  const sgd = sub.gd;
+  const sp0 = sub.p0;
+  sm.disabledBonds = ['kazimierzShip'];
+  sp0.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper', focus: 'siracusaShip', second: ['miraShip'] } };
+  const table = retriggerTable(sgd);
+  for (const id of table.obtain) {
+    const base = sgd.baseIdOf(id);
+    if (base === sgd.baseIdOf(PROVENCE) || base === sgd.baseIdOf(VULPISFOGLIA)) continue;
+    const isUnitOrFunds = traitsOf(sgd, sgd.chess(id)).some(
+      (t) => t.event === 'obtain' && (t.kind === 'unit' || t.kind === 'funds'),
+    );
+    if (isUnitOrFunds && sm.pool.left(base) > 0) sm.pool.take(base, sm.pool.left(base));
+  }
+  const kept = new Set([sgd.baseIdOf(PROVENCE), sgd.baseIdOf(VULPISFOGLIA)]);
+  for (const [base] of sm.pool.entries) {
+    if (!kept.has(base) && sm.pool.left(base) > 0) sm.pool.take(base, sm.pool.left(base));
+  }
+  const pickedSub = engineTarget(sm, sp0);
+  assert.ok(pickedSub, 'profitable substitute op is returned when Flametail is banned');
+  assert.ok(pickedSub.engine > pickedSub.price, `substitute ROI positive: ${pickedSub.engine} > ${pickedSub.price}`);
+  assert.ok(kept.has(sgd.baseIdOf(pickedSub.id)), `expected Provence or Vulpisfoglia, got ${pickedSub.id}`);
+});
