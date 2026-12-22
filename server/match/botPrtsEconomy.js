@@ -55,6 +55,7 @@ import {
   buyPriorityMorphOrProjection,
   canUseItemPiece,
   readItemResults,
+  scoreCombatShopItem,
   sustainNeedOf,
   useImmediateConsumables,
 } from './botPrtsItems.js';
@@ -129,11 +130,13 @@ import {
 import { prtsWaveRoutes } from './botPrtsWave.js';
 import {
   allianceDamageMul,
+  COMBAT_ITEM_CATEGORIES,
   copyFrontOperators,
   enablerDeals,
   engineBuyValue,
   engineLineupPoints,
   engineTarget,
+  itemWorthOnBoard,
   ownedSupplyMap,
   POINTS_PER_FUND,
   prtsPriceToken,
@@ -3573,6 +3576,24 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       } else {
         line = null;
       }
+      if (!line && !ahead) {
+        const rec = gd.item(slot.id);
+        const gearPol = prtsEffectivePolicy(m, ps, { rawRole: role }).combatGearPolicy(m, ps);
+        const completesMerge = !!ps.completesItemMerge?.(slot.id);
+        const tierOk = (rec?.tier || 1) >= gearPol.minTier || completesMerge || m.round >= gd.bossRound;
+        if (rec && COMBAT_ITEM_CATEGORIES.includes(rec.category)
+          && m.round >= gearPol.minRound && tierOk
+          && itemWorthOnBoard(m, ps, ctx, slot.id) > 0) {
+          const scored = scoreCombatShopItem(m, ps, rec, {
+            focus: ctx.focus,
+            seconds: ctx.seconds,
+            completesMerge,
+          });
+          if (scored && scored.planScore - price >= minBuyScore) {
+            v = scored.planScore - price;
+          }
+        }
+      }
     }
     const hit = scoreForesightSlot(m, ps, gd, slot, snipeOpts);
     if (hit && hit.score - price > v) {
@@ -4113,7 +4134,12 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     }
 
     // 2. Priority shop items (Damazti Isomorph, bond items for bridges, consumables, Projection/Mimicry).
-    if (!fillOnly && buyBestPrtsShopItem(m, ps, { takeOffers: () => prtsTakeOffers(m, ps), hold: itemHold })) {
+    const gearPol = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).combatGearPolicy(m, ps);
+    if (!fillOnly && buyBestPrtsShopItem(m, ps, {
+      takeOffers: () => prtsTakeOffers(m, ps),
+      allowLooseCombatGear: gearPol.allowLooseInBuyLoop,
+      hold: itemHold,
+    })) {
       memo = null;
       continue;
     }
@@ -4176,6 +4202,12 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
 
     if (shouldBuy) {
       const bought = ps.shop.slots[bestSlot];
+      if (bought?.kind === 'item') {
+        if (!tryAction(() => ps.buy(bestSlot))) return;
+        memo = null;
+        useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+        continue;
+      }
       const boughtRec = gd.chess(bought.id);
       const before = sellOnArrivalMorph(m, ps, boughtRec, ctx.focus) ? new Set(ps.allChess().map((p) => p.uid)) : null;
       if (!tryAction(() => ps.buy(bestSlot))) return;

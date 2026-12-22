@@ -46,7 +46,15 @@ import {
 import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { drainPerSecond, drainStackGain } from './botPrtsKnockouts.js';
-import { compareSupplyLines, stackSupplyPoints, SUPPLY_POINTS_CAP } from './botPrtsTraits.js';
+import {
+  COMBAT_ITEM_CATEGORIES,
+  compareSupplyLines,
+  stackSupplyPoints,
+  SUPPLY_POINTS_CAP,
+} from './botPrtsTraits.js';
+import { allianceRow } from './botPrtsAllianceTable.js';
+import { prtsLeakedLastRound } from './botPrtsLeakSignal.js';
+import { prtsUnitRow } from './botPrtsUnitProfile.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
 import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
@@ -63,6 +71,327 @@ import {
  * combat gear that completes a merge (findBestPrtsShopItem 60 + tier), below the economy and bond items above it.
  */
 const DRAIN_STACK_PRIORITY = 60;
+
+const SP_BUFF_KEYS = new Set(['sp_recovery_per_sec', 'sp_each_person', 'addition_sp', 'init_sp']);
+const PURE_DEF_KEYS = new Set([
+  'def',
+  'max_hp',
+  'init_max_hp',
+  'ex_max_hp',
+  'magic_resistance',
+  'undeadable_duration',
+  'taunt_level',
+  'hp_ratio',
+  'max_respawn_cnt',
+  'damage_scale_minus',
+]);
+const NON_DEF_KEYS = new Set([
+  'atk',
+  'atk_scale',
+  'atk_scale_1',
+  'atk_scale_2',
+  'atk_scale_ex',
+  'attack_speed',
+  'damage',
+  'magic_resist_penetrate',
+  'sp_recovery_per_sec',
+  'sp_each_person',
+  'addition_sp',
+  'init_sp',
+  'cold',
+  'stun',
+  'disarmed_duration',
+  'ammo_percent',
+]);
+const COMBAT_PLAN_BASE_BY_TIER = Object.freeze([0, 9, 11, 14, 17, 21, 25]);
+const COMBAT_PLAN_MIN = 10;
+const COMBAT_PLAN_MAX = 34;
+
+function collectItemBuffParams(rec) {
+  const buffKeys = new Set();
+  const paramKeys = new Set();
+  for (const b of Array.isArray(rec?.buffs) ? rec.buffs : []) {
+    if (b?.key) buffKeys.add(b.key);
+    if (b?.bb && typeof b.bb === 'object') {
+      for (const k of Object.keys(b.bb)) paramKeys.add(k);
+    }
+  }
+  return { buffKeys, paramKeys };
+}
+
+function addsLayerOnSkillCast(gd, chessRec) {
+  return (chessRec?.garrisonIds || []).some((gid) => {
+    const g = gd.garrison(gid);
+    return g?.eventType === 'IN_BATTLE' && g.bbStr?.key === 'act1autochess_gar_event_useskill';
+  });
+}
+
+function hasDeployedHealerOnBoard(m, ps, gd) {
+  const round = m?.round ?? 1;
+  for (const p of ps.board.values()) {
+    if (p?.kind !== 'chess') continue;
+    const c = gd.chess(p.id);
+    if (c && isHealerRec(c)) return true;
+    const prof = prtsUnitRow(gd, p.id, { round });
+    if ((prof?.jobs?.heals ?? 0) >= 0.3) return true;
+  }
+  return false;
+}
+
+function ownSeatLeakedLastRound(m, ps) {
+  const results = m?.lastResults;
+  const r = results && typeof results.get === 'function' ? results.get(ps?.playerId) : null;
+  if (!r) return false;
+  return prtsLeakedLastRound(m, ps);
+}
+
+function classifyCombatItem(rec, params) {
+  if (rec.category === 'SP') return 'SP';
+  for (const k of params.paramKeys) {
+    if (SP_BUFF_KEYS.has(k)) return 'SP';
+  }
+  for (const k of params.buffKeys) {
+    if (SP_BUFF_KEYS.has(k)) return 'SP';
+  }
+  if (rec.category === 'SURVIVAL') return 'SURVIVAL';
+  let hasDef = false;
+  let hasNonDef = false;
+  for (const k of params.paramKeys) {
+    if (PURE_DEF_KEYS.has(k)) hasDef = true;
+    if (NON_DEF_KEYS.has(k)) hasNonDef = true;
+  }
+  if (hasDef && !hasNonDef) return 'SURVIVAL';
+  return 'DPS';
+}
+
+function isPureAspdItem(rec, params) {
+  const mod = faItemMods(rec);
+  if (!mod || !(mod.aspd > 0) || mod.atk > 0 || mod.resPen > 0 || mod.weak) return false;
+  for (const k of params.paramKeys) {
+    if (k === 'max_hp' || k === 'def' || k === 'magic_resistance'
+      || k === 'damage_scale' || k === 'damage' || k.startsWith('atk_scale')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasHeavyAspdAlliance(gd, ps) {
+  for (const [bondId, state] of Object.entries(ps?.bonds || {})) {
+    if (!state?.active) continue;
+    const bRec = gd.bond?.(bondId);
+    if (!bRec?.isCore) continue;
+    const row = allianceRow(bondId);
+    if (!row?.effects) continue;
+    const activeTier = state.tier || 1;
+    const layers = ps.layers?.[bondId] || 0;
+    const bb = bRec.bb || {};
+    for (const e of row.effects) {
+      if (e.kind !== 'aspd' || e.form !== 'points' || (e.tier || 1) > activeTier) continue;
+      if (e.reach !== 'allOps' && e.reach !== 'members') continue;
+      const baseVal = e.base ? Number(bb[e.base] ?? 0) : 0;
+      const perStack = e.perStack ? Number(bb[e.perStack] ?? 0) : 0;
+      if (baseVal + perStack * layers >= 25 || (e.perStack && layers >= 20)) return true;
+    }
+  }
+  return false;
+}
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function legalCombatCarriersForItem(m, ps, gd, rec) {
+  const forbidsDiy = itemForbidsDiy(rec);
+  const out = [];
+  for (const p of ps.board.values()) {
+    if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) continue;
+    const c = gd.chess(p.id);
+    if (!c || (forbidsDiy && chessIsDiy(c))) continue;
+    if ((p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId)) continue;
+    const pb = pieceBonds(gd, p, m.rules);
+    if (rec.requiresBondId && !pb.includes(rec.requiresBondId)) continue;
+    out.push({ piece: p, rec: c, bonds: pb });
+  }
+  return out;
+}
+
+/**
+ * P1-pure combat shop item scorer across all COMBAT_ITEM_CATEGORIES.
+ * Reads item category/buffs/constraints, v11 operator profiles (table lookup only), and role/board state.
+ * Returns { carrier, planScore, priority, category, completesMerge, fit } or null when unwearable/unsafe.
+ */
+export function scoreCombatShopItem(m, ps, rec, opts = {}) {
+  if (!ps || !rec || !COMBAT_ITEM_CATEGORIES.includes(rec.category)) return null;
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const focus = opts.focus ?? st.focus ?? null;
+  const seconds = opts.seconds ?? prtsSecondList(st);
+  const completesMerge = opts.completesMerge ?? !!ps.completesItemMerge?.(rec.id);
+  const round = m?.round ?? 1;
+  const tier = clamp(rec.tier || 1, 1, 6);
+
+  let carriers = legalCombatCarriersForItem(m, ps, gd, rec);
+  if (!carriers.length) return null;
+
+  const isDrain = drainPerSecond(rec) > 0;
+  const stacker = isDrain ? drainStackCarrier(m, ps, rec) : null;
+  if (isDrain && !stacker) {
+    if (!hasDeployedHealerOnBoard(m, ps, gd)) return null;
+    carriers = carriers.filter(({ rec: c }) => !isHealerRec(c) && c.attackKind !== 'none');
+    if (!carriers.length) return null;
+  }
+
+  const params = collectItemBuffParams(rec);
+  const kind = classifyCombatItem(rec, params);
+  const bleeding = (ps.lp ?? 50) <= 25 || ownSeatLeakedLastRound(m, ps);
+  const mod = faItemMods(rec);
+  const model = mod ? fieldModel(m, ps, !m.wave) : null;
+  const T = mod ? faRehearsalTicks(m) * TICK : 0;
+
+  let best = null;
+  let bestRank = -Infinity;
+  let bestFit = 0;
+
+  if (isDrain && stacker) {
+    const stackCarrier = stacker.piece;
+    const priority = DRAIN_STACK_PRIORITY + tier;
+    const planScore = clamp(COMBAT_PLAN_BASE_BY_TIER[tier] + 4 + (completesMerge ? 4 : 0), COMBAT_PLAN_MIN, COMBAT_PLAN_MAX);
+    return {
+      carrier: stackCarrier,
+      planScore,
+      priority,
+      category: rec.category,
+      completesMerge,
+      fit: 1,
+    };
+  }
+
+  if (kind === 'SP') {
+    for (const entry of carriers) {
+      const { piece, rec: c, bonds } = entry;
+      const prof = prtsUnitRow(gd, piece.id, { round });
+      const jobs = prof?.jobs || null;
+      const onCast = addsLayerOnSkillCast(gd, c);
+      const hasSkill = !!prof?.skillCycle || (c.stats?.sp ?? 0) > 0;
+      const qualifies = onCast || (jobs?.deals ?? 0) >= 0.3 || (jobs?.heals ?? 0) >= 0.3 || hasSkill;
+      if (!qualifies) continue;
+
+      let rank = (gd.isGolden(piece.id) ? 35 : 0) + (gd.tierOf(piece.id) || 1) * 6;
+      if (onCast) rank += 55;
+      rank += Math.max(jobs?.deals ?? 0, jobs?.heals ?? 0) * 30;
+      if (focus && bonds.includes(focus)) rank += 14;
+      else if (bonds.some((b) => seconds.includes(b))) rank += 7;
+      if (rank > bestRank || (best && rank === bestRank && piece.uid < best.uid)) {
+        bestRank = rank;
+        best = piece;
+        bestFit = clamp((onCast ? 0.45 : 0.2) + Math.max(jobs?.deals ?? 0, jobs?.heals ?? 0) * 0.5
+          + (focus && bonds.includes(focus) ? 0.15 : 0), 0.25, 1);
+      }
+    }
+    if (!best) return null;
+  } else if (kind === 'SURVIVAL') {
+    for (const entry of carriers) {
+      const { piece, rec: c, bonds } = entry;
+      const prof = prtsUnitRow(gd, piece.id, { round });
+      const isMeleeBlocker = (c.position === 'MELEE' || c.position === 'ALL')
+        && (c.stats?.blockCnt ?? 1) > 0
+        && !prof?.shelter;
+      if (!isMeleeBlocker) continue;
+      if (prof && (prof.jobs?.holds ?? 0) < 0.35) continue;
+      if (!prof && c.attackKind === 'none') continue;
+
+      let rank = (gd.isGolden(piece.id) ? 35 : 0) + (gd.tierOf(piece.id) || 1) * 6;
+      rank += (prof?.jobs?.holds ?? 0.45) * 40;
+      if (focus && bonds.includes(focus)) rank += 12;
+      else if (bonds.some((b) => seconds.includes(b))) rank += 6;
+      if (rank > bestRank || (best && rank === bestRank && piece.uid < best.uid)) {
+        bestRank = rank;
+        best = piece;
+        bestFit = clamp((prof?.jobs?.holds ?? 0.45) * 0.8 + (focus && bonds.includes(focus) ? 0.15 : 0), 0.25, 1);
+      }
+    }
+    if (!best) return null;
+  } else {
+    const dpsCarriers = carriers.filter(({ rec: c }) => !isHealerRec(c) && c.attackKind !== 'none');
+    const pool = dpsCarriers.length
+      ? dpsCarriers
+      : ((rec.category === 'BOND_SIGNATURE' || rec.category === 'SET') ? carriers : []);
+    if (!pool.length) return null;
+
+    for (const entry of pool) {
+      const { piece, bonds } = entry;
+      const prof = prtsUnitRow(gd, piece.id, { round });
+      const jobs = prof?.jobs || null;
+      let rank = (gd.isGolden(piece.id) ? 40 : 0) + (gd.tierOf(piece.id) || 1) * 7;
+      rank += (jobs?.dealsRank ?? jobs?.deals ?? 0.35) * 35;
+      if (mod) {
+        const bossSc = scoreBossItemOnCarrier(m, ps, piece, rec, model, T);
+        if (Number.isFinite(bossSc) && bossSc > 0) rank += Math.min(40, bossSc * 0.05);
+      }
+      if (rec.requiresBondId && bonds.includes(rec.requiresBondId)) rank += 24;
+      if (focus && bonds.includes(focus)) rank += 16;
+      else if (bonds.some((b) => seconds.includes(b))) rank += 8;
+
+      if (rank > bestRank || (best && rank === bestRank && piece.uid < best.uid)) {
+        bestRank = rank;
+        best = piece;
+        const matchFocus = !!(focus && bonds.includes(focus));
+        const matchReq = !!(rec.requiresBondId && bonds.includes(rec.requiresBondId));
+        bestFit = clamp(0.35 + (jobs?.deals ?? 0.3) * 0.4 + (gd.isGolden(piece.id) ? 0.15 : 0)
+          + (matchFocus || matchReq ? 0.15 : 0), 0.3, 1);
+      }
+    }
+    if (!best) return null;
+  }
+
+  const bestBonds = pieceBonds(gd, best, m.rules);
+  const sigMatch = rec.category === 'BOND_SIGNATURE'
+    && ((rec.requiresBondId && bestBonds.includes(rec.requiresBondId)) || (focus && bestBonds.includes(focus)));
+  const focusMatch = !!focus && bestBonds.includes(focus);
+  const roundScale = round >= gd.bossRound ? 2 : round >= 10 ? 1 : 0;
+
+  let planScore = COMBAT_PLAN_BASE_BY_TIER[tier] * (kind === 'SURVIVAL' && !bleeding ? 0.8 : 1);
+  planScore += bestFit * 3.5;
+  if (completesMerge) planScore += 4;
+  if (sigMatch) planScore += 3;
+  else if (focusMatch) planScore += 1.25;
+  if (kind === 'SURVIVAL' && bleeding) planScore += 5;
+  if (kind === 'SP' && addsLayerOnSkillCast(gd, gd.chess(best.id))) planScore += 2.5;
+  planScore += roundScale;
+
+  if (kind === 'DPS' && isPureAspdItem(rec, params) && hasHeavyAspdAlliance(gd, ps)) {
+    planScore *= 0.85;
+    bestFit = clamp(bestFit * 0.85, 0.2, 1);
+  }
+  planScore = clamp(planScore, COMBAT_PLAN_MIN, COMBAT_PLAN_MAX);
+
+  let priority = 54 + tier;
+  if (round >= gd.bossRound) {
+    priority = Math.min(68, 62 + tier);
+  } else if (completesMerge) {
+    priority = Math.min(68, 60 + tier);
+  } else if (sigMatch) {
+    priority = Math.min(67, 58 + tier);
+  } else if (tier >= 5) {
+    priority = Math.min(66, 57 + tier);
+  } else if (kind === 'SURVIVAL' && bleeding) {
+    priority = Math.min(65, 56 + tier);
+  } else if (kind === 'SP' && addsLayerOnSkillCast(gd, gd.chess(best.id))) {
+    priority = Math.min(65, 56 + tier);
+  } else if (hasDuckLordLobby(m, gd) && tier >= 3) {
+    priority = Math.min(64, 55 + tier);
+  }
+
+  return {
+    carrier: best,
+    planScore,
+    priority,
+    category: rec.category,
+    completesMerge,
+    fit: bestFit,
+  };
+}
 
 const COIN_CONSUMABLE_KEYS = new Set([
   'gain_coin_when_round_start',
@@ -681,6 +1010,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
   if (!ps || freeSlot(ps.hand) < 0) return null;
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
+  const gearPol = prtsEffectivePolicy(m, ps, { rawRole: st.role }).combatGearPolicy(m, ps);
   const focus = st.focus ?? null;
   const seconds = prtsSecondList(st);
   const bankReserve = fundsReserveOf(m, ps);
@@ -717,12 +1047,16 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
       priority = DRAIN_STACK_PRIORITY + (rec.tier || 1);
     } else if (rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
       if (ps.funds - price >= bankReserve || !bankReserve) priority = 100;
-    } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound) {
-      const matchesFocus = rec.giveBondId === focus || (seconds.includes(rec.giveBondId) && hasMorph);
-      if (matchesFocus && hasBridgeAccess
-        && needsAnotherEmblem(rec.giveBondId) && ps.funds - price >= Math.max(bankReserve, 4)) {
-        priority = 86;
-      }
+    } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound
+      && rec.giveBondId === focus && !needsAnotherEmblem(rec.giveBondId)) {
+      // HY8: do not buy a redundant focus emblem copy (morphs <= emblems) through the combat fallback.
+      priority = 0;
+    } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 4 && m.round < gd.bossRound
+      && (rec.giveBondId === focus || (seconds.includes(rec.giveBondId) && hasMorph))
+      && hasBridgeAccess
+      && needsAnotherEmblem(rec.giveBondId)
+      && ps.funds - price >= Math.max(bankReserve, 4)) {
+      priority = 86;
     } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
       const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
         && (gd.tierOf(p.id) || 1) >= (m.round >= 11 ? 4 : 5)
@@ -749,45 +1083,40 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
         else if (effKey === 'gain_coin_when_round_start') priority = gd.bossRound - m.round >= 5 ? 74 : 0;
         else priority = 73;
       }
-    } else if (m.round >= gd.bossRound && faItemMods(rec)) {
-      const carriers = [...ps.board.values()].filter((p) => {
-        if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
-        const c = gd.chess(p.id);
-        return c && !isHealerRec(c) && c.attackKind !== 'none'
-          && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
-      });
-      if (carriers.length && ps.funds - price >= bankReserve) priority = 62 + (rec.tier || 1);
+    } else if (m.round >= gd.bossRound && COMBAT_ITEM_CATEGORIES.includes(rec.category)) {
+      const scored = scoreCombatShopItem(m, ps, rec, { focus, seconds });
+      if (scored && ps.funds - price >= bankReserve) {
+        priority = Math.max(62 + (rec.tier || 1), scored.priority);
+      }
     } else if (m.round >= 6 && m.round < gd.bossRound && prtsEffectivePolicy(m, ps, { rawRole: st.role }).isHyperFarmingActive(m, ps)
       && !isBondBlocked(m, gd, 'visiShip') && (ps.layers?.visiShip || 0) < 150
-      && isHyperFarmItemId(slot.id)) {
-      const hasExSlot = ps.allChess().some((p) => p?.kind === 'chess'
+      && isHyperFarmItemId(slot.id)
+      && ps.funds - price >= Math.max(bankReserve, 2)
+      && ps.allChess().some((p) => p?.kind === 'chess'
         && gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE
         && hasFreeEquipSlot(m, ps, p, rec)
-        && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId));
-      if (hasExSlot && ps.funds - price >= Math.max(bankReserve, 2)) {
-        const rankIdx = HYPER_FARM_ITEM_PREFIXES.findIndex((pfx) => String(slot.id).startsWith(pfx));
-        priority = 92 - (rankIdx >= 0 ? rankIdx * 2 : 8);
-      }
-    } else if (m.round >= 6 && m.round < gd.bossRound && faItemMods(rec)) {
-      const carriers = [...ps.board.values()].filter((p) => {
-        if (p?.kind !== 'chess' || !hasFreeEquipSlot(m, ps, p, rec)) return false;
-        const c = gd.chess(p.id);
-        return c && !isHealerRec(c) && c.attackKind !== 'none'
-          && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
-      });
-      if (carriers.length) {
-        if (ps.completesItemMerge?.(slot.id) && ps.funds - price >= Math.max(bankReserve, 2)) {
-          priority = 60 + (rec.tier || 1);
-        } else if ((rec.tier || 1) >= 5 && ps.funds - price >= Math.max(bankReserve, 8)) {
-          priority = 57 + (rec.tier || 1);
-        } else if (hasDuckLordLobby(m, gd) && (rec.tier || 1) >= 3 && ps.funds - price >= Math.max(bankReserve, 5)) {
-          priority = 55 + (rec.tier || 1);
-        } else if (allowLooseCombatGear && (rec.tier || 1) >= 2 && ps.funds - price >= Math.max(bankReserve, 4)) {
-          priority = 54 + (rec.tier || 1);
+        && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId))) {
+      const rankIdx = HYPER_FARM_ITEM_PREFIXES.findIndex((pfx) => String(slot.id).startsWith(pfx));
+      priority = 92 - (rankIdx >= 0 ? rankIdx * 2 : 8);
+    } else if (m.round >= gearPol.minRound && m.round < gd.bossRound && COMBAT_ITEM_CATEGORIES.includes(rec.category)) {
+      const completesMerge = !!ps.completesItemMerge?.(slot.id);
+      const tier = rec.tier || 1;
+      const scored = scoreCombatShopItem(m, ps, rec, { focus, seconds, completesMerge });
+      if (scored) {
+        if (completesMerge && ps.funds - price >= Math.max(bankReserve, 2)) {
+          priority = Math.max(60 + tier, scored.priority);
+        } else if (tier >= 5 && ps.funds - price >= Math.max(bankReserve, 8)) {
+          priority = Math.max(57 + tier, scored.priority);
+        } else if (hasDuckLordLobby(m, gd) && tier >= 3 && ps.funds - price >= Math.max(bankReserve, 5)) {
+          priority = Math.max(55 + tier, scored.priority);
+        } else if (allowLooseCombatGear && tier >= gearPol.minTier
+          && ps.funds - price >= Math.max(bankReserve, gearPol.looseReserve)) {
+          priority = scored.priority;
         }
       }
-    } else if (ps.completesItemMerge?.(slot.id) && ((rec.tier || 1) >= 4 || (m.round >= gd.bossRound && !!faItemMods(rec)))
-      && ps.funds - price >= bankReserve) {
+    } else if (ps.completesItemMerge?.(slot.id) && ((rec.tier || 1) >= 4 || (m.round >= gd.bossRound && COMBAT_ITEM_CATEGORIES.includes(rec.category)))
+      && ps.funds - price >= bankReserve
+      && !(drainPerSecond(rec) > 0 && !drainStackCarrier(m, ps, rec) && !hasDeployedHealerOnBoard(m, ps, gd))) {
       const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && hasFreeEquipSlot(m, ps, p, rec));
       if (hasCarrier) priority = 58 + (rec.tier || 1);
     }
@@ -1387,6 +1716,20 @@ function drainStackCarrier(m, ps, itemRec) {
  * damage items wait for the prep-end hunt (botPrtsPrepEnd.js prtsFinalAssaultHunt, which places them by the rehearsed
  * leader damage) until it ran this prep (`prep.faHuntDone`).
  */
+function emblemRaisesBondTier(gd, ps, carrier, itemRec) {
+  if (!carrier || !itemRec) return false;
+  const before = computeBonds(gd, ps);
+  const saved = carrier.items;
+  carrier.items = [...(saved || []), { id: itemRec.id, uid: -1 }];
+  let after;
+  try {
+    after = computeBonds(gd, ps);
+  } finally {
+    carrier.items = saved;
+  }
+  return Object.entries(after).some(([bId, nextState]) => (nextState?.tier || 0) > (before[bId]?.tier || 0));
+}
+
 function equipRemainingPrtsItems(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
@@ -1395,6 +1738,8 @@ function equipRemainingPrtsItems(m, ps) {
   const preBoss = m.round < gd.bossRound;
   const needTopCapHold = !!focus && topBondThreshold(gd, focus) > ps.deployCap;
   const hasStagedDiy = !!bestOffFactionDiyCarry(m, ps, gd, focus);
+  const hasMorphOrShopMorph = countOwnedMorphs(gd, ps) > 0
+    || (ps.shop?.slots || []).some((s) => s && !s.sold && s.kind === 'item' && gd.item(s.id)?.canGiveBond);
   const hasDeployedPromoteTarget = [...ps.board.values()].some(
     (p) => p?.kind === 'chess' && !gd.isGolden(p.id) && (gd.tierOf(p.id) || 1) >= 4,
   );
@@ -1426,9 +1771,13 @@ function equipRemainingPrtsItems(m, ps) {
     const effKey = itemEffectKey(rec);
     // Hold Damazti / 1 Focus Bond Emblem pre-R14 only for high-threshold foci (>deployCap) or staged off-faction T6 DIY.
     if (rec.canGiveBond && preBoss && (needTopCapHold || hasStagedDiy)) continue;
-    if (!heldFocusEmblem && rec.giveBondId && !rec.canGiveBond && rec.giveBondId === focus && preBoss && needTopCapHold) {
-      heldFocusEmblem = true;
-      continue;
+    if (!heldFocusEmblem && rec.giveBondId && !rec.canGiveBond && rec.giveBondId === focus
+      && preBoss && m.round <= 12 && needTopCapHold && (hasMorphOrShopMorph || hasStagedDiy)) {
+      const emblemCarrier = pickBondEmblemCarrier(m, ps, rec, focus, seconds);
+      if (!emblemRaisesBondTier(gd, ps, emblemCarrier, rec)) {
+        heldFocusEmblem = true;
+        continue;
+      }
     }
     if (effKey === 'use_equip_upgrade_char' && preBoss && !hasDeployedPromoteTarget) continue;
     if (deferBossGear && faItemMods(rec)) continue;
@@ -1457,9 +1806,12 @@ function equipRemainingPrtsItems(m, ps) {
     }
 
     // UV31: a drain item goes on the knock-out stacker it adds the most stacks a battle to (drainStackCarrier); with
-    // none, the carrier scores below as before
+    // none, require a deployed healer and restrict to non-healer combat carriers.
     const stacker = drainStackCarrier(m, ps, rec);
     if (stacker && prtsEquip(m, ps, item, stacker.piece)) continue;
+
+    const isDrain = drainPerSecond(rec) > 0;
+    if (isDrain && !hasDeployedHealerOnBoard(m, ps, gd)) continue;
 
     let best = null;
     let bestScore = -Infinity;
@@ -1470,6 +1822,10 @@ function equipRemainingPrtsItems(m, ps) {
     for (const p of ps.board.values()) {
       if (p?.kind !== 'chess') continue;
       if (promotes && gd.isGolden(p.id)) continue;
+      if (isDrain) {
+        const c = gd.chess(p.id);
+        if (!c || isHealerRec(c) || c.attackKind === 'none') continue;
+      }
       const sc = mod
         ? scoreBossItemOnCarrier(m, ps, p, rec, model, T)
         : scoreSupportCarrier(m, ps, p, rec, focus, seconds);

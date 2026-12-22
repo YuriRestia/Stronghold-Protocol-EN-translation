@@ -524,4 +524,27 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     }
     return 0;
   }
+
+  /**
+   * Keeps Hyper R4-R8 gold on leveling and engine setup while still allowing R9+ combat gear.
+   * @param {any} m
+   * @param {any} _ps
+   * @returns {{ minRound: number, allowLooseInBuyLoop: boolean, looseReserve: number, minTier: number }}
+   */
+  combatGearPolicy(m, _ps) {
+    if ((m?.round ?? 0) < 9) {
+      return {
+        minRound: 6,
+        allowLooseInBuyLoop: false,
+        looseReserve: 6,
+        minTier: 4,
+      };
+    }
+    return {
+      minRound: 4,
+      allowLooseInBuyLoop: true,
+      looseReserve: 2,
+      minTier: 1,
+    };
+  }
 }

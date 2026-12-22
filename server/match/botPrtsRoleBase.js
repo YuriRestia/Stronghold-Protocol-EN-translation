@@ -608,4 +608,20 @@ export class PrtsRoleBase {
   cycleMomentumBonus(_m, _ps, _gd) {
     return 0;
   }
+
+  /**
+   * Combat equipment purchase policy for this role.
+   * Anchors and Support inherit open R4+ buying; Hyper overrides R4-R8 conservatively.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {{ minRound: number, allowLooseInBuyLoop: boolean, looseReserve: number, minTier: number }}
+   */
+  combatGearPolicy(_m, _ps) {
+    return {
+      minRound: 4,
+      allowLooseInBuyLoop: true,
+      looseReserve: 2,
+      minTier: 1,
+    };
+  }
 }

@@ -11,7 +11,9 @@
 // No operator is named here: every rule is read from those fields, so the reader covers custom and plugin operators.
 // Values are in funds. Numbers come from the data; the few weights of the bot's own judgement are labelled bot tuning.
 
+import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
+import { pieceBonds } from './bondsMeta.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
@@ -988,6 +990,24 @@ function membersNeeded(m, gd, ps, bondId) {
 /** Item categories whose copy is valued at the item's price without reading its effect on her board (report aid). */
 export const ITEM_PRICE_CATEGORIES = Object.freeze(['RECRUIT', 'BOND', 'MAGIC']);
 
+/** Combat equipment categories scored on deployed carriers (data/items.json category). */
+export const COMBAT_ITEM_CATEGORIES = Object.freeze(['STAT', 'ON_HIT', 'SP', 'SURVIVAL', 'SET', 'BOND_SIGNATURE']);
+
+function hasLegalCombatCarrier(m, gd, ps, it) {
+  const forbidsDiy = itemForbidsDiy(it);
+  const reqBond = it.requiresBondId || null;
+  for (const p of boardPieces(ps)) {
+    if (p?.kind !== 'chess') continue;
+    if ((p.items || []).length >= gd.equipPerChess) continue;
+    const c = gd.chess(p.id);
+    if (!c) continue;
+    if (forbidsDiy && chessIsDiy(c)) continue;
+    if (reqBond && !pieceBonds(gd, p, m?.rules).includes(reqBond)) continue;
+    return true;
+  }
+  return false;
+}
+
 /**
  * Row 8d: what the next copy of item `itemId` is worth on her board now, in funds, from the item's own data
  * (data/items.json category, giveBondId, canGiveBond, buffs), with `held` copies she would already hold (diminishing:
@@ -1020,9 +1040,10 @@ export function itemWorthOnBoard(m, ps, ctx, itemId, { held = null } = {}) {
     return have < pairs && freeCarrierSlots(gd, ps) > 0 ? price : 0;
   }
   const cat = it.category;
-  if (['STAT', 'ON_HIT', 'SP', 'SURVIVAL', 'SET'].includes(cat)) {
+  if (COMBAT_ITEM_CATEGORIES.includes(cat)) {
+    if ((it.requiresBondId || itemForbidsDiy(it)) && !hasLegalCombatCarrier(m, gd, ps, it)) return 0;
     // the copies past what she holds now wait unequipped too, beside the loose equipment already in the hand
-    const loose = heldLooseItems(gd, ps, (r) => ['STAT', 'ON_HIT', 'SP', 'SURVIVAL', 'SET'].includes(r?.category));
+    const loose = heldLooseItems(gd, ps, (r) => COMBAT_ITEM_CATEGORIES.includes(r?.category));
     const extra = Math.max(0, have - heldItemCopies(ps, itemId));
     return loose + extra < freeCarrierSlots(gd, ps) ? price : 0;
   }
