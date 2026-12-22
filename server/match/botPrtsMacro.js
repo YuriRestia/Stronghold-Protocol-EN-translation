@@ -9,7 +9,7 @@ import { modZOf } from '../../shared/modZ.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { planOf } from './aiPlan.js';
 import { pieceBonds } from './bondsMeta.js';
-import { allianceRow, obtainRepeatAlliance } from './botPrtsAllianceTable.js';
+import { allianceRow, fieldControlSuppressorThreshold, obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { prtsBandFactor, prtsBandWorth } from './botPrtsDraft.js';
 import { engineOpportunity } from './botPrtsEngine.js';
 import { prtsLeakedLastRound, prtsTeammateMayLeak } from './botPrtsLeakSignal.js';
@@ -646,6 +646,7 @@ export function collectPublicTeammateClaims(m, ps, gd) {
   const claimed = new Set();
   if (!ps || m.isSolo) return claimed;
   const ownBandBonds = new Set(gd.bandBondIds(ps.bandId));
+  const selfIsEarlyHyper = designatedPrtsRole(m, ps) === 'hyper' && (m.round || 1) < 7;
   const mates = typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []);
   for (const mate of mates) {
     if (!mate || mate === ps || mate.alive === false) continue;
@@ -654,16 +655,15 @@ export function collectPublicTeammateClaims(m, ps, gd) {
         claimed.add(bondId);
       }
     }
+    const mateIsHyper = designatedPrtsRole(m, mate) === 'hyper';
     for (const bondId of gd.bondIds) {
       const bond = gd.bond(bondId);
       if (!bond?.isCore || isBondBlocked(m, gd, bondId) || ownBandBonds.has(bondId)) continue;
       const stripCount = mate.bonds?.[bondId]?.count || 0;
       const stripActive = !!mate.bonds?.[bondId]?.active;
-      if (stripCount >= 2 || stripActive) {
-        claimed.add(bondId);
-        continue;
-      }
-      if (mate.board instanceof Map && mate.board.size > 0) {
+      const mateLayers = mate.layers?.[bondId] || 0;
+      let mateBasesCount = 0;
+      if (!stripActive && stripCount < 3 && mate.board instanceof Map && mate.board.size > 0) {
         const mateBases = new Set();
         for (const piece of mate.board.values()) {
           if (piece?.kind !== 'chess') continue;
@@ -672,8 +672,11 @@ export function collectPublicTeammateClaims(m, ps, gd) {
           const rec = gd.chess(piece.id);
           if ((rec?.bonds || []).includes(bondId)) mateBases.add(base);
         }
-        if (mateBases.size >= 2) claimed.add(bondId);
+        mateBasesCount = mateBases.size;
       }
+      if (!stripActive && stripCount < 3 && mateBasesCount < 3) continue;
+      if (selfIsEarlyHyper && !mateIsHyper && stripCount < 4 && mateLayers < 25) continue;
+      claimed.add(bondId);
     }
   }
   return claimed;
@@ -1288,15 +1291,29 @@ function secondDetailOf(round, read) {
 const ANCHOR_CORE_PROFILE_CACHE = new WeakMap();
 
 /**
- * Cached per-`gd` structural profile for an alliance's early anchor suitability (`AN2`, `AN5`):
- * - `earlyMembers`: count of unique visible non-golden non-DIY T1-T3 member bases.
- * - `earlyBlockers`: count of those T1-T3 bases that are melee (`MELEE` or `ALL`) with `blockCnt >= 2`.
+ * Cached per-`gd` structural profile for an alliance's early anchor suitability (`AN2`, `AN5`, Slice 3b-v2):
+ * reads the v11 unit profile table (`prtsUnitRow(..., { round: 7 })`, band 1 `[4, 7]`) for unique visible non-golden,
+ * non-DIY, non-hidden T1-T3 member bases, excluding `shelter` units from holding counts:
+ * - `earlyT12Holders`: T1-T2 bases with `max(holds, holdsBySummons) >= 0.44`.
+ * - `earlyT3Holders`: T3 bases with `max(holds, holdsBySummons) >= 0.44`.
+ * - `earlyHealers`: T1-T3 bases with `heals >= 0.5`.
+ * - `hasFieldControl`: true when `fieldControlSuppressorThreshold(gd, bondId) > 0`.
+ * - `hasUncondSurvival`: true when a tier-1 non-economy effect grants unconditional `hp`, `def`, or `heal`.
  * - `allCombatItemGated`: true when `allianceRow(bondId)` defines >= 1 tier-1 non-economy effect and every such
  *   effect requires `condition.type === 'carriesItem'`.
+ * - `frontlineBonus`: capped (`<= 6`) composite early-anchor bonus.
  */
 export function anchorCoreProfile(gd, bondId) {
   if (!gd || !bondId) {
-    return { earlyBlockers: 0, earlyMembers: 0, allCombatItemGated: false };
+    return {
+      earlyT12Holders: 0,
+      earlyT3Holders: 0,
+      earlyHealers: 0,
+      hasFieldControl: false,
+      hasUncondSurvival: false,
+      allCombatItemGated: false,
+      frontlineBonus: 0,
+    };
   }
   let byBond = ANCHOR_CORE_PROFILE_CACHE.get(gd);
   if (!byBond) {
@@ -1308,8 +1325,9 @@ export function anchorCoreProfile(gd, bondId) {
 
   const bond = gd.bond?.(bondId);
   const seenBases = new Set();
-  let earlyMembers = 0;
-  let earlyBlockers = 0;
+  let earlyT12Holders = 0;
+  let earlyT3Holders = 0;
+  let earlyHealers = 0;
   for (const id of bond?.members || []) {
     const rec = gd.chess?.(id);
     if (!rec || !rec.visible || gd.isGolden(id) || rec.isGolden || rec.isDiy || rec.isHidden || rec.diyFor) {
@@ -1320,19 +1338,45 @@ export function anchorCoreProfile(gd, bondId) {
     const base = gd.baseIdOf(id);
     if (seenBases.has(base)) continue;
     seenBases.add(base);
-    earlyMembers++;
-    if ((rec.position === 'MELEE' || rec.position === 'ALL') && (rec.stats?.blockCnt ?? 0) >= 2) {
-      earlyBlockers++;
+    const row = prtsUnitRow(gd, id, { round: 7 });
+    const j = row?.jobs || {};
+    const hold = row?.shelter ? 0 : Math.max(j.holds || 0, j.holdsBySummons || 0);
+    if (hold >= 0.44) {
+      if (tier <= 2) earlyT12Holders++;
+      else earlyT3Holders++;
+    }
+    if ((j.heals || 0) >= 0.5) {
+      earlyHealers++;
     }
   }
 
+  const hasFieldControl = fieldControlSuppressorThreshold(gd, bondId) > 0;
   const t1Combat = (allianceRow(bondId)?.effects || []).filter(
     (e) => e.tier === 1 && e.reach !== 'economy',
+  );
+  const hasUncondSurvival = t1Combat.some(
+    (e) => (e.kind === 'hp' || e.kind === 'def' || e.kind === 'heal')
+      && (!e.condition || e.condition.type === 'none'),
   );
   const allCombatItemGated = t1Combat.length > 0
     && t1Combat.every((e) => e.condition?.type === 'carriesItem');
 
-  const prof = Object.freeze({ earlyBlockers, earlyMembers, allCombatItemGated });
+  const rawBonus = earlyT12Holders * 3
+    + earlyT3Holders * 1.5
+    + ((earlyT12Holders + earlyT3Holders) > 0 && earlyHealers > 0 ? 1.5 : 0)
+    + (hasFieldControl ? 2 : 0)
+    + (hasUncondSurvival ? 1.5 : 0);
+  const frontlineBonus = Math.min(6, rawBonus);
+
+  const prof = Object.freeze({
+    earlyT12Holders,
+    earlyT3Holders,
+    earlyHealers,
+    hasFieldControl,
+    hasUncondSurvival,
+    allCombatItemGated,
+    frontlineBonus,
+  });
   byBond.set(bondId, prof);
   return prof;
 }
@@ -1369,6 +1413,7 @@ export function buildPrtsRoundPlan(m, ps) {
     const equippedItems = isEarlyAnchor
       ? ps.allChess().reduce((sum, p) => sum + (p?.items?.length || 0), 0)
       : 0;
+    const hasMorph = isEarlyAnchor && (bandGrantsMorph(gd, ps.bandId) || hasOwnedMorph(gd, ps));
     let bestFocusScore = -Infinity;
     for (const id of gd.bondIds) {
       const bond = gd.bond(id);
@@ -1378,23 +1423,23 @@ export function buildPrtsRoundPlan(m, ps) {
       const layers = ps.layers?.[id] || 0;
       const lockedPrev = id === prevFocus && (m.round >= 7 && (ownedCount >= 3 || layers >= 35));
       const prof = isEarlyAnchor && !lockedPrev ? anchorCoreProfile(gd, id) : null;
-      const itemGatedEarly = !!(prof?.allCombatItemGated && equippedItems < 2 && ownedCount < 4);
+      const itemGatedEarly = !!(prof?.allCombatItemGated && !hasMorph && equippedItems < 2 && ownedCount < 3);
       let lockBonus = 0;
       if (lockedPrev) {
         lockBonus = 120;
       } else if (id === prevFocus) {
         if (ownedCount >= 3 || layers >= 25) {
-          lockBonus = itemGatedEarly && layers < 25 ? 12 : 60;
+          lockBonus = (itemGatedEarly && equippedItems === 0 && layers < 20) ? 12 : 60;
         } else {
           lockBonus = 12;
         }
       }
-      const anchorFrontlineBonus = prof
-        ? prof.earlyBlockers * 3 + Math.max(0, prof.earlyMembers - 4) * 2
-        : 0;
-      const anchorItemPenalty = itemGatedEarly ? 18 : 0;
+      const anchorFrontlineBonus = prof ? prof.frontlineBonus : 0;
+      const anchorItemPenalty = itemGatedEarly ? 6 : 0;
       const diySynergy = diyBonds.has(id) ? 5 : 0;
-      const conflictPenalty = mateClaims.has(id) && !lockedPrev ? 38 : 0;
+      const conflictPenalty = mateClaims.has(id) && !lockedPrev
+        ? (m.round <= 4 ? 14 : 38)
+        : 0;
       const score = ownedCount * 12 + Math.min(6, reach) * 1.5 + Math.min(90, layers * 0.6)
         + lockBonus + diySynergy + anchorFrontlineBonus - conflictPenalty - anchorItemPenalty;
       if (score > bestFocusScore) {

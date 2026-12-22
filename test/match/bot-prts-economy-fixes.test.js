@@ -25,6 +25,7 @@ import { sustainNeedOf } from '../../server/match/botPrtsItems.js';
 import {
   anchorCoreProfile,
   buildPrtsRoundPlan,
+  collectPublicTeammateClaims,
   fundsReserveOf,
   hasTeamMedic,
   ownedBandSummary,
@@ -1003,20 +1004,37 @@ test('AN3: prtsNativeSellJunk protects 1 swap-partner outsider at >=6 Kjerag and
   }
 });
 
-test('AN2+AN5: anchorCoreProfile classifies real gd data and caches per gd', () => {
+test('AN2+AN5: anchorCoreProfile classifies real gd v11 profiles across all 8 cores and caches per gd', () => {
   const { h, gd } = makeSeat(42050, { round: 4, level: 2, funds: 8, role: 'anchor' });
   try {
     const sargon = anchorCoreProfile(gd, 'sargonShip');
-    const siracusa = anchorCoreProfile(gd, 'siracusaShip');
     const kjerag = anchorCoreProfile(gd, 'kjeragShip');
+    const egir = anchorCoreProfile(gd, 'egirShip');
+    const kazimierz = anchorCoreProfile(gd, 'kazimierzShip');
+    const siracusa = anchorCoreProfile(gd, 'siracusaShip');
+    const yan = anchorCoreProfile(gd, 'yanShip');
+    const laterano = anchorCoreProfile(gd, 'lateranoShip');
     const victoria = anchorCoreProfile(gd, 'victoriaShip');
     const missing = anchorCoreProfile(gd, 'nonexistentBond');
 
-    assert.deepEqual(sargon, { earlyBlockers: 3, earlyMembers: 5, allCombatItemGated: false });
-    assert.deepEqual(siracusa, { earlyBlockers: 3, earlyMembers: 5, allCombatItemGated: false });
-    assert.deepEqual(kjerag, { earlyBlockers: 1, earlyMembers: 5, allCombatItemGated: false });
-    assert.deepEqual(victoria, { earlyBlockers: 0, earlyMembers: 4, allCombatItemGated: true });
-    assert.deepEqual(missing, { earlyBlockers: 0, earlyMembers: 0, allCombatItemGated: false });
+    assert.equal(sargon.frontlineBonus, 6, 'sargonShip frontlineBonus');
+    assert.equal(kjerag.frontlineBonus, 6, 'kjeragShip frontlineBonus');
+    assert.equal(egir.frontlineBonus, 4.5, 'egirShip frontlineBonus');
+    assert.equal(kazimierz.frontlineBonus, 3, 'kazimierzShip frontlineBonus');
+    assert.equal(siracusa.frontlineBonus, 0, 'siracusaShip frontlineBonus');
+    assert.equal(yan.frontlineBonus, 0, 'yanShip frontlineBonus');
+    assert.equal(laterano.frontlineBonus, 0, 'lateranoShip frontlineBonus');
+    assert.equal(victoria.frontlineBonus, 0, 'victoriaShip frontlineBonus');
+    assert.equal(victoria.allCombatItemGated, true, 'victoriaShip allCombatItemGated');
+    assert.deepEqual(missing, {
+      earlyT12Holders: 0,
+      earlyT3Holders: 0,
+      earlyHealers: 0,
+      hasFieldControl: false,
+      hasUncondSurvival: false,
+      allCombatItemGated: false,
+      frontlineBonus: 0,
+    });
     assert.equal(anchorCoreProfile(gd, 'sargonShip'), sargon, 'profile is cached per gd');
     assert.equal(Object.isFrozen(sargon), true, 'cached profile is frozen');
   } finally {
@@ -1024,24 +1042,34 @@ test('AN2+AN5: anchorCoreProfile classifies real gd data and caches per gd', () 
   }
 });
 
-test('AN2+AN5: early anchor boosts frontline cores, penalizes/softens item-gated core, leaves hyper and R7+ unchanged', () => {
+test('AN2+AN5: early anchor boosts v11 holder cores, gently penalizes item-gated core unless morph/3-copy, leaves hyper and R7+ unchanged', () => {
   const visMembers = (gd, bondId) => (gd.bond(bondId)?.members || []).filter((id) => {
     const r = gd.chess(id);
     return r && r.visible && !gd.isGolden(id) && !r.isDiy && !r.isHidden && !r.diyFor;
   });
 
-  // 1) Early anchor (R4) with equal owned count prefers frontline Sargon (3 blockers, 5 early -> +11) over Yan (1 blocker, 4 early -> +3).
-  //    Give Yan 10 layers (+6.0 score) to outweigh Sargon's pool-reach edge (+3.0) without outweighing the anchor frontline delta (+8.0).
+  const clearMates = (m, self) => {
+    for (const om of m.order) {
+      if (om === self) continue;
+      om.bandId = 'band_cannot';
+      om.board.clear();
+      om.bonds = {};
+      om.layers = {};
+    }
+  };
+
+  // 1) Early anchor (R4) with equal owned count prefers real holder cores (kjerag/sargon, +6) over siracusa/yan (0).
   const frontline = makeSeat(42051, { round: 4, level: 2, funds: 8, band: 'band_justin', role: 'anchor' });
   try {
     const { h, gd, p0, field } = frontline;
+    clearMates(h.m, p0);
     h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'sargonShip' && id !== 'yanShip');
     p0.diy = {};
     field([...visMembers(gd, 'yanShip').slice(0, 2), ...visMembers(gd, 'sargonShip').slice(0, 2)]);
-    p0.layers = { yanShip: 10, sargonShip: 0 };
+    p0.layers = { yanShip: 5, sargonShip: 0 };
     prtsState(p0).focus = null;
     buildPrtsRoundPlan(h.m, p0);
-    assert.equal(prtsState(p0).focus, 'sargonShip', 'early anchor favors high-frontline core over low-blocker core');
+    assert.equal(prtsState(p0).focus, 'sargonShip', 'early anchor favors sargonShip (+6) over yanShip (0)');
 
     // Hyper role on the exact same R4 board does not get anchor frontline bonus, so Yan's layer lead wins.
     p0.botStrategyState.prts.role = 'hyper';
@@ -1053,60 +1081,165 @@ test('AN2+AN5: early anchor boosts frontline cores, penalizes/softens item-gated
     frontline.h.m.dispose();
   }
 
-  // 2) Early anchor (R5) holding prevFocus=victoriaShip (3 owned, 0 equipped items, <25 layers):
-  //    softened lockBonus (12 vs 60) + -18 penalty lets 3-owned sargonShip take focus.
-  //    With >=25 layers, >=2 equipped items, or >=4 owned, victoriaShip keeps focus.
+  // Also confirm kjeragShip (+6) beats siracusaShip (0) on an early anchor.
+  const kjVsSir = makeSeat(42055, { round: 4, level: 2, funds: 8, band: 'band_justin', role: 'anchor' });
+  try {
+    const { h, gd, p0, field } = kjVsSir;
+    clearMates(h.m, p0);
+    h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'kjeragShip' && id !== 'siracusaShip');
+    p0.diy = {};
+    field([...visMembers(gd, 'siracusaShip').slice(0, 2), ...visMembers(gd, 'kjeragShip').slice(0, 2)]);
+    p0.layers = { siracusaShip: 5, kjeragShip: 0 };
+    prtsState(p0).focus = null;
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'kjeragShip', 'early anchor favors kjeragShip (+6) over siracusaShip (0)');
+  } finally {
+    kjVsSir.h.m.dispose();
+  }
+
+  // 2) Gentle morph-aware AN5:
+  //    - 3-copy Victoria start is NOT overridden by the gentle -6 penalty (itemGatedEarly requires ownedCount < 3).
+  //    - 2-copy Victoria with no morph / 0 items gets the gentle -6 penalty (kazimierzShip +3 beats victoriaShip -6).
+  //    - band_damaztic or holding a morph item exempts Victoria from the penalty (prevFocus keeps Victoria).
   const gated = makeSeat(42052, { round: 5, level: 3, funds: 8, band: 'band_justin', role: 'anchor' });
   try {
     const { h, gd, p0, field } = gated;
-    h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'victoriaShip' && id !== 'sargonShip');
+    clearMates(h.m, p0);
+    h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'victoriaShip' && id !== 'kazimierzShip');
     p0.diy = {};
     const vic = visMembers(gd, 'victoriaShip');
+    const kaz = visMembers(gd, 'kazimierzShip');
+
+    // 2-copy Victoria (0 items, 0 layers, no morph) vs 2-copy Kazimierz (+3): gentle -6 + kaz +3 tilts fresh choice to Kazimierz.
+    field([...vic.slice(0, 2), ...kaz.slice(0, 2)]);
+    p0.layers = { victoriaShip: 0, kazimierzShip: 0 };
+    prtsState(p0).focus = null;
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'kazimierzShip', 'no-morph 2-copy Victoria loses to Kazimierz under gentle AN5');
+
+    // band_damaztic exempts Victoria from AN5 penalty (prevFocus lockBonus=12 holds even at 2 copies).
+    p0.bandId = 'band_damaztic';
+    p0.layers = { victoriaShip: 0, kazimierzShip: 0 };
+    prtsState(p0).focus = 'victoriaShip';
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'victoriaShip', 'band_damaztic exempts Victoria from AN5');
+
+    // Holding a morph item (`canGiveBond`) also exempts Victoria on a non-Damazti band.
+    p0.bandId = 'band_justin';
+    const morphItem = Object.keys(DATA.items).find((id) => !!gd.item(id)?.canGiveBond);
+    assert.ok(morphItem, 'found a morph item');
+    p0.hand[0] = { uid: 90010, kind: 'item', id: morphItem };
+    prtsState(p0).focus = 'victoriaShip';
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'victoriaShip', 'morph-holding seat exempts Victoria from AN5');
+
+    // 3-copy Victoria start is never overridden even without morph, items, or layers (vs 3-copy Sargon +6).
+    p0.hand[0] = null;
+    h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'victoriaShip' && id !== 'sargonShip');
     const sar = visMembers(gd, 'sargonShip');
+    for (const q of [...p0.board.values()]) if (q?.kind === 'chess') p0.sell(q.uid);
     field([...vic.slice(0, 3), ...sar.slice(0, 3)]);
     p0.layers = { victoriaShip: 0, sargonShip: 0 };
     prtsState(p0).focus = 'victoriaShip';
     buildPrtsRoundPlan(h.m, p0);
-    assert.equal(prtsState(p0).focus, 'sargonShip', 'item-gated prevFocus with <2 items, <4 owned, <25 layers pivots to frontline');
+    assert.equal(prtsState(p0).focus, 'victoriaShip', '3-copy Victoria start is not overridden by gentle AN5');
 
-    // Layers >= 25 restores full lockBonus=60 (keeps victoriaShip).
-    p0.layers = { victoriaShip: 25, sargonShip: 0 };
-    prtsState(p0).focus = 'victoriaShip';
-    buildPrtsRoundPlan(h.m, p0);
-    assert.equal(prtsState(p0).focus, 'victoriaShip', 'layers >= 25 preserves lockBonus=60');
-
-    // Equipped items >= 2 lifts item-gated penalty & softening (keeps victoriaShip).
-    p0.layers = { victoriaShip: 0, sargonShip: 0 };
-    const plainItem = Object.keys(DATA.items).find((id) => {
-      const r = gd.item(id);
-      return r && !r.isGolden && !r.canGiveBond && !r.giveBondId && r.itemType === 'EQUIP';
-    });
-    assert.ok(plainItem, 'found a plain equip item');
-    const holders = p0.allChess().slice(0, 2);
-    holders[0].items = [{ uid: 90001, kind: 'item', id: plainItem }];
-    holders[1].items = [{ uid: 90002, kind: 'item', id: plainItem }];
-    prtsState(p0).focus = 'victoriaShip';
-    buildPrtsRoundPlan(h.m, p0);
-    assert.equal(prtsState(p0).focus, 'victoriaShip', 'equippedItems >= 2 lifts item-gated penalty');
-
-    // Owned >= 4 lifts item-gated penalty & softening even with 0 items and <25 layers.
-    holders[0].items = [];
-    holders[1].items = [];
-    const fourthVic = give(h.m, p0, vic[3], 'hand');
-    p0.recompute();
-    prtsState(p0).focus = 'victoriaShip';
-    buildPrtsRoundPlan(h.m, p0);
-    assert.equal(prtsState(p0).focus, 'victoriaShip', 'ownedCount >= 4 lifts item-gated penalty');
-
-    // Round 7+ lockedPrev is completely unchanged even with 0 items, <25 layers, and ownedCount === 3.
-    p0.sell(fourthVic.uid);
-    p0.recompute();
+    // Round 7+ lockedPrev stays completely untouched.
     h.m.round = 7;
     prtsState(p0).focus = 'victoriaShip';
     buildPrtsRoundPlan(h.m, p0);
     assert.equal(prtsState(p0).focus, 'victoriaShip', 'R7+ lockedPrev stays untouched');
   } finally {
     gated.h.m.dispose();
+  }
+});
+
+test('Slice 3b-v2: mateClaims requires real commitment, gives early hyper priority, and softens R1-R4 conflictPenalty', () => {
+  const visMembers = (gd, bondId) => (gd.bond(bondId)?.members || []).filter((id) => {
+    const r = gd.chess(id);
+    return r && r.visible && !gd.isGolden(id) && !r.isDiy && !r.isHidden && !r.diyFor;
+  });
+
+  const { h, gd, p0, field } = makeSeat(42056, { round: 4, level: 2, funds: 8, band: 'band_justin', role: 'anchor' });
+  try {
+    h.m.disabledBonds = gd.bondIds.filter((id) => id !== 'yanShip' && id !== 'siracusaShip');
+    p0.diy = {};
+    const mate = h.m.order[1];
+    const otherMates = h.m.order.slice(2);
+    for (const om of otherMates) {
+      om.bandId = 'band_cannot';
+      om.board.clear();
+      om.bonds = {};
+      om.layers = {};
+    }
+    mate.bandId = 'band_cannot';
+    mate.board.clear();
+    mate.layers = {};
+    mate.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', foresight: true } };
+
+    // 1) 2 random filler units (count === 2, !active) do NOT claim a core.
+    mate.bonds = { yanShip: { count: 2, active: false } };
+    assert.equal(collectPublicTeammateClaims(h.m, p0, gd).has('yanShip'), false, 'count === 2 filler does not claim');
+
+    // 2) Active (count >= 3) core DOES claim against an anchor.
+    mate.bonds = { yanShip: { count: 3, active: true } };
+    assert.equal(collectPublicTeammateClaims(h.m, p0, gd).has('yanShip'), true, 'active count >= 3 core claims');
+
+    // 3) Teammate bandCore always claims even with 0 units on board.
+    mate.bonds = {};
+    const bandWithCore = Object.keys(DATA.bands).find((bid) => gd.bandBondIds(bid).some((b) => gd.bond(b)?.isCore && !h.m.disabledBonds.includes(b)));
+    if (bandWithCore) {
+      const bCore = gd.bandBondIds(bandWithCore).find((b) => gd.bond(b)?.isCore && !h.m.disabledBonds.includes(b));
+      mate.bandId = bandWithCore;
+      p0.botStrategyState.prts.role = 'hyper';
+      p0.botStrategyState.prts.designatedRole = 'hyper';
+      assert.equal(collectPublicTeammateClaims(h.m, p0, gd).has(bCore), true, 'mate bandCore claims even against early hyper');
+      mate.bandId = 'band_cannot';
+    }
+
+    // 4) Before R7, an anchor with 3 non-bandCore units (< 4, < 25 layers) does NOT block a designated hyper.
+    p0.botStrategyState.prts.role = 'hyper';
+    p0.botStrategyState.prts.designatedRole = 'hyper';
+    mate.bonds = { yanShip: { count: 3, active: true } };
+    mate.layers = { yanShip: 10 };
+    assert.equal(collectPublicTeammateClaims(h.m, p0, gd).has('yanShip'), false, 'early hyper ignores anchor with 3 units and <25 layers');
+
+    // Anchor with >= 4 units DOES claim against early hyper.
+    mate.bonds = { yanShip: { count: 4, active: true } };
+    assert.equal(collectPublicTeammateClaims(h.m, p0, gd).has('yanShip'), true, 'anchor with >=4 units claims against early hyper');
+
+    // Anchor with 3 units and >= 25 layers DOES claim against early hyper.
+    mate.bonds = { yanShip: { count: 3, active: true } };
+    mate.layers = { yanShip: 25 };
+    assert.equal(collectPublicTeammateClaims(h.m, p0, gd).has('yanShip'), true, 'anchor with >=25 layers claims against early hyper');
+
+    // Another hyper with active (>= 3) core DOES claim against early hyper.
+    mate.botStrategyState.prts.role = 'hyper';
+    mate.botStrategyState.prts.designatedRole = 'hyper';
+    mate.layers = { yanShip: 0 };
+    assert.equal(collectPublicTeammateClaims(h.m, p0, gd).has('yanShip'), true, 'active hyper teammate claims against early hyper');
+
+    // 5) R1-R4 conflictPenalty is 14 (does not override a 2-unit lead into a 0-unit core), while R5+ is 38.
+    p0.botStrategyState.prts.role = 'anchor';
+    p0.botStrategyState.prts.designatedRole = 'anchor';
+    mate.botStrategyState.prts.role = 'anchor';
+    mate.botStrategyState.prts.designatedRole = 'anchor';
+    mate.bonds = { yanShip: { count: 3, active: true } };
+    mate.layers = {};
+    field(visMembers(gd, 'yanShip').slice(0, 2));
+    p0.layers = { yanShip: 0, siracusaShip: 0 };
+    prtsState(p0).focus = null;
+
+    h.m.round = 4;
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'yanShip', 'R4 conflictPenalty (14) does not override a 2-unit lead into a 0-unit core');
+
+    h.m.round = 5;
+    prtsState(p0).focus = null;
+    buildPrtsRoundPlan(h.m, p0);
+    assert.equal(prtsState(p0).focus, 'siracusaShip', 'R5 conflictPenalty (38) overrides a 2-unit lead');
+  } finally {
+    h.m.dispose();
   }
 });
 
