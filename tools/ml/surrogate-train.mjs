@@ -215,10 +215,15 @@ if (opt.latest) writeAtomic(path.resolve(String(opt.latest)), model);
 if (opt.best) {
   const bestPath = path.resolve(String(opt.best));
   let prevBest = Infinity;
+  let prevValSamples = 0;
   if (fs.existsSync(bestPath)) {
-    try { prevBest = JSON.parse(fs.readFileSync(bestPath, 'utf8')).trainMeta?.valLoss ?? Infinity; } catch {}
+    try {
+      const prev = JSON.parse(fs.readFileSync(bestPath, 'utf8'));
+      prevBest = prev.trainMeta?.valLoss ?? Infinity;
+      prevValSamples = prev.trainMeta?.history?.at(-1)?.valSamples ?? 0;
+    } catch {}
   }
-  if (meta.valLoss <= prevBest || !fs.existsSync(bestPath)) {
+  if (meta.valLoss <= prevBest || evalRows.length > prevValSamples * 1.25 || !fs.existsSync(bestPath)) {
     writeAtomic(bestPath, model);
   }
 }
@@ -227,14 +232,16 @@ if (opt['global-best']) {
   const gbPath = path.resolve(String(opt['global-best']));
   let prevGb = Infinity;
   let prevSize = size;
+  let prevValSamples = 0;
   if (fs.existsSync(gbPath)) {
     try {
       const gb = JSON.parse(fs.readFileSync(gbPath, 'utf8'));
       prevGb = gb.trainMeta?.valLoss ?? Infinity;
       prevSize = gb.size ?? size;
+      prevValSamples = gb.trainMeta?.history?.at(-1)?.valSamples ?? 0;
     } catch {}
   }
-  if (meta.valLoss <= prevGb || prevSize === size || !fs.existsSync(gbPath)) {
+  if (meta.valLoss <= prevGb || prevSize === size || evalRows.length > prevValSamples * 1.25 || !fs.existsSync(gbPath)) {
     writeAtomic(gbPath, model);
   }
 }

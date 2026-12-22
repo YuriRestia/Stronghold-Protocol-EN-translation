@@ -274,13 +274,44 @@ export function extractDpRowsFromRecord(rec, gd) {
   const didInRound = new Map(); // `${seat}:${r}` -> Set('level'|'freeze'|'sell'|'equip')
   const seenSeatRounds = new Set();
 
+  // Pre-compute net prep spend per (seat, r) so offline curFunds mirrors live prep funds
+  const netSpend = new Map();
+  for (const a of rec.actions) {
+    const seat = a.s;
+    const r = a.r || 1;
+    if (!seat || r < 1) continue;
+    const key = `${seat}:${r}`;
+    if (a.a === 'buy') netSpend.set(key, (netSpend.get(key) || 0) + (a.price || 2));
+    else if (a.a === 'refresh') netSpend.set(key, (netSpend.get(key) || 0) + 1);
+    else if (a.a === 'sell') netSpend.set(key, (netSpend.get(key) || 0) - (a.price || 1));
+    else if (a.a === 'levelUp') netSpend.set(key, (netSpend.get(key) || 0) + (a.price || 4));
+  }
+
+  const seatRoundState = new Map(); // seat -> { r, funds }
+  const getFunds = (seat, r) => {
+    const cur = seatRoundState.get(seat);
+    if (!cur || cur.r !== r) {
+      const endFunds = roundByR.get(r)?.[seat]?.funds ?? 0;
+      const init = Math.max(0, endFunds + (netSpend.get(`${seat}:${r}`) || 0));
+      seatRoundState.set(seat, { r, funds: init });
+      return init;
+    }
+    return cur.funds;
+  };
+  const addFunds = (seat, r, delta) => {
+    const cur = getFunds(seat, r);
+    seatRoundState.set(seat, { r, funds: Math.max(0, cur + delta) });
+  };
+
   const makeStateVec = (seat, r) => {
     const snap = roundByR.get(r - 1)?.[seat] || roundByR.get(r)?.[seat] || {};
+    const curFunds = getFunds(seat, r);
     const s = new Array(DP_STATE_DIM).fill(0);
     s[0] = (r || 1) / 15;
     s[1] = (snap.lp ?? 35) / 45;
-    s[2] = clamp((snap.funds ?? 4) / 20, 0, 3);
+    s[2] = clamp(curFunds / 20, 0, 3);
     s[3] = (snap.level ?? 1) / 6;
+    s[5] = 0.5; // matches live refPrice / 2 (1 / 2)
     s[8] = (snap.deployed ?? 0) / 8;
     s[9] = 1;
     s[13] = clamp((snap.value ?? 0) / 60, 0, 3);
@@ -294,6 +325,22 @@ export function extractDpRowsFromRecord(rec, gd) {
     s[25] = Math.min(10, refRound.get(`${seat}:${r}`) || 0) / 10;
     s[26] = Math.min(10, sellsRound.get(`${seat}:${r}`) || 0) / 10;
     return s;
+  };
+
+  const buildShopVec = (seat, r, ids) => {
+    const curFunds = getFunds(seat, r);
+    const x = [...makeStateVec(seat, r)];
+    for (let i = 0; i < DP_SHOP_SLOTS; i++) {
+      const id = ids[i];
+      if (!id) { x.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0); continue; }
+      const cr = getChess(gd, id);
+      const ir = cr ? null : getItem(gd, id);
+      const isChess = cr ? 1 : 0;
+      const tier = (cr?.tier || ir?.tier || 1);
+      const price = cr ? (gd.chessPrice?.(id) ?? tier) : (ir?.price ?? 2);
+      x.push(1, isChess, 1 - isChess, price / 6, price <= curFunds ? 1 : 0, tier / 6, 0, 0, 0, cr?.isDiy ? 1 : 0);
+    }
+    return x;
   };
 
   const advFor = (seat, r) => {
@@ -333,43 +380,39 @@ export function extractDpRowsFromRecord(rec, gd) {
       }
     } else if (a.a === 'shop') {
       const prev = openShop.get(seat);
-      if (prev) {
-        rows.buy.push({ x: prev.x, y: 0, w: prev.w });
+      if (prev && prev.ids.some(Boolean)) {
+        const px = buildShopVec(seat, prev.r, prev.ids);
+        rows.buy.push({ x: px, y: 0, w: prev.w });
+        rows.spend.push({ x: px, y: 0, w: prev.w });
       }
-      const x = [...sv];
-      const ids = a.ids || [];
-      for (let i = 0; i < DP_SHOP_SLOTS; i++) {
-        const id = ids[i];
-        if (!id) { x.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0); continue; }
-        const cr = getChess(gd, id);
-        const ir = cr ? null : getItem(gd, id);
-        const isChess = cr ? 1 : 0;
-        const tier = (cr?.tier || ir?.tier || 1);
-        const price = cr ? (gd.chessPrice?.(id) ?? tier) : (ir?.price ?? 2);
-        x.push(1, isChess, 1 - isChess, price / 6, 1, tier / 6, 0, 0, 0, cr?.isDiy ? 1 : 0);
-      }
-      openShop.set(seat, { x, ids, w, r });
+      openShop.set(seat, { ids: [...(a.ids || [])], r, w });
     } else if (a.a === 'buy') {
       buysRound.set(`${seat}:${r}`, (buysRound.get(`${seat}:${r}`) || 0) + 1);
       const cur = openShop.get(seat);
       if (cur) {
         const slotIdx = Number.isInteger(a.slot) ? a.slot : cur.ids.indexOf(a.id);
         if (slotIdx >= 0 && slotIdx < DP_SHOP_SLOTS) {
-          rows.buy.push({ x: cur.x, y: 1 + slotIdx, w });
+          const x = buildShopVec(seat, r, cur.ids);
+          rows.buy.push({ x, y: 1 + slotIdx, w });
+          rows.spend.push({ x, y: 1 + slotIdx, w });
+          cur.ids[slotIdx] = null;
         }
-        openShop.delete(seat);
       }
+      addFunds(seat, r, -(a.price || 2));
     } else if (a.a === 'refresh') {
       refRound.set(`${seat}:${r}`, (refRound.get(`${seat}:${r}`) || 0) + 1);
       const cur = openShop.get(seat);
       if (cur) {
-        rows.buy.push({ x: cur.x, y: 6, w });
-        rows.spend.push({ x: cur.x, y: 6, w });
+        const x = buildShopVec(seat, r, cur.ids);
+        rows.buy.push({ x, y: 6, w });
+        rows.spend.push({ x, y: 6, w });
         openShop.delete(seat);
       }
+      addFunds(seat, r, -1);
     } else if (a.a === 'levelUp') {
       markDid(seat, r, 'level');
       rows.level.push({ x: sv, y: 1, w });
+      addFunds(seat, r, -(a.price || 4));
     } else if (a.a === 'freeze') {
       markDid(seat, r, 'freeze');
       rows.freeze.push({ x: [...sv, 0, 0, 0, 0], y: 1, w });
@@ -379,6 +422,7 @@ export function extractDpRowsFromRecord(rec, gd) {
       const sx = [...sv];
       for (let i = 0; i < DP_HAND_SLOTS; i++) sx.push(i === 0 ? 1 : 0, i === 0 ? 1 : 0, 0.3, 0, 0, 0, 0);
       rows.sell.push({ x: sx, y: 1, w });
+      addFunds(seat, r, a.price || 1);
     } else if (a.a === 'equip') {
       markDid(seat, r, 'equip');
       const ex = [...sv, 1, 0.5, 1, 0, 0, 0];
@@ -386,9 +430,11 @@ export function extractDpRowsFromRecord(rec, gd) {
       rows.equip.push({ x: ex, y: 1, w });
     }
   }
-  for (const prev of openShop.values()) {
-    rows.buy.push({ x: prev.x, y: 0, w: prev.w });
-    rows.spend.push({ x: prev.x, y: 0, w: prev.w });
+  for (const [seat, prev] of openShop) {
+    if (!prev.ids.some(Boolean)) continue;
+    const px = buildShopVec(seat, prev.r, prev.ids);
+    rows.buy.push({ x: px, y: 0, w: prev.w });
+    rows.spend.push({ x: px, y: 0, w: prev.w });
   }
   // Balance with explicit `y = 0` (pass) negatives for rounds where those actions did not occur
   for (const sr of seenSeatRounds) {

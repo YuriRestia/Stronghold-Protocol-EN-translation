@@ -92,7 +92,7 @@ let filesLoaded = 0;
 
 for (const file of files) {
   const stem = path.basename(file, '.json.gz');
-  const cacheFile = cacheDir ? path.join(cacheDir, `${stem}.json`) : null;
+  const cacheFile = cacheDir ? path.join(cacheDir, `${stem}.v3.json`) : null;
   let cached = null;
   if (cacheFile && fs.existsSync(cacheFile)) {
     try { cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch { cached = null; }
@@ -214,24 +214,31 @@ if (opt.latest) writeAtomic(path.resolve(String(opt.latest)), bundle);
 if (opt.best) {
   const bestPath = path.resolve(String(opt.best));
   let prevBest = Infinity;
+  let prevValSamples = 0;
   if (fs.existsSync(bestPath)) {
-    try { prevBest = JSON.parse(fs.readFileSync(bestPath, 'utf8')).trainMeta?.valLoss ?? Infinity; } catch {}
+    try {
+      const prev = JSON.parse(fs.readFileSync(bestPath, 'utf8'));
+      prevBest = prev.trainMeta?.valLoss ?? Infinity;
+      prevValSamples = prev.trainMeta?.history?.at(-1)?.valSamples ?? 0;
+    } catch {}
   }
-  if (meta.valLoss <= prevBest || !fs.existsSync(bestPath)) writeAtomic(bestPath, bundle);
+  if (meta.valLoss <= prevBest || valCount > prevValSamples * 1.25 || !fs.existsSync(bestPath)) writeAtomic(bestPath, bundle);
 }
 
 if (opt['global-best']) {
   const gbPath = path.resolve(String(opt['global-best']));
   let prevGb = Infinity;
   let prevSize = size;
+  let prevValSamples = 0;
   if (fs.existsSync(gbPath)) {
     try {
       const gb = JSON.parse(fs.readFileSync(gbPath, 'utf8'));
       prevGb = gb.trainMeta?.valLoss ?? Infinity;
       prevSize = gb.size ?? size;
+      prevValSamples = gb.trainMeta?.history?.at(-1)?.valSamples ?? 0;
     } catch {}
   }
-  if (meta.valLoss <= prevGb || prevSize === size || !fs.existsSync(gbPath)) writeAtomic(gbPath, bundle);
+  if (meta.valLoss <= prevGb || prevSize === size || valCount > prevValSamples * 1.25 || !fs.existsSync(gbPath)) writeAtomic(gbPath, bundle);
 }
 
 if (opt.snapshots) {

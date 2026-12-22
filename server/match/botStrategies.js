@@ -42,9 +42,9 @@ export function profileFromData(def) {
     const tid = typeof e === 'string' ? e : e?.tactic;
     if (!Object.hasOwn(TACTICS, tid)) throw new TypeError(`Profile data: entry ${i}: unknown tactic ${JSON.stringify(tid)}; known: ${Object.keys(TACTICS).join(', ')}`);
     let params = typeof e === 'string' ? undefined : (e.params ? { ...e.params } : undefined);
-    if (tid === 'surrogate-arrange' && keys.surrogate && (!params || !params.modelKey)) {
+    if (tid === 'surrogate-arrange' && keys.surrogate && (!params || !params.modelKey || params.modelKey === 'surrogate')) {
       params = { ...(params || {}), modelKey: keys.surrogate };
-    } else if (tid.startsWith('dp-') && tid !== 'dp-plan-spend' && keys.dp && (!params || !params.modelKey)) {
+    } else if (tid.startsWith('dp-') && tid !== 'dp-plan-spend' && keys.dp && (!params || !params.modelKey || params.modelKey === 'dp')) {
       params = { ...(params || {}), modelKey: keys.dp };
     }
     return { tactic: TACTICS[tid], params };

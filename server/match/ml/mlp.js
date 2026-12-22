@@ -128,7 +128,10 @@ export function fitNorm(model, rowsX) {
   }
   model.norm = {
     mean: Array.from(mean, round5),
-    std: Array.from(m2, (s) => round5(Math.max(1e-3, Math.sqrt(s / n)))),
+    std: Array.from(m2, (s) => {
+      const variance = s / n;
+      return variance < 1e-6 ? 1 : round5(Math.max(0.1, Math.sqrt(variance)));
+    }),
   };
 }
 
