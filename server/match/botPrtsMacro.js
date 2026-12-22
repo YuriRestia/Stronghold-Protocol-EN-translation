@@ -23,11 +23,17 @@ import {
   bandHyperAffinity,
   CUSTOM_KEEP_TIER,
   HYPER_BAND_ORDER,
+  INVESTOR_BOND,
   isCarrySuited,
+  isDuckLordBand,
   isHyperLeaningBand,
+  isPagerBand,
+  isTeamMedicBand,
+  MIRA_BOND,
   prtsHyperMode,
   prtsHyperSlots,
   prtsTeamRoles,
+  VISI_BOND,
 } from './botPrtsRoles.js';
 import { prtsSecondAlliances, secondAllianceTraceLine } from './botPrtsSecondAlliance.js';
 import { engineLevelTarget } from './botPrtsTraits.js';
@@ -290,10 +296,8 @@ export function prtsDiyPicksFor(m, seat, slots) {
   return prtsDiyLoadout({ seed: m.seed, seat, teamSeats, slots, gd: m.gd, off });
 }
 
-const TEAM_MEDIC_BAND = 'band_amedic';
 const TEAM_ANCHOR_BAND = 'band_sarkazb';
 const KJERAG_BOND = 'kjeragShip';
-const PAGER_BAND = 'band_jesica';
 
 const HUMAN_HYPER_BANDS = new Set([
   ...HYPER_BAND_ORDER,
@@ -301,7 +305,7 @@ const HUMAN_HYPER_BANDS = new Set([
   'band_shining',
 ]);
 
-const ROLE_ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
+const ROLE_ENGINE_BONDS = Object.freeze([INVESTOR_BOND, VISI_BOND, MIRA_BOND]);
 
 const COOP_BAND_SCORE = Object.freeze({
   band_justin: 100,
@@ -689,7 +693,7 @@ export function collectPublicTeammateClaims(m, ps, gd) {
 
 /** True when any seat of the match holds Touch (band_amedic, by its effect id). */
 export function hasTeamMedic(m, gd = null) {
-  return (m?.order || []).some((p) => p && p.bandId && bandEffectId(gd || gdOf(m, p), p.bandId) === TEAM_MEDIC_BAND);
+  return (m?.order || []).some((p) => p && isTeamMedicBand(gd || gdOf(m, p), p.bandId));
 }
 
 /** True when the stage contains any infection tile (`tile_infection`). */
@@ -783,7 +787,7 @@ export function hasDuckLordLobby(m, gd = null) {
   if (!m || m.isSolo) return false;
   return (m.order || []).some((mate) => {
     if (!mate?.bandId) return false;
-    return bandEffectId(gd || gdOf(m, mate), mate.bandId) === 'band_ducklord';
+    return isDuckLordBand(gd || gdOf(m, mate), mate.bandId);
   });
 }
 
@@ -801,14 +805,14 @@ export function hasDuckLordLobby(m, gd = null) {
  *   (avg start LP <= 24), otherwise drafts by the anchor ranking.
  */
 export function shouldDraftTeamMedic(m, ps, gd, candidates) {
-  const medicBand = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
+  const medicBand = candidates.find((id) => isTeamMedicBand(gd, id));
   if (!medicBand) return null;
 
   const order = m.order || [];
   const mates = order.filter((p) => p && p !== ps);
   const pickedMates = mates.filter((p) => !!p.bandId);
   const unpickedMates = mates.filter((p) => !p.bandId);
-  if (pickedMates.some((p) => bandEffectId(gd, p.bandId) === TEAM_MEDIC_BAND)) return null;
+  if (pickedMates.some((p) => isTeamMedicBand(gd, p.bandId))) return null;
   if (unpickedMates.some((p) => p.alive === false)) return null;
 
   const prtsSeats = 1 + mates.filter((p) => p.alive !== false && isAiSeat(p)).length;
@@ -889,7 +893,7 @@ export function pickPrtsBand(m, ps) {
 
   const isDeparted = !m.isSolo && ps.alive === false;
   if (isDeparted) {
-    const medic = candidates.find((id) => bandEffectId(gd, id) === TEAM_MEDIC_BAND);
+    const medic = candidates.find((id) => isTeamMedicBand(gd, id));
     if (medic) return medic;
     return candidates.find((id) => bandEffectId(gd, id) !== TEAM_ANCHOR_BAND) ?? candidates[0];
   }
@@ -962,7 +966,7 @@ export function pickPrtsBand(m, ps) {
   }
 
   if (m.difficulty === 'ABYSS' && !isBondBlocked(m, gd, KJERAG_BOND)) {
-    const jessica = candidates.find((id) => bandEffectId(gd, id) === PAGER_BAND);
+    const jessica = candidates.find((id) => isPagerBand(gd, id));
     if (jessica && poolReachCount(m, gd, KJERAG_BOND, null, 6) >= topBondThreshold(gd, KJERAG_BOND)) {
       if (tracing) {
         emitPrtsTrace(m, ps, {
@@ -1193,7 +1197,7 @@ export function evaluateTeammateStance(m, gd, mate) {
   const struggling = lp <= Math.max(10, Math.floor(startLp * 0.45))
     || (leakedLast && lp <= Math.floor(startLp * 0.7))
     || (m.round >= 5 && boardSize <= Math.min(4, m.round - 1));
-  const isSupport = effect === TEAM_MEDIC_BAND;
+  const isSupport = isTeamMedicBand(gd, mate?.bandId);
   const isHyper = !isSupport && (
     HUMAN_HYPER_BANDS.has(effect)
     || engineLayers >= 40
@@ -1226,7 +1230,7 @@ export function prtsRoleOf(m, ps, { stance = 'auto' } = {}) {
   if (stance === 'anchor' || stance === 'hyper' || stance === 'support') return stance;
   if (!ps || m?.isSolo) return 'hyper';
   const gd = gdOf(m, ps);
-  if (ps.bandId && bandEffectId(gd, ps.bandId) === TEAM_MEDIC_BAND) return 'support';
+  if (isTeamMedicBand(gd, ps.bandId)) return 'support';
   return prtsTeamRoles(m, gd, { bandFactor: (id) => prtsBandFactor(m, gd, id) }).get(ps) || 'anchor';
 }
 
@@ -1403,12 +1407,11 @@ export function buildPrtsRoundPlan(m, ps) {
   const st = prtsState(ps);
   const owned = ownedBandSummary(m, ps);
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
-  const ownEffect = bandEffectId(gd, ps.bandId);
   const diyBonds = collectSeatDiyBonds(gd, ps);
 
   const ext = m.externalAI?.planFor(ps) ?? null;
   const bandCore = gd.bandBondIds(ps.bandId).find((id) => gd.bond(id)?.isCore && !isBondBlocked(m, gd, id)) ?? null;
-  const soloKjerag = m.isSolo && m.difficulty === 'ABYSS' && ownEffect === PAGER_BAND && !isBondBlocked(m, gd, KJERAG_BOND)
+  const soloKjerag = m.isSolo && m.difficulty === 'ABYSS' && isPagerBand(gd, ps.bandId) && !isBondBlocked(m, gd, KJERAG_BOND)
     && ((owned.counts.get(KJERAG_BOND) || 0) + poolReachCount(m, gd, KJERAG_BOND, owned.bases, 6)) >= topBondThreshold(gd, KJERAG_BOND);
 
   let focus = bandCore ?? (soloKjerag ? KJERAG_BOND : null);

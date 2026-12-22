@@ -48,16 +48,9 @@ import {
 } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
-  ASTGENNE_BASE,
-  CIVILIGHT_BASE,
-  CIVILIGHT_TARGET_PRIORITY,
-  DUSK_BASE,
   customKeepUids,
-  HYPER_PRINTER_PRIORITY,
-  INES_BASE,
   MOUNTAIN_BASE,
   SANTALLA_BASE,
-  SARIA_BASE,
 } from './botPrtsRoles.js';
 import {
   buildContext,
@@ -3682,10 +3675,12 @@ function findPriorityBoardTarget(gd, boardPieces, baseOrder) {
  */
 export function applyHyperMultiplierRig(m, ps) {
   if (!ps) return 0;
-  if (!prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps)) return 0;
+  const policy = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role });
+  const rig = policy.multiplierRigConfig(m, ps);
+  if (!policy.isHyperFarmingActive(m, ps) || !rig) return 0;
 
   const gd = gdOf(m, ps);
-  if (hasDuckLordLobby(m, gd) || (ps.lp ?? 0) < 18) return 0;
+  if (hasDuckLordLobby(m, gd) || (ps.lp ?? 0) < rig.minLp) return 0;
 
   const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
   if (boardPieces.length < 2) return 0;
@@ -3693,9 +3688,9 @@ export function applyHyperMultiplierRig(m, ps) {
   const lockedUids = new Set();
   let paired = 0;
 
-  const civ = boardPieces.find((p) => gd.baseIdOf(p.id) === CIVILIGHT_BASE);
+  const civ = boardPieces.find((p) => gd.baseIdOf(p.id) === rig.civilightBase);
   if (civ) {
-    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== civ.uid), CIVILIGHT_TARGET_PRIORITY);
+    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== civ.uid), rig.civilightTargets);
     if (tgt && pairSupporterBehindTarget(m, ps, gd, civ, tgt, lockedUids)) {
       lockedUids.add(civ.uid);
       lockedUids.add(tgt.uid);
@@ -3703,20 +3698,17 @@ export function applyHyperMultiplierRig(m, ps) {
     }
   }
 
-  const saria = boardPieces.find((p) => gd.baseIdOf(p.id) === SARIA_BASE);
+  const saria = boardPieces.find((p) => gd.baseIdOf(p.id) === rig.sariaBase);
   if (saria) {
-    const isActivePrinterTarget = (base) => {
-      if (base === MOUNTAIN_BASE) return !!ps.bonds?.investShip?.active;
-      if (base === SANTALLA_BASE || base === INES_BASE) return !!ps.bonds?.visiShip?.active;
-      if (base === DUSK_BASE) return !!ps.bonds?.yanShip?.active || !!ps.bonds?.arcaneShip?.active;
-      if (base === ASTGENNE_BASE) return !!ps.bonds?.arcaneShip?.active || !!ps.bonds?.skillfulShip?.active;
-      return false;
-    };
-    const activeOrder = [
+    const priorityBases = [
       MOUNTAIN_BASE,
       SANTALLA_BASE,
-      ...HYPER_PRINTER_PRIORITY.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
-    ].filter(isActivePrinterTarget);
+      ...rig.printerPriority.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
+    ];
+    const activeOrder = priorityBases.filter((base) => {
+      const activeBonds = rig.printerActiveBonds[base];
+      return Array.isArray(activeBonds) && activeBonds.some((b) => !!ps.bonds?.[b]?.active);
+    });
     const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== saria.uid), activeOrder);
     if (tgt && pairSupporterBehindTarget(m, ps, gd, saria, tgt, lockedUids)) {
       lockedUids.add(saria.uid);

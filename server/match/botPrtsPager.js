@@ -14,7 +14,6 @@
 import { freeSlot } from './board.js';
 import { pieceBonds } from './bondsMeta.js';
 import {
-  bandEffectId,
   fundsReserveOf,
   gdOf,
   isBondBlocked,
@@ -26,6 +25,7 @@ import {
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { itemEffectKey } from './botPrtsItems.js';
 import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
+import { isPagerBand } from './botPrtsRoles.js';
 import { prtsPrepState, prtsSellWeakest } from './botPrtsPrepEnd.js';
 
 /** Jessica's band, the Kjerag bond and the Paging Module's effect [src: server/match/bot.js:328-330]. */
@@ -66,7 +66,7 @@ export function ownedKjeragBases(gd, ps) {
 function pagerEligible(m, ps) {
   if (!ps || !m.isSolo || m.difficulty !== 'ABYSS' || !(m.round >= 1)) return false;
   const gd = gdOf(m, ps);
-  return bandEffectId(gd, ps.bandId) === PAGER_BAND && !isBondBlocked(m, gd, KJERAG_BOND);
+  return isPagerBand(gd, ps.bandId) && !isBondBlocked(m, gd, KJERAG_BOND);
 }
 
 /**

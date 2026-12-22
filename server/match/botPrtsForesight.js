@@ -34,7 +34,9 @@ import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { prtsPolicyForRole } from './botPrtsPolicy.js';
 import {
   EXECUTOR_ALTER_BASE,
+  INVESTOR_BOND,
   SWIRE_ALTER_BASE,
+  VISI_BOND,
 } from './botPrtsRoles.js';
 import { engineSnipeScore } from './botPrtsTraits.js';
 
@@ -302,7 +304,7 @@ export function scoreForesightSlot(m, ps, gd, slot, {
       engineBond: obtainRepeatAlliance(gd),
       swireAlterBase: SWIRE_ALTER_BASE,
       executorAlterBase: EXECUTOR_ALTER_BASE,
-      visiBond: 'visiShip',
+      visiBond: VISI_BOND,
       yanBond: 'yanShip',
     });
 
@@ -381,7 +383,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
     for (const piece of ps.allChess()) {
       const pb = gd.baseIdOf(piece.id);
       if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
-      if ((gd.chess(piece.id)?.bonds || []).includes('investShip')) ownedInvestBases.add(pb);
+      if ((gd.chess(piece.id)?.bonds || []).includes(INVESTOR_BOND)) ownedInvestBases.add(pb);
     }
     let best = null;
 
@@ -512,7 +514,7 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
 export function foresightHasCycleHit(m, ps, { maxDepth = 4, reserve = 0, profitOnly = false } = {}) {
   if (!ps) return false;
   const gd = gdOf(m, ps);
-  const inv = ps.bonds?.investShip;
+  const inv = ps.bonds?.[INVESTOR_BOND];
   const invMul = inv?.active ? (inv.tier >= 2 ? 3 : 2) : 1;
   const shops = peekFutureShops(m, ps, maxDepth);
   if (!shops.length) return true;

@@ -70,6 +70,7 @@ import {
   prtsEffectivePolicy,
 } from './botPrtsPolicy.js';
 import {
+  deckCountingBonds,
   designatedPrtsRole,
   effectivePrtsRole,
 } from './botPrtsRoles.js';
@@ -641,9 +642,7 @@ function arrangePath(m, ps) {
       || (!hasTeamMedic(m, gd)
         && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
   if (isNormalCoopSustain) return 'sustain';
-  const hasActiveHyperEngine = !!ps.bonds?.investShip?.active
-    || !!ps.bonds?.visiShip?.active
-    || !!ps.bonds?.miraShip?.active;
+  const hasActiveHyperEngine = deckCountingBonds(gd).some((id) => !!ps.bonds?.[id]?.active);
   const isHyperNormalArrange = !m.isSolo
     && !!m.wave
     && m.round >= 7

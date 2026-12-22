@@ -18,14 +18,20 @@ import {
   CIVILIGHT_BASE,
   DUSK_BASE,
   EXECUTOR_ALTER_BASE,
+  INES_BASE,
+  INVESTOR_BOND,
   isCustomKeepId,
   isInfiniteViableSeed,
+  MIRA_BOND,
+  MOUNTAIN_BASE,
   saleLockedUids,
+  SANTALLA_BASE,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
+  VISI_BOND,
 } from './botPrtsRoles.js';
 
-export const ENGINE_BONDS = Object.freeze(['investShip', 'visiShip', 'miraShip']);
+export const ENGINE_BONDS = Object.freeze([INVESTOR_BOND, VISI_BOND, MIRA_BOND]);
 
 export const STOCKFISH_KEY_MULTIPLIERS = Object.freeze(new Set([
   'chess_char_5_12_a',
@@ -75,9 +81,6 @@ const COIN_ITEM_RE = /^chess_item_1_03_e_/;
 // The natural cycle's per-operator list (Swire, Flametail, Provence, Mudrock, Greyy, Texas, Shamare, Exusiai, Earthspirit,
 // Tin Man, Leizi, Ashlock, Recordkeeper, rows 6h2 / 6h3) is replaced by the trait reader (scoreCycleShopSlot).
 const WILDMANE_BASE = 'chess_char_1_19_a';
-const MOUNTAIN_BASE = 'chess_char_5_17_a';
-const SANTALLA_BASE = 'chess_char_5_21_a';
-const INES_BASE = 'chess_char_4_04_a';
 
 const ENGINE_PRINTER_BASES = new Set([
   MOUNTAIN_BASE,

@@ -54,6 +54,8 @@ import {
   EXECUTOR_ALTER_BASE,
   HYPER_FARM_ITEM_PREFIXES,
   isHyperFarmItemId,
+  MIRA_BOND,
+  VISI_BOND,
 } from './botPrtsRoles.js';
 
 /**
@@ -1830,7 +1832,7 @@ export function buyNeededCoopHealer(m, ps, { reserve = 0, hold = null } = {}) {
     const inFocus = !!(st.focus && bonds.includes(st.focus));
     const inSecond = bonds.some((b) => isPrtsSecond(st, b));
     const inActiveBond = bonds.some((b) => ps.bonds?.[b]?.active);
-    const isEngineHealer = bonds.some((b) => (b === 'visiShip' || b === 'miraShip')
+    const isEngineHealer = bonds.some((b) => (b === VISI_BOND || b === MIRA_BOND)
       && !isBondBlocked(m, gd, b));
     const needNewSlot = ownedBases.size < wantCount && !ownedBases.has(base);
     const completesElite = !ownsGolden && merges && copies >= 1;

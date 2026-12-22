@@ -49,6 +49,80 @@ export const CIVILIGHT_TARGET_PRIORITY = Object.freeze([
 ]);
 
 export const INVESTOR_BOND = 'investShip';
+export const VISI_BOND = 'visiShip';
+export const MIRA_BOND = 'miraShip';
+
+export const PRIMARY_ENGINE_BONDS = Object.freeze([INVESTOR_BOND, VISI_BOND]);
+
+export const HYPER_PRINTER_ACTIVE_BONDS = Object.freeze({
+  [MOUNTAIN_BASE]: Object.freeze([INVESTOR_BOND]),
+  [SANTALLA_BASE]: Object.freeze([VISI_BOND]),
+  [INES_BASE]: Object.freeze([VISI_BOND]),
+  [DUSK_BASE]: Object.freeze(['yanShip', 'arcaneShip']),
+  [ASTGENNE_BASE]: Object.freeze(['arcaneShip', 'skillfulShip']),
+});
+
+const PAGER_ITEM_ID = 'chess_item_4_01_e_a';
+const DECK_COUNTING_BONDS_CACHE = new WeakMap();
+
+/**
+ * Frozen list of bond IDs whose `countMode` is `'BOARD_AND_DECK'` (cached per `gd` object).
+ * Reads `gd.bondIds` + `gd.bond(id)` on real `GameData`, falling back to plain `gd.bonds` objects.
+ */
+export function deckCountingBonds(gd) {
+  if (!gd || typeof gd !== 'object') return Object.freeze([]);
+  if (DECK_COUNTING_BONDS_CACHE.has(gd)) return DECK_COUNTING_BONDS_CACHE.get(gd);
+  const out = [];
+  if (Array.isArray(gd.bondIds) && typeof gd.bond === 'function') {
+    for (const id of gd.bondIds) {
+      if (gd.bond(id)?.countMode === 'BOARD_AND_DECK') out.push(id);
+    }
+  } else if (gd.bonds && typeof gd.bonds === 'object') {
+    for (const id of Object.keys(gd.bonds)) {
+      if (gd.bonds[id]?.countMode === 'BOARD_AND_DECK') out.push(id);
+    }
+  }
+  const frozen = Object.freeze(out);
+  DECK_COUNTING_BONDS_CACHE.set(gd, frozen);
+  return frozen;
+}
+
+function bandBuffsOf(gd, bandId) {
+  if (!bandId || typeof gd?.band !== 'function') return [];
+  const band = gd.band(bandId);
+  const effId = band?.effectRef ?? bandId;
+  const eff = effId !== bandId ? gd.band(effId) : band;
+  const own = Array.isArray(band?.buffs) ? band.buffs : [];
+  const ref = eff && eff !== band && Array.isArray(eff.buffs) ? eff.buffs : [];
+  return ref.length ? [...own, ...ref] : own;
+}
+
+/** True when a strategy upgrades/supplies a team healer via `auto_chess_change_map`. */
+export function isTeamMedicBand(gd, bandId) {
+  return bandBuffsOf(gd, bandId).some((b) => b?.key === 'auto_chess_change_map');
+}
+
+/** True when a strategy carries leftover coins between preps via `coin_carry_over`. */
+export function isCoinCarryOverBand(gd, bandId) {
+  return bandBuffsOf(gd, bandId).some((b) => b?.key === 'coin_carry_over');
+}
+
+/** True when a strategy injects Duck Lord wave swaps via `round_start_all_player_change_enemy_2`. */
+export function isDuckLordBand(gd, bandId) {
+  return bandBuffsOf(gd, bandId).some((b) => b?.key === 'round_start_all_player_change_enemy_2');
+}
+
+/**
+ * True for a multi-round Paging Module strategy (Jessica: rounds 4, 7, 10, 13).
+ * Requiring at least 2 grants distinguishes Jessica from Orchid, whose headhunter
+ * refresh strategy also grants a single bonus Paging Module at round 10.
+ */
+export function isPagerBand(gd, bandId) {
+  const grants = bandBuffsOf(gd, bandId).filter(
+    (b) => b?.key === 'preparation_start_gain_chess_from_round' && b?.bbStr?.chess === PAGER_ITEM_ID,
+  );
+  return grants.length >= 2;
+}
 
 const STANDARD_LEVEL_TARGETS = Object.freeze([1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 6]);
 
@@ -122,7 +196,7 @@ export function isBondBlockedSimple(m, gd, bondId) {
 export function isInfiniteViableSeed(m, ps) {
   const gd = ps?.gd || m?.gd;
   if (!gd) return false;
-  return !isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'visiShip');
+  return PRIMARY_ENGINE_BONDS.some((b) => !isBondBlockedSimple(m, gd, b));
 }
 
 // Bot tuning (playbook rows 7b-7d): hyper affinity of a strategy (band effect id) = the percent of the top 10% human
@@ -278,14 +352,14 @@ export function prtsTeamRoles(m, gd = m?.gd, { bandFactor = null } = {}) {
   const seatOf = (p) => p.seat ?? order.indexOf(p);
   const candidates = [];
   for (const p of ai) {
-    if (p.bandId && bandEffectOf(gd, p.bandId) === 'band_amedic') roles.set(p, 'support');
+    if (isTeamMedicBand(gd, p.bandId)) roles.set(p, 'support');
     else {
       roles.set(p, 'anchor');
       candidates.push(p);
     }
   }
   const viable = !!gd
-    && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'visiShip'));
+    && PRIMARY_ENGINE_BONDS.some((b) => !isBondBlockedSimple(m, gd, b));
   if (!viable) return roles;
   const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
   const ranked = candidates

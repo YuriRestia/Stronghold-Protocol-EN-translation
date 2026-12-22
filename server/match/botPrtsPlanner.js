@@ -76,10 +76,13 @@ import {
   EXECUTOR_ALTER_BASE,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
+  INVESTOR_BOND,
   isBondBlockedSimple,
+  MIRA_BOND,
   MOUNTAIN_BASE,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
+  VISI_BOND,
 } from './botPrtsRoles.js';
 
 const TAPED_OPS = Object.freeze([
@@ -268,11 +271,11 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
     }
   }
 
-  const investActive = !!sps.bonds?.investShip?.active;
-  const visiActive = !!sps.bonds?.visiShip?.active;
-  const miraActive = !!sps.bonds?.miraShip?.active;
-  const invL = sps.layers?.investShip || 0;
-  const visiL = sps.layers?.visiShip || 0;
+  const investActive = !!sps.bonds?.[INVESTOR_BOND]?.active;
+  const visiActive = !!sps.bonds?.[VISI_BOND]?.active;
+  const miraActive = !!sps.bonds?.[MIRA_BOND]?.active;
+  const invL = sps.layers?.[INVESTOR_BOND] || 0;
+  const visiL = sps.layers?.[VISI_BOND] || 0;
   const wantSwireBank = sm.round <= 11
     && (opp.hasInvest || !isBondBlockedSimple(sm, gd, 'yanShip'))
     && swire304Count < 4;
@@ -308,7 +311,7 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
 
     let sc = 0;
     if (isSwireExtra) sc += (merges || completesAnyEngine) ? 140 : 118;
-    if (opp.hasInvest && bonds.includes('investShip') && !investActive) sc += 135;
+    if (opp.hasInvest && bonds.includes(INVESTOR_BOND) && !investActive) sc += 135;
     if (opp.hasInvest && investActive && invL < 100 && base === MOUNTAIN_BASE) sc += 130;
     if (base === ASTGENNE_BASE && wantAstgenne) sc += 132;
     if (base === DUSK_BASE && wantDusk) sc += 122;
@@ -320,8 +323,8 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
     }
     if (opp.hasVisi && visiL < 150 && base === INES_BASE && !ownedBases.has(base)) sc += 110;
     if (base === SARIA_BASE && hasPrinter && !ownedBases.has(base) && sm.round >= 7) sc += 105;
-    if (opp.hasVisi && bonds.includes('visiShip') && !visiActive) sc += 95;
-    if (opp.hasMira && bonds.includes('miraShip') && !miraActive && sm.round >= 6) sc += 80;
+    if (opp.hasVisi && bonds.includes(VISI_BOND) && !visiActive) sc += 95;
+    if (opp.hasMira && bonds.includes(MIRA_BOND) && !miraActive && sm.round >= 6) sc += 80;
     if ((investActive || visiActive) && (base === 'chess_char_5_21_a' || base === INES_BASE)) {
       sc += 85;
     }
@@ -513,7 +516,7 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   }
 }
 
-function runHyperEngineCommitBranch(sm, sps, { reserve }) {
+function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper' }) {
   const gd = gdOf(sm, sps);
   const { hold, held, runLimits } = branchHold(sm, sps, reserve);
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
@@ -537,9 +540,9 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
         checkPaidRoll: null,
       }), 720);
     }
-    const needInvest = !sps.bonds?.investShip?.active;
-    const needVisi = !sps.bonds?.visiShip?.active;
-    const needMira = !sps.bonds?.miraShip?.active;
+    const needInvest = !sps.bonds?.[INVESTOR_BOND]?.active;
+    const needVisi = !sps.bonds?.[VISI_BOND]?.active;
+    const needMira = !sps.bonds?.[MIRA_BOND]?.active;
     if (!needInvest && (!needVisi || !needMira)) break;
     buyInvestorMembersFirst(sm, sps, { reserve, hold });
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
@@ -547,13 +550,13 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     if (sps.funds < cost + reserve + 2 || !tryAction(() => sps.refresh())) break;
   }
 
-  protectPrtsEnginePieces(sm, sps, { role: 'hyper', force: false });
+  protectPrtsEnginePieces(sm, sps, { role, force: false });
   if (sps.shop?.level === 5 && sm.round >= 9 && sm.round < gd.bossRound
-    && (!!sps.bonds?.investShip?.active || isBondBlockedSimple(sm, gd, 'investShip') || sm.round >= 12)
-    && ((sps.layers?.visiShip || 0) >= 80 || (sps.layers?.investShip || 0) >= 100
-      || (!!sps.bonds?.investShip?.active && sm.round >= 11))
+    && (!!sps.bonds?.[INVESTOR_BOND]?.active || isBondBlockedSimple(sm, gd, INVESTOR_BOND) || sm.round >= 12)
+    && ((sps.layers?.[VISI_BOND] || 0) >= 80 || (sps.layers?.[INVESTOR_BOND] || 0) >= 100
+      || (!!sps.bonds?.[INVESTOR_BOND]?.active && sm.round >= 11))
     && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + held() + 6
-    && prtsPolicyForRole('hyper').isLevelUpAllowed(sm, sps)) {
+    && prtsPolicyForRole(role).isLevelUpAllowed(sm, sps)) {
     tryAction(() => sps.levelUp());
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 10, hold });
@@ -635,12 +638,12 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     nnue.faLogit * 14 + nnue.hcWinLogit * 16 + (nnue.logSeatLayers - 0.55) * 90));
 
   const activeLayers = sps.activatedLayers();
-  const invTier = sps.bonds?.investShip?.active ? sps.bonds.investShip.tier : 0;
-  const visiActive = sps.bonds?.visiShip?.active ? 1 : 0;
-  const miraActive = sps.bonds?.miraShip?.active ? 1 : 0;
-  const invL = sps.layers?.investShip || 0;
-  const visiL = sps.layers?.visiShip || 0;
-  const miraL = sps.layers?.miraShip || 0;
+  const invTier = sps.bonds?.[INVESTOR_BOND]?.active ? sps.bonds[INVESTOR_BOND].tier : 0;
+  const visiActive = sps.bonds?.[VISI_BOND]?.active ? 1 : 0;
+  const miraActive = sps.bonds?.[MIRA_BOND]?.active ? 1 : 0;
+  const invL = sps.layers?.[INVESTOR_BOND] || 0;
+  const visiL = sps.layers?.[VISI_BOND] || 0;
+  const miraL = sps.layers?.[MIRA_BOND] || 0;
   const earlyHealthy = sm.round <= 12 && (sps.lp ?? 0) >= 18;
   const nextGold = (sps.pendingFunds || 0)
     + (sps.shop?.freeRefreshes || 0)
@@ -665,9 +668,9 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     if (ownedBases.has(base)) continue;
     ownedBases.add(base);
     const bonds = gd.chess(p.id)?.bonds || [];
-    if (bonds.includes('investShip')) invCnt++;
-    if (bonds.includes('visiShip')) visiCnt++;
-    if (bonds.includes('miraShip')) miraCnt++;
+    if (bonds.includes(INVESTOR_BOND)) invCnt++;
+    if (bonds.includes(VISI_BOND)) visiCnt++;
+    if (bonds.includes(MIRA_BOND)) miraCnt++;
   }
   let pairs = 0;
   for (const c of copyCounts.values()) {
@@ -731,7 +734,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 35;
     const roundScale = sm.round <= 6 ? 0.35 : sm.round === 7 ? 0.60 : 1.0;
     let swireBankBonus = 0;
-    if (sm.round <= 11 && (!isBondBlockedSimple(sm, gd, 'investShip') || !isBondBlockedSimple(sm, gd, 'yanShip'))
+    if (sm.round <= 11 && (!isBondBlockedSimple(sm, gd, INVESTOR_BOND) || !isBondBlockedSimple(sm, gd, 'yanShip'))
       && swireTotal > 0) {
       const cappedGolden = Math.min(4, swireGolden);
       const cappedNormal = Math.min(4 - cappedGolden, swireNormal);
@@ -923,8 +926,8 @@ function combatTerm(order, sim, { layer, lpPenalty, deployCap }) {
 
 function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, visiL = 0, invL = 0, order = 'losses', deployCap = 0 } = {}) {
   const farmBoost = isHyperBattery
-    ? ((visiL < 150 ? (sim.layerGains?.visiShip || 0) : 0)
-      + (invL < 100 ? (sim.layerGains?.investShip || 0) : 0)) * 2.5
+    ? ((visiL < 150 ? (sim.layerGains?.[VISI_BOND] || 0) : 0)
+      + (invL < 100 ? (sim.layerGains?.[INVESTOR_BOND] || 0) : 0)) * 2.5
     : 0;
   const r1Combat = combatTerm(order, sim, { layer: R1_LAYER_WEIGHT, lpPenalty, deployCap }) + farmBoost;
   if (!r2.hasR2) return f.econScore + r1Combat;
@@ -957,16 +960,19 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const liveClock = m.sched?.virtual === false;
   const t0 = liveClock ? Date.now() : 0;
   const opp = engineOpportunity(m, ps);
-  const visiL = ps.layers?.visiShip || 0;
-  const invL = ps.layers?.investShip || 0;
-  const investActive = !!ps.bonds?.investShip?.active;
+  const visiL = ps.layers?.[VISI_BOND] || 0;
+  const invL = ps.layers?.[INVESTOR_BOND] || 0;
+  const investActive = !!ps.bonds?.[INVESTOR_BOND]?.active;
 
   const branches = [
     { id: 'base', run: (sm, sps) => runPrtsBaseBranch(sm, sps, { role: effRole, reserve, useForesight, maxRefreshes }) },
   ];
   if (isHyperBattery) {
     if (opp.hasInvest || opp.hasVisi || opp.hasMira) {
-      branches.push({ id: 'hyper-engine-commit', run: (sm, sps) => runHyperEngineCommitBranch(sm, sps, { reserve }) });
+      branches.push({
+        id: 'hyper-engine-commit',
+        run: (sm, sps) => runHyperEngineCommitBranch(sm, sps, { reserve, role: effRole }),
+      });
     }
     branches.push(
       { id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) },
@@ -978,7 +984,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
   const lv = ps.shop?.level || 1;
   const upCost = Math.max(0, ps.shop?.upgradePrice || 0);
-  const investReadyOrR12 = investActive || isBondBlockedSimple(m, gd, 'investShip') || m.round >= 12;
+  const investReadyOrR12 = investActive || isBondBlockedSimple(m, gd, INVESTOR_BOND) || m.round >= 12;
   const canLevelBranch = isHyperBattery
     ? ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
       || (lv === 5 && m.round >= 9 && investReadyOrR12 && (
@@ -1047,7 +1053,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     const ply2Rec = attachTapeRecorder(ply2Sps);
     if ((ply2Sps.shop?.level || 1) < 5) {
       const up = Math.max(0, ply2Sps.shop?.upgradePrice || 0);
-      if (ply2Sps.funds >= up + reserve + 2 && prtsPolicyForRole('hyper').isLevelUpAllowed(ply2Sm, ply2Sps)) {
+      if (ply2Sps.funds >= up + reserve + 2 && effPolicy.isLevelUpAllowed(ply2Sm, ply2Sps)) {
         tryAction(() => ply2Sps.levelUp());
       }
     }
@@ -1132,7 +1138,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   base.deaths = simBase.deaths;
   base.kills = simBase.kills;
   base.simLayers = simBase.simLayers;
-  base.visiSimGain = simBase.layerGains?.visiShip || 0;
+  base.visiSimGain = simBase.layerGains?.[VISI_BOND] || 0;
   base.r2Alive = r2Base.alive;
   base.r2Layers = r2Base.r2Layers;
   base.r2OpeningFunds = r2Base.r2OpeningFunds;
@@ -1167,7 +1173,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     alt.deaths = sim.deaths;
     alt.kills = sim.kills;
     alt.simLayers = sim.simLayers;
-    alt.visiSimGain = sim.layerGains?.visiShip || 0;
+    alt.visiSimGain = sim.layerGains?.[VISI_BOND] || 0;
     alt.r2Alive = r2.alive;
     alt.r2Layers = r2.r2Layers;
     alt.r2OpeningFunds = r2.r2OpeningFunds;

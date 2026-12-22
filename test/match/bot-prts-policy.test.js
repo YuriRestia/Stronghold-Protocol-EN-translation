@@ -15,6 +15,20 @@ import {
 import { PrtsRoleBase } from '../../server/match/botPrtsRoleBase.js';
 import { PrtsAnchorPolicy, PrtsSupportPolicy } from '../../server/match/botPrtsRoleAnchor.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
+import {
+  deckCountingBonds,
+  HYPER_PRINTER_ACTIVE_BONDS,
+  INES_BASE,
+  INVESTOR_BOND,
+  isCoinCarryOverBand,
+  isDuckLordBand,
+  isPagerBand,
+  isTeamMedicBand,
+  MIRA_BOND,
+  VISI_BOND,
+} from '../../server/match/botPrtsRoles.js';
+import { loadData } from '../../server/data.js';
+import { GameData } from '../../server/match/gamedata.js';
 
 function makeMockGd({ blocked = [], bossRound = 14 } = {}) {
   const blockedSet = new Set(blocked);
@@ -414,4 +428,45 @@ test('Slice 5a + Bucket 1: base defaults vs Hyper overrides (Cannot curve/bankin
   assert.equal(HYPER_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece3).minOverrideScore, 118);
   assert.equal(ANCHOR_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece1).minOverrideScore, 0);
   assert.equal(ANCHOR_POLICY.scoreForesightExtras(mR5, psBase, gd, null, piece3).minOverrideScore, 0);
+});
+
+test('Bucket 2 P1 data helpers & multiplierRigConfig match official data and preserve 0-diff parity', () => {
+  const gd = new GameData(loadData(), 'ABYSS');
+
+  // deckCountingBonds reads BOARD_AND_DECK bonds on real GameData and falls back cleanly
+  assert.deepEqual([...deckCountingBonds(gd)].sort(), [INVESTOR_BOND, MIRA_BOND, VISI_BOND].sort());
+  assert.deepEqual(
+    [...deckCountingBonds({ bonds: { a: { countMode: 'BOARD_AND_DECK' }, b: { countMode: 'BOARD' } } })],
+    ['a'],
+  );
+  assert.deepEqual(deckCountingBonds(null), []);
+  assert.deepEqual(deckCountingBonds({}), []);
+
+  // Band buff predicates match official data and handle missing gd.band gracefully
+  assert.equal(isTeamMedicBand(gd, 'band_amedic'), true);
+  assert.equal(isTeamMedicBand(gd, 'band_justin'), false);
+  assert.equal(isTeamMedicBand({}, 'band_amedic'), false);
+
+  assert.equal(isCoinCarryOverBand(gd, 'band_cannot'), true);
+  assert.equal(isCoinCarryOverBand(gd, 'band_justin'), false);
+  assert.equal(isCoinCarryOverBand({}, 'band_cannot'), false);
+
+  assert.equal(isDuckLordBand(gd, 'band_ducklord'), true);
+  assert.equal(isDuckLordBand(gd, 'band_justin'), false);
+  assert.equal(isDuckLordBand({}, 'band_ducklord'), false);
+
+  // Jessica grants 4 Paging Modules across rounds 4/7/10/13; Orchid only grants 1 at round 10
+  assert.equal(isPagerBand(gd, 'band_jesica'), true);
+  assert.equal(isPagerBand(gd, 'band_orchid'), false);
+  assert.equal(isPagerBand(gd, 'band_justin'), false);
+  assert.equal(isPagerBand({}, 'band_jesica'), false);
+
+  // multiplierRigConfig: null for Anchor/Support, exact 0-diff config for Hyper
+  assert.equal(ANCHOR_POLICY.multiplierRigConfig(), null);
+  assert.equal(SUPPORT_POLICY.multiplierRigConfig(), null);
+  const rig = HYPER_POLICY.multiplierRigConfig();
+  assert.ok(rig);
+  assert.equal(rig.minLp, 18);
+  assert.equal(rig.printerActiveBonds, HYPER_PRINTER_ACTIVE_BONDS);
+  assert.deepEqual([...rig.printerActiveBonds[INES_BASE]], [VISI_BOND]);
 });

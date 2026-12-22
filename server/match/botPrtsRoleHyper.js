@@ -3,6 +3,10 @@
 
 import { PrtsRoleBase } from './botPrtsRoleBase.js';
 import {
+  CIVILIGHT_BASE,
+  CIVILIGHT_TARGET_PRIORITY,
+  HYPER_PRINTER_ACTIVE_BONDS,
+  HYPER_PRINTER_PRIORITY,
   INVESTOR_BOND,
   investorKeepUids,
   investorOfferPick,
@@ -11,6 +15,7 @@ import {
   isBondBlockedSimple,
   isInfiniteViableSeed,
   ROLE_POLICY,
+  SARIA_BASE,
 } from './botPrtsRoles.js';
 
 const LEFTOVER_BANK_HYPER_CURVE = Object.freeze([
@@ -445,5 +450,16 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   plannerIsHyperBattery(m, ps, _ctx) {
     return isInfiniteViableSeed(m, ps);
+  }
+
+  multiplierRigConfig() {
+    return {
+      minLp: 18,
+      civilightBase: CIVILIGHT_BASE,
+      civilightTargets: CIVILIGHT_TARGET_PRIORITY,
+      sariaBase: SARIA_BASE,
+      printerPriority: HYPER_PRINTER_PRIORITY,
+      printerActiveBonds: HYPER_PRINTER_ACTIVE_BONDS,
+    };
   }
 }

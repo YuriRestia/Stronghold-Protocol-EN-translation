@@ -550,6 +550,23 @@ export class PrtsRoleBase {
   }
 
   /**
+   * Multiplier rig pairing config (Civilight / Saria / printer active bonds), or null when disabled.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {{
+   *   minLp: number,
+   *   civilightBase: string,
+   *   civilightTargets: readonly string[],
+   *   sariaBase: string,
+   *   printerPriority: readonly string[],
+   *   printerActiveBonds: Readonly<Record<string, readonly string[]>>,
+   * } | null}
+   */
+  multiplierRigConfig(_m, _ps) {
+    return null;
+  }
+
+  /**
    * True when a non-hyper seat may add the anchor `engine-cycle` planner branch.
    * @param {any} _m
    * @param {any} _ps
