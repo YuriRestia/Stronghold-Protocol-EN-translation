@@ -1449,7 +1449,67 @@ test('Slice 5c: prtsStabilizeHold gates critical low-LP paid upgrades without bl
       p0.lp = 12;
       assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 1, price: 4, effRole }), false,
         `${effRole} does not hold lp=12, price=4, eliteCount=1`);
+      p0.lp = 8;
+      assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 3, price: 9, effRole }), true,
+        `${effRole} holds expensive upgrade at lp=8, price=9, eliteCount=3`);
+      assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 4, effRole }), false,
+        `${effRole} allows cheap upgrade at lp=8, price=4, eliteCount=2`);
+      p0.lp = 10;
+      assert.equal(prtsStabilizeHold(h.m, p0, { curLv: 3, nextLv: 4, target: 4, eliteCount: 2, price: 8, effRole }), false,
+        `${effRole} allows expensive upgrade at lp=10, price=8, eliteCount=2`);
     }
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Pillar 1b: strongBenchKeep keeps dead T4 single at <=8/10 hand and releases it at 9/10 hand', () => {
+  const { h, gd, p0, field, plainTier } = makeSeat(42067, { round: 10, level: 5, funds: 3, role: 'anchor' });
+  try {
+    const bondsOf = (id) => gd.chess(id)?.bonds || [];
+    const focus = 'kjeragShip';
+    prtsState(p0).focus = focus;
+    prtsState(p0).seconds = [];
+    const kj = (gd.bond(focus)?.members || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor);
+    const board = [
+      plainTier(1, [focus])[0],
+      ...kj.slice(0, Math.min(3, kj.length)),
+      ...plainTier(4, [focus]),
+      ...plainTier(3, [focus]),
+    ].filter(Boolean).slice(0, p0.deployCap);
+    assert.equal(board.length, p0.deployCap, 'board fills deployCap');
+    field(board);
+    const boardBonds = new Set(board.flatMap(bondsOf));
+    const t4DeadId = plainTier(4, [focus]).find((id) => !board.includes(id)
+      && !bondsOf(id).some((b) => boardBonds.has(b)))
+      || Object.keys(DATA.chess).find((id) => gd.tierOf(id) === 4
+        && !gd.isGolden(id)
+        && !gd.chess(id)?.diyFor
+        && !board.includes(id)
+        && !bondsOf(id).includes(focus)
+        && !bondsOf(id).some((b) => boardBonds.has(b)));
+    assert.ok(t4DeadId, 'found disjoint dead T4 bench single');
+
+    const fillerIds = [...plainTier(2, [focus]), ...plainTier(1, [focus])].filter((id) => !board.includes(id) && id !== t4DeadId);
+    assert.ok(fillerIds.length >= 8, `expected >=8 distinct T1/T2 fillers, got ${fillerIds.length}`);
+    const t4Piece = give(h.m, p0, t4DeadId, 'hand');
+    // Fill to 8/10 hand (countFree === 2) with distinct protected fillers: T4+ strongBenchKeep holds t4Piece.
+    for (let i = 0; i < 7; i++) {
+      const f = give(h.m, p0, fillerIds[i], 'hand');
+      f.items = [p0.newPiece('item', 'chess_item_2_06_e_b', { poolCopies: 0 })];
+    }
+    p0.recompute();
+    assert.equal(p0.hand.filter((x) => !x).length, 2, 'hand at 8/10 (2 free slots)');
+    prtsNativeSellJunk(h.m, p0, { role: 'anchor' });
+    assert.ok(p0.find(t4Piece.uid), 'dead T4 single is kept at 8/10 hand');
+
+    // Fill to 9/10 hand (countFree === 1): strongBenchKeep releases it.
+    const ninth = give(h.m, p0, fillerIds[7], 'hand');
+    ninth.items = [p0.newPiece('item', 'chess_item_2_06_e_b', { poolCopies: 0 })];
+    p0.recompute();
+    assert.equal(p0.hand.filter((x) => !x).length, 1, 'hand at 9/10 (1 free slot)');
+    prtsNativeSellJunk(h.m, p0, { role: 'anchor' });
+    assert.equal(p0.find(t4Piece.uid), null, 'dead T4 single is released at 9/10 hand');
   } finally {
     h.m.dispose();
   }

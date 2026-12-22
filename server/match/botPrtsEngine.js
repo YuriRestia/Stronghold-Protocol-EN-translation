@@ -658,6 +658,7 @@ export function* naturalInfiniteSteps(m, ps, {
   maxActions = 380,
   reserve = 0,
   takeOffers = null,
+  freeHandRoom = null,
   profitOnly = false,
   checkPaidRoll = null,
   floor = 0,
@@ -702,6 +703,9 @@ export function* naturalInfiniteSteps(m, ps, {
       ? 48
       : (invMul >= 2 ? 36 : 28);
     if (dry >= dryCap) break;
+    if (freeSlot(ps.hand) < 0 && typeof freeHandRoom === 'function') {
+      freeHandRoom();
+    }
     let bestIdx = -1;
     let bestScore = -1;
     ps.shop.slots.forEach((slot, idx) => {
@@ -781,6 +785,9 @@ export function* naturalInfiniteSteps(m, ps, {
             hasPrepStartTrigger = true;
           }
         }
+        if (qRec && traitsOf(gd, qRec).some((t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront')) {
+          hasPrepStartTrigger = true;
+        }
         if (obtainBases.has(qb)) hasObtainOwned = true;
         if (ownedBases.has(qb)) continue;
         ownedBases.add(qb);
@@ -830,7 +837,8 @@ export function* naturalInfiniteSteps(m, ps, {
           (b) => (ownedByBond.get(b) || 0) + 1 >= (gd.bond(b)?.thresholds?.[0] ?? 2),
         );
         if (!merges && !isPrinter && !fillsBridge) return;
-        if (!merges && !completesBridge && !wantsEx501 && !wantsRetrigger && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
+        if (!merges && !completesBridge && !wantsEx501 && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd
+          && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
         const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsEx501 ? 155 : 0)
           + (wantsRetrigger ? 158 : 0) + (wantsCopyStart ? 148 : 0) + (wantsCopyEnd ? 146 : 0)
           + (wantsSwire ? 145 : 0) + (base === ASTGENNE_BASE && wantAstgenne ? 150 : 0)

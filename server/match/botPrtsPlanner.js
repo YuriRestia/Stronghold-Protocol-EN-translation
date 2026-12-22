@@ -25,6 +25,7 @@ import {
   hasTeamMedic,
   isTeamSustainRec,
   prtsMergesNow,
+  prtsStabilizeHold,
   prtsState,
   syncPrtsState,
   topBondThreshold,
@@ -34,6 +35,7 @@ import {
   analyzeChessGarrisons,
   buyInvestorMembersFirst,
   investorFirstSteps,
+  makePrtsHandRoom,
   prtsBuyLoopSteps,
   prtsChooseLineup,
   prtsInvestorTradeLoop,
@@ -67,7 +69,7 @@ import { prtsPublishLeakForecast } from './botPrtsLeakSignal.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
 import { inheritPrtsProbe } from './botPrtsProbe.js';
 import { frontOf } from '../sim/dir.js';
-import { prtsPolicyForRole } from './botPrtsPolicy.js';
+import { prtsDesignatedPolicy, prtsPolicyForRole } from './botPrtsPolicy.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
@@ -382,6 +384,7 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight, isHyperBattery =
       maxActions: 480,
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
+      freeHandRoom: () => makePrtsHandRoom(sm, sps),
       checkPaidRoll: useForesight
         ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
           fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve: runReserve }),
@@ -451,6 +454,7 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBat
         maxActions: 240,
         ...runLimits(),
         takeOffers: () => prtsTakeOffers(sm, sps),
+        freeHandRoom: () => makePrtsHandRoom(sm, sps),
         checkPaidRoll: useForesight
           ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
             fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 2, reserve: runReserve }),
@@ -482,6 +486,7 @@ function runLevelFirstBranch(sm, sps, { reserve, role, isHyperBattery = false })
       maxActions: 180,
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
+      freeHandRoom: () => makePrtsHandRoom(sm, sps),
       checkPaidRoll: null,
     }), 260, { isHyperBattery });
   }
@@ -506,6 +511,7 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
       maxActions: 160,
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
+      freeHandRoom: () => makePrtsHandRoom(sm, sps),
       checkPaidRoll: null,
     }), 240);
   }
@@ -540,6 +546,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper', isHyperB
         maxActions: 640,
         ...runLimits(),
         takeOffers: () => prtsTakeOffers(sm, sps),
+        freeHandRoom: () => makePrtsHandRoom(sm, sps),
         checkPaidRoll: null,
       }), 720, { isHyperBattery });
     }
@@ -569,6 +576,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper', isHyperB
       maxActions: 640,
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
+      freeHandRoom: () => makePrtsHandRoom(sm, sps),
       checkPaidRoll: null,
     }), 720, { isHyperBattery });
   }
@@ -880,6 +888,7 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
         maxActions: 80,
         reserve: nextReserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
+        freeHandRoom: () => makePrtsHandRoom(sm, sps),
         checkPaidRoll: null,
       }), 100);
     }
@@ -955,7 +964,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   if (!ps || !m.wave || m._botPrtsPlanning) return null;
   const effRole = effectivePrtsRole(m, ps, { rawRole: role });
   const effPolicy = prtsPolicyForRole(effRole);
-  const isHyperBattery = effPolicy.plannerIsHyperBattery(m, ps);
+  const desigPolicy = prtsDesignatedPolicy(m, ps);
+  const keepEngine = desigPolicy.keepsEngineThroughTeamLpDip(m, ps);
+  const isHyperBattery = (keepEngine ? desigPolicy : effPolicy).plannerIsHyperBattery(m, ps);
   const minRound = 6;
   if (m.round < minRound || m.round >= gd.bossRound) return null;
 
@@ -987,16 +998,27 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
   const lv = ps.shop?.level || 1;
   const upCost = Math.max(0, ps.shop?.upgradePrice || 0);
+  const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
+  const targets = effPolicy.levelTargets(m, ps);
+  const target = targets?.[Math.min(targets.length - 1, m.round)] ?? lv + 1;
+  const stabilizeHoldLv = lv < 5 && prtsStabilizeHold(m, ps, {
+    curLv: lv,
+    nextLv: lv + 1,
+    target,
+    eliteCount,
+    price: upCost,
+    effRole,
+  });
   const investReadyOrR12 = investActive || isBondBlockedSimple(m, gd, INVESTOR_BOND) || m.round >= 12;
   const canLevelBranch = isHyperBattery
-    ? ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
+    ? ((!stabilizeHoldLv && lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
       || (lv === 5 && m.round >= 9 && investReadyOrR12 && (
         (upCost <= 4 && ps.funds >= upCost + reserve + 3)
         || ((visiL >= 80 || invL >= 100) && ps.funds >= upCost + reserve + 4)
         || (m.round >= 11 && investActive && ps.funds >= upCost + reserve + 4)
         || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )))
-    : ((lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
+    : ((!stabilizeHoldLv && lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
       || (lv === 5 && m.round >= 9 && (
         ps.funds >= upCost + reserve + 10
         || (useForesight && m.round >= 11 && ps.lp >= 20 && ps.funds >= upCost + reserve + 4)
@@ -1065,6 +1087,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         maxActions: 480,
         reserve,
         takeOffers: () => prtsTakeOffers(ply2Sm, ply2Sps),
+        freeHandRoom: () => makePrtsHandRoom(ply2Sm, ply2Sps),
         checkPaidRoll: null,
       }), 540, { isHyperBattery });
     }

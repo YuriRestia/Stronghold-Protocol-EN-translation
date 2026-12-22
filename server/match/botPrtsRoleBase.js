@@ -90,7 +90,9 @@ export class PrtsRoleBase {
    * @returns {boolean}
    */
   shouldStabilizeHold(_m, ps, info) {
-    return (ps.lp ?? 0) <= 14 && info.eliteCount < 2;
+    const lp = ps?.lp ?? 0;
+    if (lp <= 8 && (info?.price ?? 0) > 6) return true;
+    return lp <= 14 && (info?.eliteCount ?? 0) < 2;
   }
 
   /**

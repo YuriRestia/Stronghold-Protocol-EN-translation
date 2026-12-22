@@ -90,8 +90,13 @@ export function prtsEngineSync(m, ps, ctx = null) {
     const copyStartBases = new Set(copyOps.prepStart);
     const copyEndBases = new Set(copyOps.prepEnd);
     const hasObtain = owned.some((p) => obtainBases.has(gd.baseIdOf(p.id)));
-    const hasRetrigger = owned.some((p) => retriggerBases.has(gd.baseIdOf(p.id)))
-      || st.band.length > 0;
+    const hasPrepStartTrigger = st.band.length > 0 || owned.some((p) => {
+      if (retriggerBases.has(gd.baseIdOf(p.id))) return true;
+      const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
+      return !!rec && traitsOf(gd, rec).some(
+        (t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront',
+      );
+    });
     const hasPrepEndPrinter = owned.some((p) => {
       const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
       return !!rec && traitsOf(gd, rec).some(
@@ -101,7 +106,7 @@ export function prtsEngineSync(m, ps, ctx = null) {
     for (const p of owned) {
       const base = gd.baseIdOf(p.id);
       if (hasObtain && retriggerBases.has(base)) addUid(p.uid);
-      if (hasRetrigger && copyStartBases.has(base)) addUid(p.uid);
+      if (hasPrepStartTrigger && copyStartBases.has(base)) addUid(p.uid);
       if (hasPrepEndPrinter && copyEndBases.has(base)) addUid(p.uid);
     }
   }

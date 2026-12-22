@@ -2438,7 +2438,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     const strongBenchKeep = set.length >= ps.deployCap
       && (gd.tierOf(p.id) || 1) >= 4
       && unitTierPower(p.id) >= minSetTierPower
-      && freeSlot(ps.hand) >= 1;
+      && countFree(ps.hand) >= 2;
     // UV33: unified buy/sell valuation — keep anything protected, a useful pair, an explicit plan keep, a unique bench
     // focus/second piece actually needed for its next threshold, a strong bench carry while hand space remains, a unit
     // paying while held, or an active BOARD_AND_DECK contributor. Pure fund-banking leftovers from last prep only leave
@@ -2467,10 +2467,15 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
   // When the hand is full, prioritize unprotected hand junk ahead of displaced board junk so selling frees hand space
   // without mutating board placement during sellJunk.
   const handFull = freeSlot(ps.hand) < 0;
-  const trimLimit = handFull ? Math.max(1, BENCH_TRIM_MAX) : (m.round >= 5 ? BENCH_TRIM_MAX : 0);
+  const freeHandCount = countFree(ps.hand);
+  const keepEngine = prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
+  const handTight = handFull || (keepEngine && freeHandCount < 2);
+  const trimLimit = handTight
+    ? Math.max(2 - freeHandCount, BENCH_TRIM_MAX)
+    : (m.round >= 5 ? BENCH_TRIM_MAX : 0);
   if (trimLimit > 0) {
     let trimmed = 0;
-    const sorted = junk.slice().sort((a, b) => (handFull ? Number(b.inHand) - Number(a.inHand) : 0)
+    const sorted = junk.slice().sort((a, b) => (handTight ? Number(b.inHand) - Number(a.inHand) : 0)
       || (a.v - b.v)
       || (a.p.uid - b.p.uid));
     for (const entry of sorted) {
@@ -3958,10 +3963,17 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
 
     if (infinite && !fillOnly && infinitePasses < 2 && shouldRunNaturalInfinite(m, ps)) {
       infinitePasses++;
+      const desigPolicy = prtsDesignatedPolicy(m, ps);
+      const keepEngine = desigPolicy.keepsEngineThroughTeamLpDip(m, ps);
+      const maxInfActions = (keepEngine
+        ? desigPolicy
+        : prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }))
+        .naturalInfiniteMaxActions('loop');
       yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
-        maxActions: prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).naturalInfiniteMaxActions('loop'),
+        maxActions: maxInfActions,
         reserve,
         takeOffers: () => prtsTakeOffers(m, ps),
+        freeHandRoom: () => makePrtsHandRoom(m, ps),
         floor: planHold ? planHold() : 0,
         mayRefresh: planHold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
       }), { reserve, hold: planHold });
@@ -5178,6 +5190,7 @@ function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, 
     maxActions,
     reserve,
     takeOffers: () => prtsTakeOffers(m, ps),
+    freeHandRoom: () => makePrtsHandRoom(m, ps),
     checkPaidRoll,
     floor,
     mayRefresh: hold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
@@ -5216,11 +5229,16 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
     traceLevelSix(m, ps, role);
     yield;
   }
+  const desigPolicy = prtsDesignatedPolicy(m, ps);
+  const preMaxActions = (desigPolicy.keepsEngineThroughTeamLpDip(m, ps)
+    ? desigPolicy
+    : prtsPolicyForRole(role))
+    .naturalInfiniteMaxActions('pre');
   yield* naturalInfinitePass(m, ps, {
     role,
     reserve,
     useForesight,
-    maxActions: prtsPolicyForRole(role).naturalInfiniteMaxActions('pre'),
+    maxActions: preMaxActions,
     hold,
   });
   if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, hold })) yield;
@@ -5246,11 +5264,15 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
   }
   protectPrtsEnginePieces(m, ps, { role, force: false });
   protectPrtsBenchDiy(m, ps);
+  const postMaxActions = (desigPolicy.keepsEngineThroughTeamLpDip(m, ps)
+    ? desigPolicy
+    : prtsPolicyForRole(role))
+    .naturalInfiniteMaxActions('post');
   yield* naturalInfinitePass(m, ps, {
     role,
     reserve,
     useForesight,
-    maxActions: prtsPolicyForRole(role).naturalInfiniteMaxActions('post'),
+    maxActions: postMaxActions,
     hold,
   });
   if (useForesight && foresightSmartLevelSix(m, ps, { reserve: held(), role })) {

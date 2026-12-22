@@ -130,6 +130,8 @@ test('ANCHOR_POLICY, SUPPORT_POLICY (all 5 overrides), and HYPER_POLICY match ex
     teammateMayLeak: true,
     leakedLastRound: true,
   }), true);
+  assert.equal(ANCHOR_POLICY.shouldStabilizeHold(m, { lp: 8, funds: 20 }, { nextLv: 4, eliteCount: 3, price: 9 }), true);
+  assert.equal(ANCHOR_POLICY.shouldStabilizeHold(m, { lp: 10, funds: 20 }, { nextLv: 4, eliteCount: 2, price: 8 }), false);
   assert.equal(ANCHOR_POLICY.focusIsEarlyAnchor(makeMockMatch({ round: 6 })), true);
   assert.equal(ANCHOR_POLICY.focusIsEarlyAnchor(makeMockMatch({ round: 7 })), false);
   assert.equal(ANCHOR_POLICY.blocksLeakingEconAlliance(true, false, true), true);
@@ -174,6 +176,8 @@ test('ANCHOR_POLICY, SUPPORT_POLICY (all 5 overrides), and HYPER_POLICY match ex
   assert.equal(SUPPORT_POLICY.shouldAddAnchorEngineCycle(m, ps), false);
   assert.equal(SUPPORT_POLICY.shouldStabilizeHold(m, { lp: 20, funds: 8 }, { nextLv: 4, eliteCount: 0, price: 7 }), false);
   assert.equal(SUPPORT_POLICY.shouldStabilizeHold(m, { lp: 14, funds: 8 }, { nextLv: 4, eliteCount: 1, price: 7 }), true);
+  assert.equal(SUPPORT_POLICY.shouldStabilizeHold(m, { lp: 8, funds: 20 }, { nextLv: 4, eliteCount: 3, price: 9 }), true);
+  assert.equal(SUPPORT_POLICY.shouldStabilizeHold(m, { lp: 10, funds: 20 }, { nextLv: 4, eliteCount: 2, price: 8 }), false);
 
   // HYPER_POLICY
   assert.equal(HYPER_POLICY.id, 'hyper');
@@ -399,6 +403,8 @@ test('Slice 5a + Bucket 1: base defaults vs Hyper overrides (Cannot curve/bankin
   assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 0 }), true);
   assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 1 }), true);
   assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 2 }), false);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 8 }, { eliteCount: 3, price: 9 }), true);
+  assert.equal(HYPER_POLICY.shouldStabilizeHold(mR4, { lp: 10 }, { eliteCount: 2, price: 8 }), false);
 
   // Leftover-bank Hyper curve, caps, reserve, and paid refresh limits
   assert.deepEqual(HYPER_POLICY.levelTargets(mR4, psBase), [1, 1, 1, 1, 1, 1, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6]);

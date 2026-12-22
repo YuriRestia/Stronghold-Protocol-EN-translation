@@ -52,7 +52,7 @@ import {
   traitsOf,
 } from '../../server/match/botPrtsTraits.js';
 import { prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
-import { canHoldEngineBridges, scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
+import { canHoldEngineBridges, naturalInfiniteSteps, scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
 import { prtsState } from '../../server/match/botPrtsMacro.js';
 import { DATA, give, legalTileFor, makeMatch } from './harness.js';
 
@@ -1097,6 +1097,73 @@ test('HY4 scoreCycleShopSlot allows break-even cycling with Investor + Mountain 
     prtsState(p0).role = 'anchor';
     p0.bandId = 'band_chiave';
     assert.equal(scoreCycleShopSlot(h.m, p0, gd, greyySlot, 2, 0, false, 0), -1, 'break-even cycle rejected on Anchor');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Pillar 1b: naturalInfiniteSteps hunts Ptilopsis for non-Suzuran SERVER_PREP_START at 9/10 hand and calls freeHandRoom at 10/10', () => {
+  const { h, gd, p0, setShop } = seat(40104, { round: 8, level: 4, funds: 20 });
+  try {
+    const TEXAS_ALTER = 'chess_char_4_16_a'; // SERVER_PREP_START (not Suzuran)
+    const PTILOPSIS = 'chess_char_4_21_a'; // copyFront prepStart
+    const MOUNTAIN = 'chess_char_5_17_a';
+    const invMembers = gd.bond('investShip').members
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && id !== MOUNTAIN)
+      .slice(0, Math.max(0, gd.bond('investShip').thresholds[0] - 1));
+    for (const id of [MOUNTAIN, ...invMembers, TEXAS_ALTER]) {
+      give(h.m, p0, id, 'hand');
+    }
+    const fillerIds = Object.keys(DATA.chess).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && ![MOUNTAIN, ...invMembers, TEXAS_ALTER, PTILOPSIS].includes(id)
+      && gd.tierOf(id) === 1);
+    let fIdx = 0;
+    while (p0.hand.filter(Boolean).length < 9 && fIdx < fillerIds.length) {
+      give(h.m, p0, fillerIds[fIdx++], 'hand');
+    }
+    p0.recompute();
+    prtsState(p0).role = 'hyper';
+    prtsState(p0).designatedRole = 'hyper';
+    p0.lp = 20;
+    p0.shop.freeRefreshes = 0;
+    assert.equal(p0.bonds.investShip?.active, true, 'Investor active');
+    assert.equal(p0.hand.filter((x) => !x).length, 1, 'hand at 9/10 (1 free slot)');
+
+    setShop([PTILOPSIS]);
+    let roomCalls = 0;
+    const gen9 = naturalInfiniteSteps(h.m, p0, {
+      maxActions: 2,
+      reserve: 0,
+      freeHandRoom: () => {
+        roomCalls++;
+        return false;
+      },
+    });
+    gen9.next();
+    assert.ok(p0.allChess().some((q) => gd.baseIdOf(q.id) === PTILOPSIS), 'bought Ptilopsis at 9/10 hand with Texas Alter');
+    assert.equal(roomCalls, 0, 'did not call freeHandRoom while hand had a free slot');
+
+    // Now test 10/10 hand calls freeHandRoom once to make space and buy.
+    p0.sell(p0.allChess().find((q) => gd.baseIdOf(q.id) === PTILOPSIS).uid);
+    const fillerSet = new Set(fillerIds);
+    while (p0.hand.filter(Boolean).length < 10 && fIdx < fillerIds.length) {
+      give(h.m, p0, fillerIds[fIdx++], 'hand');
+    }
+    p0.recompute();
+    assert.equal(p0.hand.filter((x) => !x).length, 0, 'hand at 10/10 (full)');
+    setShop([PTILOPSIS]);
+    const gen10 = naturalInfiniteSteps(h.m, p0, {
+      maxActions: 2,
+      reserve: 0,
+      freeHandRoom: () => {
+        roomCalls++;
+        const victim = p0.hand.find((q) => q && fillerSet.has(q.id));
+        return victim ? !!p0.sell(victim.uid) : false;
+      },
+    });
+    gen10.next();
+    assert.equal(roomCalls, 1, 'called freeHandRoom once at 10/10 hand');
+    assert.ok(p0.allChess().some((q) => gd.baseIdOf(q.id) === PTILOPSIS), 'bought Ptilopsis after freeHandRoom freed a slot');
   } finally {
     h.m.dispose();
   }

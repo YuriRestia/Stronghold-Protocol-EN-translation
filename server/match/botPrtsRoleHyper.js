@@ -65,6 +65,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   /** @returns {boolean} */
   shouldStabilizeHold(_m, ps, info) {
     const lp = ps?.lp ?? 0;
+    if (lp <= 8 && (info?.price ?? 0) > 6) return true;
     const elites = info?.eliteCount ?? 0;
     return (lp <= 14 && elites === 0) || (lp <= 10 && elites < 2);
   }
