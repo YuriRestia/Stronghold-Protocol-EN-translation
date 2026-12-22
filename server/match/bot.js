@@ -1141,7 +1141,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand)) {
  * with enough distinct owned members for a threshold above 3 also seeds a climb from that full threshold; the best
  * climb wins.
  */
-function chooseLineup(m, ps, ctx) {
+export function chooseLineup(m, ps, ctx) {
   const gd = ps?.gd || m.gd;
   const all = ps.allChess();
   const cap = Math.min(ps.deployCap, all.length);
@@ -1296,8 +1296,8 @@ const LEADER_HP = 40000;
  * They go in after the default plan and the default candidates stay: the rehearsal keeps whichever deals more (solo 终极
  * 1–320 with the damage-first boss score: 52.0 → 55.9 %, every leader ≥ 0).
  */
-const FA_BODY_PLANS = 1;
-const FA_BODY_WEIGHT = 0.005;
+export const FA_BODY_PLANS = 1;
+export const FA_BODY_WEIGHT = 0.005;
 /**
  * §37.64 [ASSUMED] A leader's plus-shaped area strike (content/bosses.js PLUS_STRIKE: 阿利斯泰尔's 【王权号令】, 200 % ATK
  * every ~16 s on a random operator within its rangeRadius 3.4 and the four tiles beside it). The body plan packs the
@@ -1340,7 +1340,7 @@ function bossGroundPath(m, pts) {
 }
 
 /** The boss-round wave of a player's group and its side ('L' | 'R'), or null (Match.bossGroupOf). */
-function bossWaveOf(m, ps) {
+export function bossWaveOf(m, ps) {
   const g = typeof m.bossGroupOf === 'function' ? m.bossGroupOf(ps) : null;
   return g && g.wave ? { wave: g.wave, side: g.side } : null;
 }
@@ -1920,7 +1920,7 @@ function plannedBoard(byUid, plan) {
  * `waveSpawns` is the field's wave before the bounties, the same copy the live boss start passes (GitHub #839).
  * @returns {object|null}
  */
-function bossCandidateOpts(m, ps, byUid, plan) {
+export function bossCandidateOpts(m, ps, byUid, plan) {
   const g = typeof m.bossGroupOf === 'function' ? m.bossGroupOf(ps) : null;
   const wave = g && g.wave;
   if (!wave || !m.dispatcher) return null;
@@ -1987,7 +1987,7 @@ export const REHEARSAL_VARIANTS = Object.freeze([
 ]);
 
 /** Distinct plans (same unit → tile assignment ⇒ one candidate), in order. */
-function distinctPlans(plans) {
+export function distinctPlans(plans) {
   const out = [];
   const seen = new Set();
   for (const plan of plans) {
@@ -2004,7 +2004,7 @@ function distinctPlans(plans) {
  * budget are not touched. A delegated rehearsal turns the same object into a BattleSpec.
  * @returns {object}
  */
-function candidateOpts(m, ps, byUid, plan) {
+export function candidateOpts(m, ps, byUid, plan) {
   return { ...m._normalOpts(ps, { preview: true, board: plannedBoard(byUid, plan) }), fieldId: `r:${ps.playerId}` };
 }
 
@@ -2179,7 +2179,7 @@ function canUseItem(m, ps, item) {
   return true;
 }
 
-function context(m, ps, policy = null) {
+export function context(m, ps, policy = null) {
   const owned = ownedBonds(m, ps);
   const model = fieldModel(m, ps);
   const plan = bondPlan(m, ps, owned);
@@ -3124,7 +3124,7 @@ export function* arrangeSteps(m, ps, { final = false, defer = false, delegate = 
       extra = altPlans.length;
     }
   }
-  if (candidatePlans && final && m.wave && m.botRehearsal > 1) {
+  if (candidatePlans && final && (m.wave || bossWaveOf(m, ps)) && m.botRehearsal > 1) {
     plans = yield* candidatePlans(m, ps, chosen, plans);
   }
   // §37.37 the positional traits' arrangement goes first (the rehearsal still prefers one that leaks less or kills more)
@@ -3906,7 +3906,7 @@ export function createContactPrepSteps() {
  * back to their stacks first: they would sit on the plan's tiles (an operator moved onto one swaps it elsewhere), and a
  * 凯瑟琳 device left beside a tile its operator moved away from would face nothing (QA, playtest #6).
  */
-function* applyPlanSteps(m, ps, chosen, target) {
+export function* applyPlanSteps(m, ps, chosen, target) {
   if (target && target.lineup) {
     // another lineup (§37.37, §37.62, §37.63): each incoming piece takes the tile of the one it replaces first
     for (const [o, i] of target.swaps || []) {
@@ -4675,7 +4675,7 @@ function faKeeps(m, ps, p) {
  * bench gone; its lineup seldom takes one.) Paired 终极 results in docs/history/0.3.4.md §37.67.
  */
 function faItemHunt(m, ps) {
-  if (ps._botFaHunt === m.round) return;
+  if (ps._noLegacyItemHunt || ps._botFaHunt === m.round) return;
   ps._botFaHunt = m.round;
   const gd = ps.gd || m.gd;
   for (const p of [...ps.hand]) {

@@ -24,8 +24,20 @@ export const DIY_CHOICES = Object.freeze({
   sakiko: Object.freeze({ charId: 'char_4182_oblvns', skillIndex: 2, uniEquipId: 'uniequip_002_oblvns' }),
   haruka: Object.freeze({ charId: 'char_4202_haruka', skillIndex: 2, uniEquipId: 'uniequip_002_haruka' }),
   goldenglow: Object.freeze({ charId: 'char_377_gdglow', skillIndex: 2, uniEquipId: 'uniequip_002_gdglow' }),
+  ascalon: Object.freeze({ charId: 'char_4132_ascln', skillIndex: 1, uniEquipId: 'uniequip_002_ascln' }),
+  angelina2: Object.freeze({ charId: 'char_1015_aglna2', skillIndex: 2, uniEquipId: null }),
+  clementia: Object.freeze({ charId: 'char_4231_clemnt', skillIndex: 1, uniEquipId: null }),
+  morpheus: Object.freeze({ charId: 'char_4152_morphs', skillIndex: 2, uniEquipId: 'uniequip_002_morphs' }),
 });
 const DIY_OPTIONS = ['none', ...Object.keys(DIY_CHOICES)];
+
+/** Named custom-operator presets on Tier 5 (Tier 6 empty) for rlbot #197 sweeps. */
+export const DIY_PRESETS = Object.freeze({
+  nothing: null,
+  classic: Object.freeze({ chess_char_5_diy1_a: DIY_CHOICES.ascalon, chess_char_5_diy2_a: DIY_CHOICES.angelina2 }),
+  oldmeta: Object.freeze({ chess_char_5_diy1_a: DIY_CHOICES.sakiko, chess_char_5_diy2_a: DIY_CHOICES.chen }),
+  newmeta: Object.freeze({ chess_char_5_diy1_a: DIY_CHOICES.clementia, chess_char_5_diy2_a: DIY_CHOICES.morpheus }),
+});
 
 /**
  * Fills the custom operator (自选) slots at match setup (diyPicks, below) and, once bought, writes them into legacy's
@@ -37,6 +49,7 @@ export const DIY_PICKS = defineTactic({
   id: 'diy-picks',
   describe: 'fills the custom operator slots at match setup: two picks per tier 5 and 6',
   params: {
+    preset: { type: 'choice', choices: ['custom', ...Object.keys(DIY_PRESETS)], default: 'custom' },
     t5a: { type: 'choice', choices: DIY_OPTIONS, default: 'chen' },
     t5b: { type: 'choice', choices: DIY_OPTIONS, default: 'shu' },
     t6a: { type: 'choice', choices: DIY_OPTIONS, default: 'none' },
@@ -64,6 +77,11 @@ export const DIY_PICKS = defineTactic({
     },
   },
   diyPicks(p) {
+    if (p.preset && p.preset !== 'custom') {
+      const pre = DIY_PRESETS[p.preset];
+      if (!pre) return null;
+      return Object.fromEntries(Object.entries(pre).map(([slot, v]) => [slot, { ...v }]));
+    }
     const out = {};
     const used = new Set();
     for (const [slot, key] of [['chess_char_5_diy1_a', p.t5a], ['chess_char_5_diy2_a', p.t5b], ['chess_char_6_diy1_a', p.t6a], ['chess_char_6_diy2_a', p.t6b]]) {

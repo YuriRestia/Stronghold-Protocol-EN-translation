@@ -47,6 +47,7 @@
 // the SP_DRAFT callback in which a bot's pick landed. Wall-clock numbers depend on the host load: compare runs made
 // back to back with --jobs 1.
 
+import { createSurrogateBattleClass } from '../server/match/ml/SurrogateBattle.js';
 import { parseScenario, applyScenario } from './scenario.mjs';
 import { toolVersion } from './versions/runtime.mjs';
 import { DEFAULT_VERSION } from '../shared/versions.js';
@@ -117,7 +118,12 @@ const scenarioRaw = opt.scenario ? JSON.parse(readFileSync(String(opt.scenario),
 const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;
 const recordsDir = opt.records && opt.records !== true ? String(opt.records) : null;
 if (recordsDir && isMainThread) mkdirSync(recordsDir, { recursive: true });
-const rehearsal = opt.rehearsal != null && opt.rehearsal !== true ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0)) : undefined;
+const surrogateModelPath = opt['surrogate-battle'] && opt['surrogate-battle'] !== true ? String(opt['surrogate-battle']) : null;
+const surrogateModel = surrogateModelPath ? JSON.parse(readFileSync(surrogateModelPath, 'utf8')) : null;
+const surrogateBattleClass = surrogateModel ? createSurrogateBattleClass(surrogateModel, data) : null;
+const rehearsal = opt.rehearsal != null && opt.rehearsal !== true
+  ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0))
+  : surrogateBattleClass ? 0 : undefined;
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
@@ -129,6 +135,7 @@ async function runOne(cfg, seed) {
   const log = { info() {}, debug() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ')) };
   const m = new Match({
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
+    ...(surrogateBattleClass ? { BattleClass: surrogateBattleClass } : {}),
     botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: seatBots ?? {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
@@ -259,8 +266,10 @@ async function runOne(cfg, seed) {
   const alive = m.order.filter((p) => p.alive);
   rec.lpLeft = rec.victory && m.teamLp != null ? m.teamLp : alive.reduce((s, p) => s + Math.max(0, p.lpAtFinal ?? p.lp), 0);
   rec.players = (summary && summary.players ? summary.players : []).map((p) => ({ pid: p.playerId, band: p.bandId, rounds: p.roundsPassed, merges: p.stats.merges, spent: p.stats.gold }));
+  if (surrogateModel) rec.fastForward = { modelId: surrogateModel.modelId ?? 'surrogate', steps: surrogateModel.trainMeta?.steps ?? 0, size: surrogateModel.size ?? null };
   if (recordsDir && summary) {
     const full = finishRecord(m, summary);
+    if (full && surrogateModel) full.fastForward = { ...rec.fastForward, file: surrogateModelPath };
     const stem = `${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}`;
     if (full) writeFileSync(`${stem}.json.gz`, gzipSync(JSON.stringify(full)));
     if (full && sampled) writeFileSync(`${stem}.knobs.json`, JSON.stringify(sampled.knobs)); // read by game-vectors extract

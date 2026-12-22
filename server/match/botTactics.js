@@ -36,6 +36,7 @@ export const DECISION_POINTS = Object.freeze({
   maybeFreeze: Object.freeze({ slot: 'economy' }),
   equipItems: Object.freeze({ slot: 'economy' }),
   arrangeSteps: Object.freeze({ slot: 'placement', gen: true }),
+  planSpendSteps: Object.freeze({ slot: 'economy', gen: true }),
   // rlbot #197 I1: after the rehearsed layout is committed (botPrep.js prepEnd); legacy's own action is a no-op
   finishLayout: Object.freeze({ slot: 'placement' }),
 });
@@ -52,6 +53,8 @@ function checkParam(tid, name, spec, value) {
     if (v < spec.min || v > spec.max) throw bad(`must be within ${spec.min}..${spec.max}`);
   } else if (spec.type === 'bool') {
     if (typeof v !== 'boolean') throw bad('must be true or false');
+  } else if (spec.type === 'string') {
+    if (typeof v !== 'string' || v.length > (spec.maxLen ?? 128)) throw bad(`must be a string of length <= ${spec.maxLen ?? 128}`);
   } else if (!spec.choices.includes(v)) throw bad(`must be one of ${spec.choices.join(', ')}`);
   return v;
 }
@@ -63,7 +66,9 @@ function checkSpec(tid, name, spec) {
     if (!Number.isFinite(spec.min) || !Number.isFinite(spec.max) || spec.min > spec.max) throw bad('min ≤ max required');
   } else if (spec.type === 'choice') {
     if (!Array.isArray(spec.choices) || !spec.choices.length) throw bad('choices required');
-  } else if (spec.type !== 'bool') throw bad('type must be int, number, bool or choice');
+  } else if (spec.type === 'string') {
+    if (typeof spec.default !== 'string') throw bad('default string required');
+  } else if (spec.type !== 'bool') throw bad('type must be int, number, bool, string or choice');
   checkParam(tid, name, spec, spec.default);
   return Object.freeze({ ...spec, ...(spec.choices ? { choices: Object.freeze([...spec.choices]) } : {}) });
 }
@@ -80,9 +85,9 @@ function checkSpec(tid, name, spec) {
  */
 export function defineTactic(def) {
   if (!def || typeof def !== 'object') throw new TypeError('Tactic: object required');
-  const { id, describe = '', params = {}, at = {}, tunables = null, diyPicks = null } = def;
+  const { id, describe = '', params = {}, at = {}, tunables = null, diyPicks = null, suppressPreamble = false } = def;
   if (typeof id !== 'string' || !ID.test(id) || id === 'legacy') throw new TypeError(`Tactic: bad id ${JSON.stringify(id)}`);
-  for (const key of Object.keys(def)) if (!['id', 'describe', 'params', 'at', 'tunables', 'diyPicks'].includes(key)) throw new TypeError(`Tactic ${id}: unknown field ${key}`);
+  for (const key of Object.keys(def)) if (!['id', 'describe', 'params', 'at', 'tunables', 'diyPicks', 'suppressPreamble'].includes(key)) throw new TypeError(`Tactic ${id}: unknown field ${key}`);
   if (diyPicks !== null && typeof diyPicks !== 'function') throw new TypeError(`Tactic ${id}: diyPicks must be a function`);
   if (!at || typeof at !== 'object' || (!Object.keys(at).length && !diyPicks)) throw new TypeError(`Tactic ${id}: at least one decision point`);
   for (const [point, fn] of Object.entries(at)) {
@@ -95,7 +100,7 @@ export function defineTactic(def) {
   if (tunables !== null && typeof tunables !== 'function') throw new TypeError(`Tactic ${id}: tunables must be a function`);
   const specs = {};
   for (const [name, spec] of Object.entries(params)) specs[name] = checkSpec(id, name, spec);
-  const tactic = Object.freeze({ id, describe, params: Object.freeze(specs), at: Object.freeze({ ...at }), tunables, diyPicks });
+  const tactic = Object.freeze({ id, describe, params: Object.freeze(specs), at: Object.freeze({ ...at }), tunables, diyPicks, suppressPreamble: !!suppressPreamble });
   if (tunables) tunablesOf(tactic, resolveParams(tactic)); // the defaults must map to known tunables
   return tactic;
 }
@@ -141,6 +146,42 @@ function stateOf(ps, entry) {
   return s;
 }
 
+// Opt-in per-tactic decision attribution (disabled and zero-overhead unless enableDecisionMetrics(m) is called).
+export function enableDecisionMetrics(m) {
+  if (!m._tacticMetrics) m._tacticMetrics = { byPoint: {}, actionsByPoint: {}, totals: {}, actionTotals: {} };
+  return m._tacticMetrics;
+}
+export function getDecisionMetrics(m) {
+  return m?._tacticMetrics ?? null;
+}
+function snapActions(ps) {
+  if (!ps?.stats) return null;
+  let boardSig = '';
+  if (ps.board) for (const [k, p] of ps.board) boardSig += `${k}:${p.uid}|`;
+  return {
+    buys: ps.stats.buys || 0, sells: ps.stats.sells || 0, refreshes: ps.stats.refreshes || 0,
+    equips: ps.stats.itemsEquipped || 0, level: ps.shop?.level || 0, frozen: ps.shop?.frozen ? 1 : 0, boardSig,
+  };
+}
+function diffActions(before, ps) {
+  if (!before || !ps?.stats) return 0;
+  return Math.max(0, (ps.stats.buys || 0) - before.buys)
+    + Math.max(0, (ps.stats.sells || 0) - before.sells)
+    + Math.max(0, (ps.stats.refreshes || 0) - before.refreshes)
+    + Math.max(0, (ps.stats.itemsEquipped || 0) - before.equips)
+    + (ps.shop?.level !== before.level ? 1 : 0)
+    + ((ps.shop?.frozen ? 1 : 0) !== before.frozen ? 1 : 0)
+    + (snapActions(ps).boardSig !== before.boardSig ? 1 : 0);
+}
+function recordMetric(m, point, source, actions) {
+  const met = m?._tacticMetrics;
+  if (!met) return;
+  (met.byPoint[point] ||= {})[source] = (met.byPoint[point]?.[source] || 0) + 1;
+  (met.actionsByPoint[point] ||= {})[source] = (met.actionsByPoint[point]?.[source] || 0) + actions;
+  met.totals[source] = (met.totals[source] || 0) + 1;
+  met.actionTotals[source] = (met.actionTotals[source] || 0) + actions;
+}
+
 /** The chain of one decision point, legacy's function `bottom` last; `bottom` itself when no tactic handles it. */
 function chainOf(entries, point, bottom) {
   const hs = entries.filter((e) => e.tactic.at[point]);
@@ -148,16 +189,40 @@ function chainOf(entries, point, bottom) {
   const ctx = (i, m, ps, args, next) => ({ match: m, player: ps, args, params: hs[i].params, state: () => stateOf(ps, hs[i]), next });
   if (DECISION_POINTS[point].gen) {
     const run = function* (i, m, ps, args) {
-      if (i === hs.length) return yield* bottom(m, ps, ...args);
+      if (i === hs.length) {
+        const before = m?._tacticMetrics ? snapActions(ps) : null;
+        const r = yield* bottom(m, ps, ...args);
+        if (before) recordMetric(m, point, 'legacy', diffActions(before, ps));
+        return r;
+      }
+      const before = m?._tacticMetrics ? snapActions(ps) : null;
+      const prevLeg = m?._tacticMetrics?.actionsByPoint?.[point]?.legacy || 0;
       const r = yield* hs[i].tactic.at[point](ctx(i, m, ps, args, (...a) => run(i + 1, m, ps, a.length ? a : args)));
-      return r === PASS ? yield* run(i + 1, m, ps, args) : r;
+      if (r === PASS) return yield* run(i + 1, m, ps, args);
+      if (before) {
+        const legAdded = (m._tacticMetrics.actionsByPoint[point]?.legacy || 0) - prevLeg;
+        recordMetric(m, point, hs[i].tactic.id, Math.max(0, diffActions(before, ps) - legAdded));
+      }
+      return r;
     };
     return function* (m, ps, ...args) { return yield* run(0, m, ps, args); };
   }
   const run = (i, m, ps, args) => {
-    if (i === hs.length) return bottom(m, ps, ...args);
+    if (i === hs.length) {
+      const before = m?._tacticMetrics ? snapActions(ps) : null;
+      const r = bottom(m, ps, ...args);
+      if (before) recordMetric(m, point, 'legacy', diffActions(before, ps));
+      return r;
+    }
+    const before = m?._tacticMetrics ? snapActions(ps) : null;
+    const prevLeg = m?._tacticMetrics?.actionsByPoint?.[point]?.legacy || 0;
     const r = hs[i].tactic.at[point](ctx(i, m, ps, args, (...a) => run(i + 1, m, ps, a.length ? a : args)));
-    return r === PASS ? run(i + 1, m, ps, args) : r;
+    if (r === PASS) return run(i + 1, m, ps, args);
+    if (before) {
+      const legAdded = (m._tacticMetrics.actionsByPoint[point]?.legacy || 0) - prevLeg;
+      recordMetric(m, point, hs[i].tactic.id, Math.max(0, diffActions(before, ps) - legAdded));
+    }
+    return r;
   };
   return (m, ps, ...args) => run(0, m, ps, args);
 }
@@ -170,7 +235,7 @@ const PROFILES = new Map();
  * appended, never listed. The same tactic may appear twice with different parameters.
  * @param {{ id: string, tactics: Array<ReturnType<typeof defineTactic> | { tactic: ReturnType<typeof defineTactic>, params?: object }> }} def
  */
-export function defineProfile({ id, tactics = [] } = {}) {
+export function defineProfile({ id, tactics = [], legacyPreamble = true } = {}) {
   if (typeof id !== 'string' || !ID.test(id)) throw new TypeError(`Profile: bad id ${JSON.stringify(id)}`);
   if (!Array.isArray(tactics)) throw new TypeError(`Profile ${id}: tactics must be an array`);
   const entries = tactics.map((t, i) => {
@@ -195,11 +260,24 @@ export function defineProfile({ id, tactics = [] } = {}) {
   const tuned = Object.keys(tunables).length ? Object.freeze(tunables) : null;
   // no prep point taken: legacy's own prep hooks, not a rebuilt copy (a tuned profile rebuilds them: the refresh cap
   // is read when the steps are made)
-  if (Object.keys(actions).length || tuned) {
+  const runPreamble = legacyPreamble !== false && !entries.some((e) => e.tactic.suppressPreamble);
+  if (Object.keys(actions).length || tuned || !runPreamble) {
     const steps = withLegacyTunables(tuned, () => createBotPrepSteps(actions));
     // the legacy prep's own preamble first (bot.js botPrepBeginSteps), so a profile differs from legacy only where its
     // tactics act
-    hooks.prepBegin = function* prepBegin(m, ps, options = {}) { legacyPrepPreamble(m, ps); return yield* steps.prepBegin(m, ps, options); };
+    hooks.prepBegin = function* prepBegin(m, ps, options = {}) {
+      if (runPreamble) {
+        const before = m?._tacticMetrics ? snapActions(ps) : null;
+        legacyPrepPreamble(m, ps);
+        if (before) {
+          const da = diffActions(before, ps);
+          if (da > 0) recordMetric(m, 'preamble', 'legacy', da);
+        }
+      } else {
+        ps._noLegacyItemHunt = true;
+      }
+      return yield* steps.prepBegin(m, ps, options);
+    };
     hooks.prepEnd = steps.prepEnd;
   }
   if (tuned) {

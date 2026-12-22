@@ -1,19 +1,113 @@
 # TODO
 
-Open work only, grouped by what blocks what. Each fact has one home, and this file only points to it:
+Open work only, grouped by priority and what blocks what. Each fact has one home, and this file only points to it:
 
-| What                                       | Where it lives                                                                              |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| Done work                                  | git history, merged PRs, CHANGELOG (not this file)                                          |
-| An issue's discussion and findings         | the GitHub issue                                                                            |
-| Bot research and answers about the bots    | `ai-players/` (index: `ai-players/README.md`)                                               |
-| SPA-CC tags, numbers and status            | `spacc/working-spec.md`; design decisions in ROADMAP.md "SPA-CC"                            |
+## Non-rlbot
+
+- [ ] Make a PR for https://github.com/YuriRestia/Stronghold-Protocol-EN-translation/issues/115
+
+## rlbot (#197) — Technique Coverage Matrix & Execution Path
+
+*(End goal: run `node tools/compute.mjs` locally for 1 week unattended with 0 tokens used and produce a strong `rlbot` snapshot. `blindfold` (`YuriRestia#86`) comes strictly sequentially after `rlbot` and is deferred until `rlbot` ships.)*
+
+| #197 Technique | Status & Path | Infrastructure / Code Deliverables | Gate / Kill Switch |
+| --- | --- | --- | --- |
+| 1. **New tactics (classical)** | **Built + extended**: `sell-singles`, `plan-items`, `plan-bond`, `take-engines`, `take-members`, `level-first`, `go-infinite` + diverse exploration (`inject-random`, `force-band`, `steer-playstyle`) + `recipe-arrange` + `comp-router` | `server/match/botTacticsExplore.js`, `botTacticsRecipes.js`, `botCompRouter.js` | Paired bench vs `evobot`; determinism & prep-budget (`<= 16s`) |
+| 2. **Evolution auto-tuning** | **Built**: `evobot` baseline from iterated racing (`ai-players/10`); unattended selection over frozen presets/snapshots | `compute.mjs` paired variants & `tools/ml/rlbot-snapshot.mjs` selector | `elov3` + paired solo/coop4 winrates |
+| 3. **Battle surrogate** | **End-to-end pipeline**: unbounded real-game data -> MLP init -> incremental Adam train + snapshots -> `surrogate-arrange` (`N -> M -> 1`, `M=1` disables rehearsal) -> `SurrogateBattle` fast-forward tagged with model id | `server/match/ml/{mlp,modelRegistry,surrogateFeatures,SurrogateBattle}.js`, `server/match/botTacticsSurrogate.js`, `tools/ml/surrogate-{init,train}.mjs`, `tools/botbench.mjs --surrogate-battle` | Clean/leak val MAE/AUC tracked in `rlbot-dashboard.html`; paired eval vs `evobot` |
+| 4. **Decision point model (imitation / self-feedback RL)** | **End-to-end pipeline**: unbounded real-game data (`dpIncludeFastForward` toggle, default `false`) -> MLP init -> incremental weighted AWR train + snapshots -> per-phase `dp-*` tactics completely overriding legacy (with 3-invalid spin guard & strict pass) | `server/match/ml/dpFeatures.js`, `server/match/botTacticsDp.js`, `tools/ml/dp-{init,train}.mjs`, `test/match/bot-no-legacy-sabotage.test.js` | Zero legacy decisions on DP-controlled layers (CI); val top-1 acc & `rlbot-latest` eval |
+| 5. **Layout search against the real simulator** | **Scoped per `orca-neon` PR #116**: Case-Based Placement Recipe Library (`data/bot-placement-recipes.json`, simulator-pruned offline) + local board perturbations inside `surrogate-arrange` | `tools/extract-placement-recipes.mjs`, `data/bot-placement-recipes.json`, `server/match/botTacticsRecipes.js`, `server/match/bot.js` boss `candidatePlans` | **Gate P1:** `< +5%` median R14 boss-damage lift on held-out boards -> cancel recipes |
+| 6. **Simulation lookahead ("rehearsal")** | **Built + tunable**: `surrogate-arrange` generates `N`, screens to top `M` via surrogate, rehearses top `M` (`M=1` = off) | `server/match/botTacticsSurrogate.js` (`generateN`, `topM`) | Prep budget `<= 16 s / match` (`tools/bot-prep-budget.mjs`) |
+| 7. **Goal-conditioned play ("comps as goals")** | **Classical Comp Router** (`orca-neon` PR #116 §3; ML HER/GCSL cancelled): 3-state FSM (`UNCOMMITTED` -> `COMMITTED` -> single `PIVOTED`) + `rlbot-fish:<goalId>` fishing profiles | `data/bot-comp-goals.json`, `server/match/botCompRouter.js`, `test/match/bot-comp-router.test.js` | **Gate G1:** `< +1.5 pp` solo wins for adaptive -> drop from shipped `rlbot` (keep fishing-only) |
+| 8. **Model-based economy planning** | **CANCELLED for `rlbot`** (`orca-neon` PR #116 `ai-players/14` §2): zero `rlbot` compute; deferred to `blindfold` (Jan 19) only after `P0` refactor | None for `rlbot` | Zero `rlbot` compute spent |
+| 9. **Starting from recorded or gifted states** | **Built (offline diagnostic)**: Go-Explore Phase 1 via `tools/replay-record.mjs --until R --reseed` & `tools/botbench.mjs --scenario` (not shipped as a policy) | Existing tools + `fish-edition/TODO.md` rare-state scenarios | Reachability fraction on fresh vs gifted games |
+| 10. **Custom-operator pick policy** | **End-to-end pipeline**: `diy-picks` extended with `nothing`, `classic`, `oldmeta`, `newmeta` (Tier 5 only, Tier 6 empty) + unbounded paired bench + auto-select best in `rlbot-N` | `server/match/botTacticsDiy.js` (`DIY_PRESETS`), `compute/local/jobs/rlbot-data-diy.json`, `tools/ml/rlbot-snapshot.mjs` | Highest winrate preset auto-selected into `rlbot-latest` |
+
+### Battle surrogate
+
+- [x] Ensure there is a source of training data that is unbounded if `compute.mjs` runs forever (recorded games via `rlbot-data-diverse` & `rlbot-data-diy`)
+- [x] Scripts to initialize a model (`tools/ml/surrogate-init.mjs`)
+- [x] Scripts to train the model incrementally (`tools/ml/surrogate-train.mjs`)
+- [x] Tactic that completely overrides rehearsal behaviour, generating up to N boards, filtering for top M based on the surrogate, then filtering for top 1 based on rehearsal (`M=1` turns off rehearsal completely) (`server/match/botTacticsSurrogate.js`)
+- [x] Integration/glue needed to get a trained model into the tactic (`server/match/ml/modelRegistry.js` + `profileFromData` `models`)
+- [x] Ability to run fast-forward games (no real battles) using a fixed surrogate model (`server/match/ml/SurrogateBattle.js` + `tools/botbench.mjs --surrogate-battle`)
+
+### Decision point
+
+- [x] Ensure there is a source of training data that is unbounded if `compute.mjs` runs forever (recorded games, excluding held-out seeds `5001-5300`)
+- [x] Scripts to initialize a model (`tools/ml/dp-init.mjs`)
+- [x] Scripts to train the model incrementally (`tools/ml/dp-train.mjs`)
+- [x] Tactic for each phase compatible with decision points that completely overrides legacy with the trained model behaviour (`server/match/botTacticsDp.js`)
+  - [x] Raw model may ask for invalid game actions (validated before/during execution)
+  - [x] Guard against infinite spinning (3 invalid actions in a row -> pass)
+  - [x] If the trained model says to pass, that phase must pass, and legacy cannot override it with a different action
+- [x] Integration/glue needed to get a trained model into the tactic (`profileFromData` `models` + `modelRegistry.js`)
+- [x] Switch for whether decision point training includes fast-forwarded games (default: `off` in `compute/local/rlbot-config.json` `dpIncludeFastForward`)
+  - [x] Simple instructions for human to enable/disable this (`fish-edition/ai-players/15-rlbot-training-guide.md`)
+
+### Placement recipes & Goal-conditioned Comp Router (`orca-neon` PR #116)
+
+- [ ] Placement recipes (`recipe-arrange`): code & extractor built (`tools/extract-placement-recipes.mjs`, `server/match/botTacticsRecipes.js`); run Gate P1 (`>= +5%` median R14 boss-damage lift, else cancel)
+- [ ] Classical `Comp Router` (`comp-router`): `data/bot-comp-goals.json` + `server/match/botCompRouter.js` built; run Gate G1/G2 (shipped adaptive) & Gate G3 (`rlbot-fish:*` fishing)
+
+### Learning from diverse bots
+
+- [x] Tactics that specifically steer the bot toward behaviours it wouldn't normally do (`force-band`, `steer-playstyle` in `server/match/botTacticsExplore.js`)
+- [x] Tactic that injects up to `N=3` pseudorandom actions into an otherwise normal game (`inject-random` using `m.rngBots()`)
+- [x] Unbounded number of games played by these weird bots if `compute.mjs` runs forever (`rlbot-data-diverse` using `--sampler diverse-v1`)
+
+### Custom operators
+
+- [x] Ability for bots to use custom operators (`diy-picks` + `field-picks` in `server/match/botTacticsDiy.js`)
+- [x] Tactic (parametrizable) that forces the custom operator pick to make a specific selection (`preset` param on `diy-picks`)
+- [x] Unbounded number of games played with each of these if `compute.mjs` runs forever (`rlbot-data-diy`):
+  - [x] `nothing`: nothing
+  - [x] `classic`: Ascalon (skill 2) and Angelina the Mellow Wish (skill 3) on Tier 5, nothing on Tier 6
+  - [x] `oldmeta`: Sakiko (skill 3) and Ch'en the Dawnstreak (skill 3) on Tier 5, nothing on Tier 6
+  - [x] `newmeta`: Clementia (skill 2) and Morpheus (skill 3) on Tier 5, nothing on Tier 6
+
+### Putting it all together (1-week unattended `compute.mjs` loop)
+
+- [x] Battle surrogate has unbounded training if `compute.mjs` runs forever (`rlbot-train-surrogate-{small,medium,large}`)
+  - [x] `compute.mjs` periodically snapshots the current best model so rollback/history is possible
+  - [x] Unbounded number of fast-forward games if `compute.mjs` runs forever, each tagged with which surrogate model was used (`rlbot-data-ff`)
+- [x] Decision point has unbounded training if `compute.mjs` runs forever (`rlbot-train-dp-{small,medium,large}`)
+  - [x] `compute.mjs` periodically snapshots the current best model so rollback/history is possible
+- [x] `compute.mjs` periodically produces snapshots (`rlbot-1`, `rlbot-2`, ...) that combine the latest best model from each category + highest winrate set of custom operators (`tools/ml/rlbot-snapshot.mjs`)
+  - [x] Produces an unbounded number of snapshots if run forever (`rlbot-snapshot`)
+- [x] `compute.mjs` periodically includes eval runs of `rlbot-latest` (also serves self-play training) (`rlbot-eval-latest`)
+  - [x] Total number of eval runs is unbounded if `compute.mjs` runs forever
+  - [x] On average, the % of compute taken by eval runs is bounded (`maxCpuShare: 0.15` in `tools/compute.mjs`)
+
+### Preventing accidental sabotage by legacy
+
+- [x] Internal metric for how many decisions in the game come from each tactic (`enableDecisionMetrics` in `server/match/botTactics.js`)
+  - [x] Records the number of decisions legacy makes on each layer
+- [x] Test: `rlbot-1` (or an initialized DP + surrogate profile) playing 1 game on a fixed seed; for layers where one of our models is in play, legacy makes 0 decisions (`test/match/bot-no-legacy-sabotage.test.js`)
+- [x] Included in CI
+
+### Lower priority
+
+- [x] Simple dashboard for a human, with inline SVG charts (`tools/ml/rlbot-dashboard.mjs` -> `compute/out/rlbot-dashboard.html`)
+- [x] A way to halt training for a certain model size, re-enable it, or add new model sizes (live-reloaded `disabled` flag & job JSONs in `tools/compute.mjs`)
+  - [x] Simple instructions for a human to tell if our initial guess for model size was probably too small or too big (`fish-edition/ai-players/15-rlbot-training-guide.md`)
+
+---
+
+## Reference map (existing TODOs)
+
+| What | Where it lives |
+| --- | --- |
+| Done work | git history, merged PRs, CHANGELOG (not this file) |
+| An issue's discussion and findings | the GitHub issue |
+| Bot research and answers about the bots | `ai-players/` (index: `ai-players/README.md`) |
+| SPA-CC tags, numbers and status | `spacc/working-spec.md`; design decisions in ROADMAP.md "SPA-CC" |
 | The 2026-11 balance draft and its evidence | `untracked/spacc-balance-update.md` (Fish's draft), `untracked/balance-2026-11/findings.md` |
-| End of service                             | `untracked/eos-notes.md` (the decision, the freeze table, the banner text)                  |
-| Mod Z designs                              | `operator-mod-z/`                                                                           |
-| Ideas and designs not built                | ROADMAP.md                                                                                  |
-| Branch rules / session order               | BRANCHES.md / STANDARD_LOOP.md                                                              |
-| Fish's scenarios                           | MISC_USER_QUESTIONS.md                                                                      |
+| End of service | `untracked/eos-notes.md` (the decision, the freeze table, the banner text) |
+| Mod Z designs | `operator-mod-z/` |
+| Ideas and designs not built | ROADMAP.md |
+| Branch rules / session order | BRANCHES.md / STANDARD_LOOP.md |
+| Fish's scenarios | MISC_USER_QUESTIONS.md |
 
 **Feature freeze** (eos-notes): only syncs, bug fixes and minor PRs, plus the one final SPA-CC balance update and the
 DYYBot line. No more sganggs syncs (they added SPA3, 2026-11-11); since 2026-12 we work in Yuri's repo (GitHub #222), so no

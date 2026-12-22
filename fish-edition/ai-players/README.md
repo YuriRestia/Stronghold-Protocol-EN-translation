@@ -20,6 +20,7 @@ out of the former `fish-edition/ai-players.md` (2026-11-07), keeping its order. 
 | [13-rlbot-techniques.md](13-rlbot-techniques.md) | rlbot (#197): which techniques, in what order, what they cost; the literature (Go-Explore, HER, IQL, ES, auto-battler agents), the plan and gates to Dec 26 |
 | [12-modz-bots.md](12-modz-bots.md) | Bots with Mod Z picks: `diy-picks`/`field-picks` on evobot, 600 paired seeds -- buying custom picks costs ~8 points of win rate, fielding them with a naive swap costs ~19 more (breaks Alliance counts); closed until a lineup tactic exists |
 | [13-custom-op-pick-policy.md](13-custom-op-pick-policy.md) | rlbot #197 T6: is #12's naive swap good enough to find the "highest damage by a custom operator" goal even though it isn't good policy; paired bench on the current (legacy-based) `fish-diy` profile |
+| [15-rlbot-training-guide.md](15-rlbot-training-guide.md) | Unattended local `compute.mjs` training guide for `rlbot` (#197): fast-forward toggle, halting/adding model sizes, reading `rlbot-dashboard.html` |
 
 **Research order (Fish, 2026-11-05):**
 1. Get everything out of the measurements first: predictive models and carry rank.
