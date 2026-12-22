@@ -1,0 +1,428 @@
+// server/match/botPrtsRoleBase.js — Abstract base class for PRTS co-op role policies.
+// Defines the complete Category A decision surface with safe non-hyper defaults so subclasses
+// override only what differs (Open/Closed Principle, strictly acyclic leaf module).
+// Pure ESM (browser Worker safe): zero imports, zero Math.random, zero Node built-ins.
+
+/**
+ * Base policy contract for a PRTS role ('anchor', 'support', 'hyper', or custom extensions).
+ * Concrete subclasses are registered in `botPrtsPolicy.js` without modifying callers.
+ */
+export class PrtsRoleBase {
+  /** @returns {string} */
+  get id() {
+    return 'base';
+  }
+
+  /**
+   * Policy to fall back to when this role cannot execute safely (e.g., hyper demotion).
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {Map<string, PrtsRoleBase>} _registry
+   * @returns {PrtsRoleBase}
+   */
+  fallbackPolicy(_m, _ps, _registry) {
+    return this;
+  }
+
+  /**
+   * Shop level target curve indexed by round, or null when unconfigured.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {readonly number[] | null}
+   */
+  levelTargets(_m, _ps, _ctx) {
+    return null;
+  }
+
+  /**
+   * Hard shop level cap for this seat in the current round (Infinity = uncapped).
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {number}
+   */
+  hyperLevelCap(_m, _ps, _ctx) {
+    return Infinity;
+  }
+
+  /**
+   * Whether a shop level-up is allowed under this role's curve cap rules.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  isLevelUpAllowed(_m, _ps, _ctx) {
+    return true;
+  }
+
+  /**
+   * Level 5 -> Level 6 policy gate.
+   * When `ctx` is omitted, callers may check `allowed` / `earlyReturn` before gathering L6 inputs.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {{ allowed: boolean, allowFastL6: boolean, earlyReturn: number | null }}
+   */
+  allowLevelSix(_m, _ps, _ctx) {
+    return { allowed: true, allowFastL6: false, earlyReturn: null };
+  }
+
+  /**
+   * Whether leveling waits until the seat holds at least `deployCap` units.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {number} _r
+   * @param {boolean} _teammateMayLeak
+   * @returns {boolean}
+   */
+  needsFullBoardBeforeLevel(_m, _ps, _r, _teammateMayLeak) {
+    return false;
+  }
+
+  /**
+   * Shared stabilize-hold rule for expensive paid upgrades (price > 6) to shop level 4+.
+   * Phase 1 default implements `eco1c`: hold when LP <= 14 and eliteCount < 2.
+   * @param {any} _m
+   * @param {any} ps
+   * @param {{ eliteCount: number, nextLv?: number, price?: number, teammateMayLeak?: boolean, leakedLastRound?: boolean }} info
+   * @returns {boolean}
+   */
+  shouldStabilizeHold(_m, ps, info) {
+    return (ps.lp ?? 0) <= 14 && info.eliteCount < 2;
+  }
+
+  /**
+   * Phase 1 parity hook: returns the re-trigger engine's target shop level.
+   * Preserves existing behavior on all roles; Phase 2 may restrict this to Hyper.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {() => number} computeFn
+   * @returns {number}
+   */
+  engineLevelTarget(_m, _ps, computeFn) {
+    return typeof computeFn === 'function' ? computeFn() : 0;
+  }
+
+  /**
+   * Static engine-bridge & bench-protection policy bounds.
+   * @returns {{
+   *   allowEngineBridges: boolean,
+   *   minBridgeRound: number,
+   *   minBridgeLevel: number,
+   *   earlyProtectEngineMax: number,
+   *   protectEngineMax: number,
+   *   maxFarmingLeaks: number,
+   * }}
+   */
+  rolePolicyConfig() {
+    return {
+      allowEngineBridges: false,
+      minBridgeRound: 99,
+      minBridgeLevel: 99,
+      earlyProtectEngineMax: 0,
+      protectEngineMax: 0,
+      maxFarmingLeaks: 0,
+    };
+  }
+
+  /**
+   * True while the seat is actively running its pre-boss farming window.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  isHyperFarmingActive(_m, _ps, _ctx) {
+    return false;
+  }
+
+  /**
+   * True when the seat is assembling/capping under the unbanned Investor engine curve.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  isInvestorHyperSeat(_m, _ps, _ctx) {
+    return false;
+  }
+
+  /**
+   * True when this seat is allowed to act as the match's designated engine seat.
+   * @param {any} m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  isDesignatedEngineSeat(m, _ps, _ctx) {
+    return !!m?.isSolo;
+  }
+
+  /**
+   * True when normal co-op arrangement may use the hyper printer rig path.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  canUseHyperArrange(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when wave rehearsal should add a combat-only alternative lineup (`ignoreHyperRig`).
+   * @returns {boolean}
+   */
+  shouldIncludeCombatAltLineup() {
+    return false;
+  }
+
+  /**
+   * True when a `BOARD_AND_DECK` engine alliance should keep unique bench copies pre-boss.
+   * @param {string} _bondId
+   * @param {string | null} _obtainRepeat
+   * @returns {boolean}
+   */
+  countsEngineAllianceInDeck(_bondId, _obtainRepeat) {
+    return false;
+  }
+
+  /**
+   * Action budget for natural infinite cycle bursts by pass phase ('pre', 'post', or 'loop').
+   * @param {'pre' | 'post' | 'loop' | string} phase
+   * @returns {number}
+   */
+  naturalInfiniteMaxActions(phase) {
+    if (phase === 'pre') return 180;
+    if (phase === 'post') return 120;
+    return 160;
+  }
+
+  /**
+   * True when the post-loop spare level-up step should run.
+   * @param {any} _ps
+   * @param {number} _bossRound
+   * @param {any} _m
+   * @returns {boolean}
+   */
+  shouldRunSpareLevelUp(_ps, _bossRound, _m) {
+    return false;
+  }
+
+  /**
+   * Extra score added by this role when evaluating SP_DRAFT / Pointing Stick cards.
+   * @returns {number}
+   */
+  cardHyperBonus() {
+    return 0;
+  }
+
+  /**
+   * True when round-plan focus scoring should apply early-anchor frontline/item-gate terms.
+   * @param {any} _m
+   * @returns {boolean}
+   */
+  focusIsEarlyAnchor(_m) {
+    return false;
+  }
+
+  /**
+   * True when the designated engine alliance should be pinned as the first second alliance.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  shouldPinEngineAsFirstSecond(_m, _ps, _ctx) {
+    return false;
+  }
+
+  /**
+   * True when weak early claims from non-hyper teammates may be ignored.
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  shouldSkipWeakMateClaim(_ctx) {
+    return false;
+  }
+
+  /**
+   * Number of preps over which economy alliance payouts count as board strength.
+   * @param {number} preps
+   * @returns {number}
+   */
+  secondAllianceHorizon(preps) {
+    return Math.min(1, preps);
+  }
+
+  /**
+   * True when an inactive economy-only second alliance should be blocked while leaking.
+   * @param {boolean} _leaking
+   * @param {boolean} _isActive
+   * @param {boolean} _isEconOnly
+   * @returns {boolean}
+   */
+  blocksLeakingEconAlliance(_leaking, _isActive, _isEconOnly) {
+    return false;
+  }
+
+  /**
+   * True when economy-only second alliances sort behind combat candidates.
+   * @returns {boolean}
+   */
+  defersEconBehindCombat() {
+    return false;
+  }
+
+  /**
+   * Phase 1 parity hook for evaluating obtain-trait repeat effects (Slice 4a ready).
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _env
+   * @param {any} _cp
+   * @param {number} _times
+   * @param {any[]} _units
+   * @param {() => any} defaultFn
+   * @returns {any}
+   */
+  valueTraitRepeat(_m, _ps, _env, _cp, _times, _units, defaultFn) {
+    return defaultFn();
+  }
+
+  /**
+   * Phase 1 parity hook for crediting inactive trigger stack sources (Slice 4a ready).
+   * @param {any} _ctx
+   * @param {string} _bondId
+   * @returns {boolean}
+   */
+  allowInactiveTriggerStackCredit(_ctx, _bondId) {
+    return false;
+  }
+
+  /**
+   * Phase 1 parity hook for substitute engine acquisition (Slice 4a ready).
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  wantsSubstituteEngine(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * Extra grant value (in funds) for engine-bridge operators during strategy drafting.
+   * @param {any} _ctx
+   * @returns {number}
+   */
+  grantWorthEngineBonus(_ctx) {
+    return 0;
+  }
+
+  /**
+   * Depth, refresh budget, and snipe count caps for foresight shop sniping.
+   * @param {number} maxDepth
+   * @returns {{ depth: number, highBudget: number, maxSnipes: number }}
+   */
+  foresightSnipeBudget(maxDepth) {
+    return {
+      depth: Math.min(3, maxDepth),
+      highBudget: 6,
+      maxSnipes: 2,
+    };
+  }
+
+  /**
+   * Role-specific slot scoring parameters used by `scoreForesightSlot`.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @param {any} _slot
+   * @param {any} _state
+   * @returns {{
+   *   kind: string,
+   *   t6FocusScore: number,
+   *   allowTier5Focus: boolean,
+   *   allowProjectionEngine: boolean,
+   *   minOverrideScore: number,
+   * }}
+   */
+  scoreForesightExtras(_m, _ps, _gd, _slot, _state) {
+    return {
+      kind: 'anchor',
+      t6FocusScore: 86,
+      allowTier5Focus: false,
+      allowProjectionEngine: false,
+      minOverrideScore: 0,
+    };
+  }
+
+  /**
+   * Role-specific parameters for foresight-gated Shop L5 -> L6 checks.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @param {number} upgradePrice
+   * @param {number} _reserve
+   * @returns {{
+   *   allowed: boolean,
+   *   denyBeforeCheck: boolean,
+   *   peekDepth: number,
+   *   allowTier5Spike: boolean,
+   *   maxPaid: number,
+   * }}
+   */
+  foresightSmartLevelSixPolicy(_m, _ps, _gd, upgradePrice, _reserve) {
+    return {
+      allowed: true,
+      denyBeforeCheck: false,
+      peekDepth: upgradePrice <= 10 ? 2 : 1,
+      allowTier5Spike: false,
+      maxPaid: 2,
+    };
+  }
+
+  /**
+   * Judge order for rehearsal and planner combat ranking on wave rounds.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} ctx
+   * @returns {string}
+   */
+  judgeOrder(_m, _ps, ctx) {
+    if (typeof ctx?.defaultOrder === 'function') return ctx.defaultOrder();
+    return ctx?.defaultOrder || 'anchor';
+  }
+
+  /**
+   * True when this role prepares dual-pick outcomes from one rehearsal pass.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  usesTwoPicks(_m, _ps, _ctx) {
+    return false;
+  }
+
+  /**
+   * True when the macro planner treats this seat as a hyper engine battery.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _ctx
+   * @returns {boolean}
+   */
+  plannerIsHyperBattery(_m, _ps, _ctx) {
+    return false;
+  }
+
+  /**
+   * True when a non-hyper seat may add the anchor `engine-cycle` planner branch.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  shouldAddAnchorEngineCycle(_m, _ps) {
+    return false;
+  }
+}

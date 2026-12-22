@@ -1,0 +1,231 @@
+// server/match/botPrtsRoleHyper.js — Hyper (infinite engine + Executor Alter farmer) role policy.
+// Pure ESM (browser Worker safe): imports only botPrtsRoleBase.js and pure leaf helpers from botPrtsRoles.js.
+
+import { PrtsRoleBase } from './botPrtsRoleBase.js';
+import {
+  INVESTOR_BOND,
+  isBondBlockedSimple,
+  isInfiniteViableSeed,
+  ROLE_POLICY,
+} from './botPrtsRoles.js';
+
+/**
+ * Policy for PRTS Hyper seats: follows the human Investor curve when unbanned,
+ * enables engine bridges and natural infinite bursts, farms pre-boss stacks,
+ * and judges wave rehearsals by stacks-first when anchor teammates are quiet.
+ */
+export class PrtsHyperPolicy extends PrtsRoleBase {
+  /** @returns {string} */
+  get id() {
+    return 'hyper';
+  }
+
+  /** @returns {PrtsRoleBase} */
+  fallbackPolicy(_m, _ps, registry) {
+    return registry?.get('anchor') ?? this;
+  }
+
+  /** @returns {readonly number[]} */
+  levelTargets(m, ps, ctx) {
+    if (!this.isInvestorHyperSeat(m, ps, ctx)) {
+      return ROLE_POLICY.hyper.investBlockedLevelTargets || ROLE_POLICY.hyper.levelTargets;
+    }
+    return ROLE_POLICY.hyper.levelTargets;
+  }
+
+  /** @returns {number} */
+  hyperLevelCap(m, ps, ctx) {
+    if (!this.isInvestorHyperSeat(m, ps, ctx)) return Infinity;
+    const round = Math.max(0, m?.round ?? 0);
+    const curve = ROLE_POLICY.hyper.levelTargets;
+    return curve[Math.min(curve.length - 1, round)];
+  }
+
+  /** @returns {boolean} */
+  isLevelUpAllowed(m, ps, ctx) {
+    if (!ps?.shop) return false;
+    if (Math.max(0, ps.shop.upgradePrice ?? 0) === 0) return true;
+    return (ps.shop.level ?? 1) + 1 <= this.hyperLevelCap(m, ps, ctx);
+  }
+
+  /**
+   * Hyper fast-L6 evaluation matching `botPrtsMacro.js` `prtsLevelWant`.
+   * Without `ctx`, reports capability `{ allowed: true, allowFastL6: true, earlyReturn: null }`.
+   */
+  allowLevelSix(m, ps, ctx) {
+    if (!ctx) {
+      return { allowed: true, allowFastL6: true, earlyReturn: null };
+    }
+    const gd = ps?.gd || m?.gd;
+    const r = ctx.r ?? m?.round ?? 0;
+    const bossRound = ctx.bossRound ?? gd?.bossRound ?? 14;
+    const price = ctx.price ?? 0;
+    const reserve = ctx.reserve ?? 0;
+    const ownedN = ctx.ownedN ?? 0;
+    const visiL = ctx.visiL ?? 0;
+    const invL = ctx.invL ?? 0;
+    const investActive = !!ctx.investActive;
+    const investMissing = !!ctx.investMissing;
+
+    let allowFastL6 = false;
+    if (r >= 9 && r < bossRound) {
+      if (investMissing && r <= 11) {
+        allowFastL6 = false;
+      } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
+        allowFastL6 = true;
+      } else if ((visiL >= 80 || invL >= 100) && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
+        allowFastL6 = true;
+      } else if (r >= 11 && investActive && ownedN >= 7 && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
+        allowFastL6 = true;
+      }
+    }
+    return { allowed: true, allowFastL6, earlyReturn: null };
+  }
+
+  rolePolicyConfig() {
+    const p = ROLE_POLICY.hyper;
+    return {
+      allowEngineBridges: p.allowEngineBridges,
+      minBridgeRound: p.minBridgeRound,
+      minBridgeLevel: p.minBridgeLevel,
+      earlyProtectEngineMax: p.earlyProtectEngineMax,
+      protectEngineMax: p.protectEngineMax,
+      maxFarmingLeaks: p.maxFarmingLeaks,
+    };
+  }
+
+  /** @returns {boolean} */
+  isHyperFarmingActive(m, ps, _ctx) {
+    if (!ps || !m) return false;
+    const gd = ps.gd || m.gd;
+    const round = m.round ?? 0;
+    const bossRound = gd?.bossRound ?? 14;
+    return round >= 4 && round < bossRound && (ps.lp ?? 0) >= 16 && isInfiniteViableSeed(m, ps);
+  }
+
+  /** @returns {boolean} */
+  isInvestorHyperSeat(m, ps, _ctx) {
+    if (!ps || !m) return false;
+    const gd = ps.gd || m.gd;
+    return !!gd && !isBondBlockedSimple(m, gd, INVESTOR_BOND);
+  }
+
+  /** @returns {boolean} */
+  isDesignatedEngineSeat(_m, _ps, _ctx) {
+    return true;
+  }
+
+  /** @returns {boolean} */
+  canUseHyperArrange(m, ps) {
+    return isInfiniteViableSeed(m, ps);
+  }
+
+  /** @returns {boolean} */
+  shouldIncludeCombatAltLineup() {
+    return true;
+  }
+
+  /** @returns {boolean} */
+  countsEngineAllianceInDeck(bondId, obtainRepeat) {
+    return !!obtainRepeat && bondId === obtainRepeat;
+  }
+
+  /** @returns {number} */
+  naturalInfiniteMaxActions(phase) {
+    if (phase === 'pre') return 600;
+    if (phase === 'post') return 420;
+    return 520;
+  }
+
+  /** @returns {boolean} */
+  shouldRunSpareLevelUp(ps, bossRound, m) {
+    return (ps?.shop?.level ?? 1) >= 5 && (m?.round ?? 0) < bossRound;
+  }
+
+  /** @returns {number} */
+  cardHyperBonus() {
+    return 8;
+  }
+
+  /** @returns {boolean} */
+  shouldPinEngineAsFirstSecond(m, ps, ctx) {
+    const engineBond = ctx?.engineBond;
+    if (!engineBond || ctx?.blocked || ctx?.late) return false;
+    const bossRound = (ps?.gd || m?.gd)?.bossRound ?? 14;
+    return (m?.round ?? 0) < bossRound && !ps?.bonds?.[engineBond]?.active;
+  }
+
+  /** @returns {boolean} */
+  shouldSkipWeakMateClaim(ctx) {
+    return (ctx?.round || 1) < 7
+      && !ctx?.mateIsHyper
+      && (ctx?.stripCount || 0) < 4
+      && (ctx?.mateLayers || 0) < 25;
+  }
+
+  /** @returns {number} */
+  secondAllianceHorizon(preps) {
+    return preps;
+  }
+
+  /** @returns {number} */
+  grantWorthEngineBonus(ctx) {
+    if (!ctx?.hasUnblockedEngineBond) return 0;
+    const ppf = ctx.pointsPerFund || 1;
+    return (ctx.bonusPoints || 0) / ppf;
+  }
+
+  foresightSnipeBudget(maxDepth) {
+    return {
+      depth: maxDepth,
+      highBudget: 8,
+      maxSnipes: 2,
+    };
+  }
+
+  scoreForesightExtras(_m, _ps, _gd, _slot, state) {
+    let minOverrideScore = 0;
+    if (state?.isInvestCompletion) minOverrideScore = 118;
+    else if (state?.isSwireMergeHit) minOverrideScore = 106;
+    else if (state?.isExecutorVisiHit) minOverrideScore = 102;
+    return {
+      kind: 'hyper',
+      t6FocusScore: 96,
+      allowTier5Focus: true,
+      allowProjectionEngine: true,
+      minOverrideScore,
+    };
+  }
+
+  foresightSmartLevelSixPolicy(m, ps, gd, upgradePrice, reserve) {
+    const r = m?.round ?? 0;
+    const investBlocked = isBondBlockedSimple(m, gd, INVESTOR_BOND);
+    const denyBeforeCheck = r <= 11
+      && upgradePrice > 0
+      && !investBlocked
+      && !ps?.bonds?.[INVESTOR_BOND]?.active;
+    return {
+      allowed: !denyBeforeCheck,
+      denyBeforeCheck,
+      peekDepth: 2,
+      allowTier5Spike: r >= 9 && upgradePrice <= 6 && (ps?.funds ?? 0) >= upgradePrice + 8 + reserve,
+      maxPaid: 4,
+    };
+  }
+
+  judgeOrder(m, ps, ctx) {
+    const judge = ctx?.hyperJudge;
+    if (judge === 'anchor') return 'anchor';
+    if (judge === 'always') return 'hyper';
+    const quiet = typeof ctx?.anchorsQuiet === 'function' ? ctx.anchorsQuiet(m, ps) : !!ctx?.anchorsQuiet;
+    return quiet ? 'hyper' : 'anchor';
+  }
+
+  usesTwoPicks(_m, _ps, ctx) {
+    return ctx?.hyperJudge === 'signal';
+  }
+
+  plannerIsHyperBattery(m, ps, _ctx) {
+    return isInfiniteViableSeed(m, ps);
+  }
+}

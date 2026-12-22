@@ -67,9 +67,11 @@ import {
   useImmediateConsumables,
 } from './botPrtsItems.js';
 import {
+  prtsEffectivePolicy,
+} from './botPrtsPolicy.js';
+import {
   designatedPrtsRole,
   effectivePrtsRole,
-  isInfiniteViableSeed,
 } from './botPrtsRoles.js';
 import {
   infectionTilesOf,
@@ -639,7 +641,6 @@ function arrangePath(m, ps) {
       || (!hasTeamMedic(m, gd)
         && ps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)))));
   if (isNormalCoopSustain) return 'sustain';
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsRoleOf(m, ps) });
   const hasActiveHyperEngine = !!ps.bonds?.investShip?.active
     || !!ps.bonds?.visiShip?.active
     || !!ps.bonds?.miraShip?.active;
@@ -647,8 +648,7 @@ function arrangePath(m, ps) {
     && !!m.wave
     && m.round >= 7
     && m.round < gd.bossRound
-    && effRole === 'hyper'
-    && isInfiniteViableSeed(m, ps)
+    && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).canUseHyperArrange(m, ps)
     && !hasDuckLordLobby(m, gd)
     && (ps.lp ?? 0) >= 18
     && hasActiveHyperEngine;

@@ -4,6 +4,7 @@
 // Pure ESM (browser Worker safe): no Math.random, no Node built-ins.
 import { SharedPool } from './pool.js';
 import { ENGINE_BONDS, ENGINE_BRIDGE_BONUS } from './botPrtsEngine.js';
+import { prtsPolicyForRole } from './botPrtsPolicy.js';
 import { isBondBlockedSimple } from './botPrtsRoles.js';
 import {
   POINTS_PER_FUND,
@@ -191,9 +192,11 @@ function grantWorth(gd, id, golden, role, off) {
   if (!rec) return 0;
   const copies = golden ? (gd.mergeCount(base) || 3) : 1;
   let v = (gd.chessPrice(base) || 0) * copies;
-  if (role === 'hyper' && (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !off.has(b))) {
-    v += (ENGINE_BRIDGE_BONUS[base] || 0) / POINTS_PER_FUND;
-  }
+  v += prtsPolicyForRole(role).grantWorthEngineBonus({
+    hasUnblockedEngineBond: (rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !off.has(b)),
+    bonusPoints: ENGINE_BRIDGE_BONUS[base] || 0,
+    pointsPerFund: POINTS_PER_FUND,
+  });
   return v;
 }
 

@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { botModuleFiles } from '../../server/http/botModules.js';
+import {
+  ANCHOR_POLICY,
+  HYPER_POLICY,
+  prtsPolicyForRole,
+  prtsPolicyIds,
+  prtsPolicyRegistry,
+  registerPrtsPolicy,
+  SUPPORT_POLICY,
+  unregisterPrtsPolicy,
+} from '../../server/match/botPrtsPolicy.js';
+import { PrtsRoleBase } from '../../server/match/botPrtsRoleBase.js';
+import { PrtsAnchorPolicy, PrtsSupportPolicy } from '../../server/match/botPrtsRoleAnchor.js';
+import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
+
+function makeMockGd({ blocked = [], bossRound = 14 } = {}) {
+  const blockedSet = new Set(blocked);
+  return {
+    bossRound,
+    modeInactiveBonds: blockedSet,
+  };
+}
+
+function makeMockMatch({ round = 8, isSolo = false, disabledBonds = [], gd = makeMockGd() } = {}) {
+  return {
+    round,
+    isSolo,
+    disabledBonds: new Set(disabledBonds),
+    gd,
+  };
+}
+
+function makeMockPs({ lp = 20, funds = 12, level = 5, upgradePrice = 6, gd = makeMockGd(), bonds = {} } = {}) {
+  return {
+    lp,
+    funds,
+    gd,
+    bonds,
+    shop: { level, upgradePrice },
+  };
+}
+
+test('PRTS policy registry resolves built-in roles and falls back to ANCHOR_POLICY', () => {
+  assert.equal(prtsPolicyForRole('anchor'), ANCHOR_POLICY);
+  assert.equal(prtsPolicyForRole('support'), SUPPORT_POLICY);
+  assert.equal(prtsPolicyForRole('hyper'), HYPER_POLICY);
+  assert.equal(prtsPolicyForRole('unknown_role'), ANCHOR_POLICY);
+  assert.equal(prtsPolicyForRole(null), ANCHOR_POLICY);
+  assert.equal(prtsPolicyForRole(undefined), ANCHOR_POLICY);
+  assert.ok(ANCHOR_POLICY instanceof PrtsAnchorPolicy);
+  assert.ok(ANCHOR_POLICY instanceof PrtsRoleBase);
+  assert.ok(SUPPORT_POLICY instanceof PrtsSupportPolicy);
+  assert.ok(SUPPORT_POLICY instanceof PrtsAnchorPolicy);
+  assert.ok(HYPER_POLICY instanceof PrtsHyperPolicy);
+  assert.ok(HYPER_POLICY instanceof PrtsRoleBase);
+  assert.ok(prtsPolicyIds().includes('anchor'));
+  assert.ok(prtsPolicyIds().includes('support'));
+  assert.ok(prtsPolicyIds().includes('hyper'));
+});
+
+test('PRTS policy registry is Open/Closed via registerPrtsPolicy and cleans up cleanly', () => {
+  class CustomTestPolicy extends PrtsRoleBase {
+    get id() {
+      return 'test_custom_role';
+    }
+
+    cardHyperBonus() {
+      return 42;
+    }
+  }
+  const custom = new CustomTestPolicy();
+  try {
+    registerPrtsPolicy('test_custom_role', custom);
+    assert.equal(prtsPolicyForRole('test_custom_role'), custom);
+    assert.equal(prtsPolicyForRole('test_custom_role').cardHyperBonus(), 42);
+    assert.ok(prtsPolicyIds().includes('test_custom_role'));
+  } finally {
+    unregisterPrtsPolicy('test_custom_role');
+  }
+  assert.equal(prtsPolicyForRole('test_custom_role'), ANCHOR_POLICY);
+  assert.throws(() => registerPrtsPolicy('', custom), TypeError);
+  assert.throws(() => registerPrtsPolicy('bad', {}), TypeError);
+});
+
+test('PRTS fallbackPolicy resolves hyper -> anchor and anchor -> itself', () => {
+  const reg = prtsPolicyRegistry();
+  const m = makeMockMatch();
+  const ps = makeMockPs();
+  assert.equal(HYPER_POLICY.fallbackPolicy(m, ps, reg), ANCHOR_POLICY);
+  assert.equal(ANCHOR_POLICY.fallbackPolicy(m, ps, reg), ANCHOR_POLICY);
+  assert.equal(SUPPORT_POLICY.fallbackPolicy(m, ps, reg), SUPPORT_POLICY);
+});
+
+test('ANCHOR_POLICY, SUPPORT_POLICY (all 5 overrides), and HYPER_POLICY match expected outputs', () => {
+  const gd = makeMockGd();
+  const m = makeMockMatch({ round: 9, gd });
+  const ps = makeMockPs({ lp: 20, funds: 15, level: 4, upgradePrice: 6, gd });
+
+  // ANCHOR_POLICY
+  assert.equal(ANCHOR_POLICY.id, 'anchor');
+  assert.equal(ANCHOR_POLICY.levelTargets(m, ps)[12], 6);
+  assert.equal(ANCHOR_POLICY.hyperLevelCap(m, ps), Infinity);
+  assert.equal(ANCHOR_POLICY.isLevelUpAllowed(m, ps), true);
+  assert.equal(ANCHOR_POLICY.isLevelUpAllowed(m, { ...ps, shop: null }), false);
+  assert.deepEqual(ANCHOR_POLICY.allowLevelSix(m, ps), { allowed: true, allowFastL6: false, earlyReturn: null });
+  assert.equal(ANCHOR_POLICY.needsFullBoardBeforeLevel(m, ps, 7, true), true);
+  assert.equal(ANCHOR_POLICY.needsFullBoardBeforeLevel(m, ps, 11, true), false);
+  assert.equal(ANCHOR_POLICY.shouldStabilizeHold(m, { lp: 20, funds: 8 }, { nextLv: 4, eliteCount: 0, price: 7 }), true);
+  assert.equal(ANCHOR_POLICY.shouldStabilizeHold(m, { lp: 18, funds: 20 }, {
+    nextLv: 4,
+    eliteCount: 1,
+    price: 7,
+    teammateMayLeak: true,
+    leakedLastRound: true,
+  }), true);
+  assert.equal(ANCHOR_POLICY.focusIsEarlyAnchor(makeMockMatch({ round: 6 })), true);
+  assert.equal(ANCHOR_POLICY.focusIsEarlyAnchor(makeMockMatch({ round: 7 })), false);
+  assert.equal(ANCHOR_POLICY.blocksLeakingEconAlliance(true, false, true), true);
+  assert.equal(ANCHOR_POLICY.blocksLeakingEconAlliance(true, true, true), false);
+  assert.equal(ANCHOR_POLICY.defersEconBehindCombat(), true);
+  assert.equal(ANCHOR_POLICY.shouldAddAnchorEngineCycle(m, ps), true);
+  assert.equal(ANCHOR_POLICY.naturalInfiniteMaxActions('pre'), 180);
+  assert.equal(ANCHOR_POLICY.naturalInfiniteMaxActions('post'), 120);
+  assert.equal(ANCHOR_POLICY.naturalInfiniteMaxActions('loop'), 160);
+  assert.equal(ANCHOR_POLICY.secondAllianceHorizon(5), 1);
+  assert.deepEqual(ANCHOR_POLICY.foresightSnipeBudget(4), { depth: 3, highBudget: 6, maxSnipes: 2 });
+  assert.equal(ANCHOR_POLICY.scoreForesightExtras(makeMockMatch({ round: 7 }), ps, gd, null, {}).t6FocusScore, 86);
+  assert.equal(ANCHOR_POLICY.scoreForesightExtras(makeMockMatch({ round: 8 }), ps, gd, null, {}).t6FocusScore, 92);
+  assert.equal(ANCHOR_POLICY.scoreForesightExtras(makeMockMatch({ round: 8 }), ps, gd, null, {}).allowTier5Focus, true);
+  assert.deepEqual(ANCHOR_POLICY.foresightSmartLevelSixPolicy(m, ps, gd, 6, 0), {
+    allowed: true,
+    denyBeforeCheck: false,
+    peekDepth: 2,
+    allowTier5Spike: false,
+    maxPaid: 2,
+  });
+
+  // SUPPORT_POLICY — all 5 Touch overrides + non-anchor parity guards
+  assert.equal(SUPPORT_POLICY.id, 'support');
+  // 1. levelTargets caps at 5 from R12+
+  assert.equal(SUPPORT_POLICY.levelTargets(m, ps)[12], 5);
+  assert.equal(SUPPORT_POLICY.levelTargets(m, ps)[15], 5);
+  // 2. allowLevelSix early denial (-1)
+  assert.deepEqual(SUPPORT_POLICY.allowLevelSix(m, ps), { allowed: false, allowFastL6: false, earlyReturn: -1 });
+  // 3. foresightSnipeBudget
+  assert.deepEqual(SUPPORT_POLICY.foresightSnipeBudget(4), { depth: 2, highBudget: 4, maxSnipes: 1 });
+  // 4. scoreForesightExtras T6 focus threshold
+  assert.equal(SUPPORT_POLICY.scoreForesightExtras(makeMockMatch({ round: 9 }), ps, gd, null, {}).t6FocusScore, 84);
+  assert.equal(SUPPORT_POLICY.scoreForesightExtras(makeMockMatch({ round: 10 }), ps, gd, null, {}).t6FocusScore, 90);
+  assert.equal(SUPPORT_POLICY.scoreForesightExtras(makeMockMatch({ round: 10 }), ps, gd, null, {}).allowTier5Focus, false);
+  // 5. foresightSmartLevelSixPolicy denied if r < 10
+  assert.equal(SUPPORT_POLICY.foresightSmartLevelSixPolicy(makeMockMatch({ round: 9 }), ps, gd, 6, 0).allowed, false);
+  assert.equal(SUPPORT_POLICY.foresightSmartLevelSixPolicy(makeMockMatch({ round: 10 }), ps, gd, 6, 0).allowed, true);
+  // Non-anchor parity guards
+  assert.equal(SUPPORT_POLICY.needsFullBoardBeforeLevel(m, ps, 7, true), false);
+  assert.equal(SUPPORT_POLICY.focusIsEarlyAnchor(makeMockMatch({ round: 5 })), false);
+  assert.equal(SUPPORT_POLICY.shouldAddAnchorEngineCycle(m, ps), false);
+  assert.equal(SUPPORT_POLICY.shouldStabilizeHold(m, { lp: 20, funds: 8 }, { nextLv: 4, eliteCount: 0, price: 7 }), false);
+  assert.equal(SUPPORT_POLICY.shouldStabilizeHold(m, { lp: 14, funds: 8 }, { nextLv: 4, eliteCount: 1, price: 7 }), true);
+
+  // HYPER_POLICY
+  assert.equal(HYPER_POLICY.id, 'hyper');
+  assert.equal(HYPER_POLICY.levelTargets(m, ps)[9], 4);
+  assert.equal(HYPER_POLICY.hyperLevelCap(m, ps), 4);
+  assert.equal(HYPER_POLICY.isLevelUpAllowed(m, ps), false);
+  const blockedM = makeMockMatch({ round: 9, disabledBonds: ['investShip'], gd });
+  assert.equal(HYPER_POLICY.levelTargets(blockedM, ps)[9], 5);
+  assert.equal(HYPER_POLICY.hyperLevelCap(blockedM, ps), Infinity);
+  assert.equal(HYPER_POLICY.isLevelUpAllowed(blockedM, ps), true);
+  assert.equal(HYPER_POLICY.allowLevelSix(m, ps, {
+    r: 10,
+    bossRound: 14,
+    price: 4,
+    reserve: 0,
+    ownedN: 7,
+    visiL: 0,
+    invL: 0,
+    investActive: true,
+    investMissing: false,
+  }).allowFastL6, true);
+  assert.equal(HYPER_POLICY.allowLevelSix(m, ps, {
+    r: 10,
+    bossRound: 14,
+    price: 4,
+    reserve: 0,
+    ownedN: 7,
+    visiL: 0,
+    invL: 0,
+    investActive: false,
+    investMissing: true,
+  }).allowFastL6, false);
+  assert.equal(HYPER_POLICY.rolePolicyConfig().allowEngineBridges, true);
+  assert.equal(HYPER_POLICY.isHyperFarmingActive(m, ps), true);
+  assert.equal(HYPER_POLICY.isInvestorHyperSeat(m, ps), true);
+  assert.equal(HYPER_POLICY.isDesignatedEngineSeat(m, ps), true);
+  assert.equal(HYPER_POLICY.canUseHyperArrange(m, ps), true);
+  assert.equal(HYPER_POLICY.shouldIncludeCombatAltLineup(), true);
+  assert.equal(HYPER_POLICY.countsEngineAllianceInDeck('investShip', 'investShip'), true);
+  assert.equal(HYPER_POLICY.countsEngineAllianceInDeck('visiShip', 'investShip'), false);
+  assert.equal(HYPER_POLICY.naturalInfiniteMaxActions('pre'), 600);
+  assert.equal(HYPER_POLICY.naturalInfiniteMaxActions('post'), 420);
+  assert.equal(HYPER_POLICY.naturalInfiniteMaxActions('loop'), 520);
+  assert.equal(HYPER_POLICY.shouldRunSpareLevelUp({ shop: { level: 5 } }, 14, m), true);
+  assert.equal(HYPER_POLICY.cardHyperBonus(), 8);
+  assert.equal(HYPER_POLICY.shouldSkipWeakMateClaim({ round: 5, mateIsHyper: false, stripCount: 3, mateLayers: 10 }), true);
+  assert.equal(HYPER_POLICY.secondAllianceHorizon(5), 5);
+  assert.equal(HYPER_POLICY.blocksLeakingEconAlliance(true, false, true), false);
+  assert.equal(HYPER_POLICY.defersEconBehindCombat(), false);
+  assert.equal(HYPER_POLICY.grantWorthEngineBonus({ hasUnblockedEngineBond: true, bonusPoints: 14, pointsPerFund: 3.5 }), 4);
+  assert.deepEqual(HYPER_POLICY.foresightSnipeBudget(4), { depth: 4, highBudget: 8, maxSnipes: 2 });
+  assert.equal(HYPER_POLICY.scoreForesightExtras(m, ps, gd, null, { isInvestCompletion: true }).minOverrideScore, 118);
+  assert.equal(HYPER_POLICY.foresightSmartLevelSixPolicy(m, ps, gd, 6, 0).denyBeforeCheck, true);
+  assert.equal(HYPER_POLICY.judgeOrder(m, ps, { hyperJudge: 'signal', anchorsQuiet: () => true }), 'hyper');
+  assert.equal(HYPER_POLICY.judgeOrder(m, ps, { hyperJudge: 'signal', anchorsQuiet: () => false }), 'anchor');
+  assert.equal(HYPER_POLICY.judgeOrder(m, ps, { hyperJudge: 'always', anchorsQuiet: () => false }), 'hyper');
+  assert.equal(HYPER_POLICY.judgeOrder(m, ps, { hyperJudge: 'anchor', anchorsQuiet: () => true }), 'anchor');
+  assert.equal(HYPER_POLICY.usesTwoPicks(m, ps, { hyperJudge: 'signal' }), true);
+  assert.equal(HYPER_POLICY.usesTwoPicks(m, ps, { hyperJudge: 'always' }), false);
+  assert.equal(HYPER_POLICY.plannerIsHyperBattery(m, ps), true);
+  assert.equal(HYPER_POLICY.plannerIsHyperBattery(makeMockMatch({ disabledBonds: ['investShip', 'visiShip'], gd }), ps), false);
+
+  // Parity hooks on base preserve defaults
+  assert.equal(ANCHOR_POLICY.engineLevelTarget(m, ps, () => 5), 5);
+  assert.equal(ANCHOR_POLICY.valueTraitRepeat(m, ps, {}, {}, 2, [], () => 'ok'), 'ok');
+  assert.equal(ANCHOR_POLICY.allowInactiveTriggerStackCredit({}, 'x'), false);
+  assert.equal(ANCHOR_POLICY.wantsSubstituteEngine(m, ps), false);
+});
+
+test('botModuleFiles includes all role policy modules and botPrtsRoles stays a pure leaf', () => {
+  const files = botModuleFiles();
+  for (const name of [
+    'botPrtsRoleBase.js',
+    'botPrtsRoleAnchor.js',
+    'botPrtsRoleHyper.js',
+    'botPrtsPolicy.js',
+  ]) {
+    assert.ok(files.has(name), `botModuleFiles() missing ${name}`);
+  }
+
+  const rolesSrc = readFileSync(new URL('../../server/match/botPrtsRoles.js', import.meta.url), 'utf8');
+  assert.ok(!/botPrtsPolicy\.js/.test(rolesSrc), 'botPrtsRoles.js must not import botPrtsPolicy.js');
+  assert.ok(!/botPrtsRole(Base|Anchor|Hyper)\.js/.test(rolesSrc), 'botPrtsRoles.js must not import botPrtsRole*.js');
+});

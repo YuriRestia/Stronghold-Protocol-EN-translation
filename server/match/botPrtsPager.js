@@ -25,7 +25,7 @@ import {
 } from './botPrtsMacro.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { itemEffectKey } from './botPrtsItems.js';
-import { designatedPrtsRole, hyperLevelCapOf, levelTargetsOf } from './botPrtsRoles.js';
+import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
 import { prtsPrepState, prtsSellWeakest } from './botPrtsPrepEnd.js';
 
 /** Jessica's band, the Kjerag bond and the Paging Module's effect [src: server/match/bot.js:328-330]. */
@@ -101,10 +101,10 @@ export function isAssemblingKjerag(m, ps) {
  */
 export function pagerPlannedLevelFunds(m, ps) {
   const gd = gdOf(m, ps);
-  const role = designatedPrtsRole(m, ps);
-  const targets = levelTargetsOf(m, ps, role);
+  const policy = prtsDesignatedPolicy(m, ps);
+  const targets = policy.levelTargets(m, ps) || [];
   const round = Math.max(0, m.round ?? 0);
-  const target = Math.min(targets[Math.min(targets.length - 1, round)], hyperLevelCapOf(m, ps, role), gd.maxShopLevel);
+  const target = Math.min(targets[Math.min(targets.length - 1, round)], policy.hyperLevelCap(m, ps), gd.maxShopLevel);
   let funds = 0;
   for (let level = ps.shop.level; level < target; level++) {
     funds += Math.max(0, level === ps.shop.level ? ps.shop.upgradePrice : gd.upgradeBase(level) ?? 0);

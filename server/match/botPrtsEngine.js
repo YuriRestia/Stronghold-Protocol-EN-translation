@@ -8,17 +8,15 @@ import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
 import { prtsPriceToken, traitBuyValues } from './botPrtsTraits.js';
+import { prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
   DUSK_BASE,
-  effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   investorShopPick,
   isCustomKeepId,
   isInfiniteViableSeed,
-  prtsLevelUpAllowed,
-  rolePolicyOf,
   saleLockedUids,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
@@ -135,13 +133,13 @@ export function isDesignatedEngineSeat(m, ps) {
   if (m?.isSolo) return true;
   const cachedRole = ps.botStrategyState?.prts?.role;
   if (cachedRole === 'hyper' || cachedRole === 'anchor' || cachedRole === 'support') {
-    return effectivePrtsRole(m, ps, { rawRole: cachedRole }) === 'hyper';
+    return prtsEffectivePolicy(m, ps, { rawRole: cachedRole }).isDesignatedEngineSeat(m, ps);
   }
   // a seat not synced yet: its team role from the strategies held (prtsRoleOf: prtsTeamRoles with the ban worth), as
   // the synced role would be
   if (!isAiSeat(ps)) return false;
-  if (prtsRoleOf(m, ps) !== 'hyper') return false;
-  return effectivePrtsRole(m, ps, { rawRole: 'hyper' }) === 'hyper';
+  const rawRole = prtsRoleOf(m, ps);
+  return prtsEffectivePolicy(m, ps, { rawRole }).isDesignatedEngineSeat(m, ps);
 }
 
 export function hasPrepFinPrinter(gd, ps) {
@@ -258,10 +256,10 @@ export function neededHandEngineBonds(m, ps, rec) {
  */
 export function canHoldEngineBridges(m, ps, { role = 'anchor', forBuy = false } = {}) {
   if (!ps) return false;
-  const effRole = effectivePrtsRole(m, ps, { rawRole: role });
-  const policy = rolePolicyOf(m, ps, effRole);
+  const effPolicy = prtsEffectivePolicy(m, ps, { rawRole: role });
+  const policy = effPolicy.rolePolicyConfig();
   if (!policy.allowEngineBridges || !isInfiniteViableSeed(m, ps)) return false;
-  if (!m.isSolo && effRole !== 'hyper') return false;
+  if (!effPolicy.isDesignatedEngineSeat(m, ps)) return false;
 
   const gd = gdOf(m, ps);
   if (m.round < policy.minBridgeRound || m.round >= gd.bossRound) return false;
@@ -694,7 +692,7 @@ export function* naturalInfiniteSteps(m, ps, {
       && (visiL >= 80 || invMul >= 3 || (invMul >= 2 && m.round >= 11))
       && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve
       && ps.funds - Math.max(0, ps.shop.upgradePrice || 0) >= floor
-      && prtsLevelUpAllowed(m, ps, effectivePrtsRole(m, ps))) {
+      && prtsEffectivePolicy(m, ps).isLevelUpAllowed(m, ps)) {
       if (tryAction(() => ps.levelUp())) {
         acts++;
         yield;

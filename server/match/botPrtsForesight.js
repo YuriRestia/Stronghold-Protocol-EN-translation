@@ -30,10 +30,10 @@ import {
   PROJECTION_ENGINE_BASES,
   scoreCycleShopSlot,
 } from './botPrtsEngine.js';
+import { prtsPolicyForRole } from './botPrtsPolicy.js';
 import {
   EXECUTOR_ALTER_BASE,
   isBondBlockedSimple,
-  prtsLevelUpAllowed,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
 import { engineSnipeScore } from './botPrtsTraits.js';
@@ -291,6 +291,18 @@ export function scoreForesightSlot(m, ps, gd, slot, {
     const merges = prtsMergesNow(m, ps, slot.id);
     const owned = ownedCounts?.get(base) || 0;
 
+    const policy = prtsPolicyForRole(role);
+    const extras = policy.scoreForesightExtras(m, ps, gd, slot, {
+      isInvestCompletion: !isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active
+        && bonds.includes('investShip') && ownedInvestBases
+        && !ownedInvestBases.has(base) && ownedInvestBases.size >= 2,
+      isSwireMergeHit: base === SWIRE_ALTER_BASE && m.round <= 11
+        && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'yanShip'))
+        && ownedSwire304 < 4 && merges,
+      isExecutorVisiHit: base === EXECUTOR_ALTER_BASE && !isBondBlockedSimple(m, gd, 'visiShip')
+        && (ps.layers?.visiShip || 0) < 150 && (owned === 0 || merges),
+    });
+
     let score = 0;
     if (merges) {
       if (tier >= 6 || isDiy) score = 120;
@@ -299,27 +311,16 @@ export function scoreForesightSlot(m, ps, gd, slot, {
       else if (tier >= 3 && m.round <= 8) score = 88;
       else if (bonds.some((b) => ENGINE_BONDS.includes(b) && ps.bonds?.[b]?.active)) score = 88;
     } else if ((isFocus || isActiveCore || isDiy) && tier >= 6) {
-      score = role === 'hyper' ? 96 : (role === 'anchor' ? (m.round >= 8 ? 92 : 86) : (m.round >= 10 ? 90 : 84));
-    } else if ((role === 'hyper' || (role === 'anchor' && m.round >= 8)) && (isFocus || isActiveCore || isDiy) && tier >= 5 && owned >= 1) {
+      score = extras.t6FocusScore;
+    } else if (extras.allowTier5Focus && (isFocus || isActiveCore || isDiy) && tier >= 5 && owned >= 1) {
       score = 86;
-    } else if (role === 'hyper' && PROJECTION_ENGINE_BASES.has(base) && owned === 0
+    } else if (extras.allowProjectionEngine && PROJECTION_ENGINE_BASES.has(base) && owned === 0
       && ENGINE_BONDS.some((b) => ps.bonds?.[b]?.active && bonds.includes(b))) {
       score = 90;
     }
 
-    if (role === 'hyper') {
-      if (!isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active
-        && bonds.includes('investShip') && ownedInvestBases
-        && !ownedInvestBases.has(base) && ownedInvestBases.size >= 2) {
-        score = Math.max(score, 118);
-      } else if (base === SWIRE_ALTER_BASE && m.round <= 11
-        && (!isBondBlockedSimple(m, gd, 'investShip') || !isBondBlockedSimple(m, gd, 'yanShip'))
-        && ownedSwire304 < 4 && merges) {
-        score = Math.max(score, 106);
-      } else if (base === EXECUTOR_ALTER_BASE && !isBondBlockedSimple(m, gd, 'visiShip')
-        && (ps.layers?.visiShip || 0) < 150 && (owned === 0 || merges)) {
-        score = Math.max(score, 102);
-      }
+    if (extras.minOverrideScore > 0) {
+      score = Math.max(score, extras.minOverrideScore);
     }
 
     // row 8d: on a seat with a re-trigger source, the engine operator she is after (botPrtsTraits.js engineTarget: the
@@ -359,10 +360,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
   if (!ps || freeSlot(ps.hand) < 0) return;
   const gd = gdOf(m, ps);
   const focus = prtsState(ps).focus ?? null;
-  const depth = role === 'hyper'
-    ? maxDepth
-    : (role === 'support' ? Math.min(2, maxDepth) : Math.min(3, maxDepth));
-  const highBudget = role === 'hyper' ? 8 : (role === 'support' ? 4 : 6);
+  const { depth, highBudget } = prtsPolicyForRole(role).foresightSnipeBudget(maxDepth);
   const baseBudget = 4;
 
   for (let snipe = 0; snipe < maxSnipes; snipe++) {
@@ -452,28 +450,24 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   if (ps.shop?.level !== 5 || ps.shop.level >= gd.maxShopLevel) return false;
   if (m.round < 8 || m.round >= gd.hiddenRound) return false;
   const upgradePrice = Math.max(0, ps.shop.upgradePrice || 0);
-  if (!prtsLevelUpAllowed(m, ps, role)) return false;
-  if (role === 'hyper' && m.round <= 11 && upgradePrice > 0
-    && !isBondBlockedSimple(m, gd, 'investShip') && !ps.bonds?.investShip?.active) {
-    return false;
-  }
+  const rolePolicy = prtsPolicyForRole(role);
+  if (!rolePolicy.isLevelUpAllowed(m, ps)) return false;
+  const l6Policy = rolePolicy.foresightSmartLevelSixPolicy(m, ps, gd, upgradePrice, reserve);
+  if (l6Policy.denyBeforeCheck) return false;
   if ((ps.lp ?? 0) < 14 && m.round < 11) return false;
 
   if (upgradePrice + refreshCostForSteps(gd, ps, 1) + 4 + reserve > ps.funds) return false;
 
   const focus = prtsState(ps).focus ?? null;
   const ownedCounts = ownedNonGoldenCounts(gd, ps);
-  const peekDepth = (role === 'hyper' || upgradePrice <= 10) ? 2 : 1;
-  if (role === 'support' && m.round < 10) return false;
-  const allowTier5Spike = role === 'hyper' && m.round >= 9 && upgradePrice <= 6
-    && ps.funds >= upgradePrice + 8 + reserve;
+  if (!l6Policy.allowed) return false;
+  const { peekDepth, allowTier5Spike, maxPaid } = l6Policy;
 
   const shops = peekFutureShops(m, ps, peekDepth, { level: 6 });
   let hasJackpot = false;
 
   for (const shop of shops) {
     const refreshCost = refreshCostForSteps(gd, ps, shop.step);
-    const maxPaid = role === 'hyper' ? 4 : 2;
     if (refreshCost > maxPaid) continue;
 
     for (const slot of shop.slots) {

@@ -92,6 +92,10 @@ import {
   prtsUsePager,
 } from './botPrtsPager.js';
 import {
+  prtsEffectivePolicy,
+  prtsPolicyForRole,
+} from './botPrtsPolicy.js';
+import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
   CUSTOM_KEEP_TIER,
@@ -106,11 +110,8 @@ import {
   investorShopPick,
   isAssemblingInvestor,
   isCustomKeepId,
-  isHyperFarmingActive,
   isSaleLocked,
-  levelTargetsOf,
   MOUNTAIN_BASE,
-  rolePolicyOf,
   saleLockedUids,
   SANTALLA_BASE,
   SARIA_BASE,
@@ -972,8 +973,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   const hand = [...ps.hand.filter((p) => p && !inSet.has(p.uid)), ...withdrawn];
   const bonds = computeBonds(gd, { board, hand, layers: ps.layers, bondCountBonus: ps.bondCountBonus });
 
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  const hyperFarm = isHyperFarmingActive(m, ps, effRole);
+  const hyperFarm = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps);
   const visiL = ps.layers?.visiShip || 0;
   const invL = ps.layers?.investShip || 0;
   const visiBlocked = isBondBlocked(m, gd, 'visiShip');
@@ -1412,7 +1412,7 @@ function promoteHigherTierUnits(m, ps, ctx, best, standalone, scoreOpts, call = 
     return best;
   }
   const keepUids = investorKeepUids(m, ps);
-  const hyperFarm = isHyperFarmingActive(m, ps, effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }));
+  const hyperFarm = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps);
   let set = best.set.slice();
   let bench = best.bench.slice();
   let swapped = false;
@@ -1518,8 +1518,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     }
   }
 
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  if (!ignoreHyperRig && isHyperFarmingActive(m, ps, effRole)) {
+  if (!ignoreHyperRig && prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps)) {
     const visiAct = !!ps.bonds?.visiShip?.active;
     const invAct = !!ps.bonds?.investShip?.active;
     const miraAct = !!ps.bonds?.miraShip?.active;
@@ -1864,8 +1863,7 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
     else s -= 10;
   }
 
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  const hyperFarm = isHyperFarmingActive(m, ps, effRole);
+  const hyperFarm = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps);
   if (m.round < gd.bossRound) {
     const visiL = ps.layers?.visiShip || 0;
     const invL = ps.layers?.investShip || 0;
@@ -2159,7 +2157,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
       if (!cur || rank > cur.rank) byBase.set(base, { p, rank });
     }
     const sortedEng = [...byBase.values()].sort((a, b) => b.rank - a.rank || a.p.uid - b.p.uid);
-    const rolePolicy = rolePolicyOf(m, ps, role);
+    const rolePolicy = prtsPolicyForRole(role).rolePolicyConfig();
     const engLimit = m.round < 8
       ? Math.max(1, rolePolicy.earlyProtectEngineMax || 2)
       : Math.max(1, rolePolicy.protectEngineMax || 4);
@@ -2738,8 +2736,8 @@ export function prtsSellJunk(m, ps) {
   const { set, bench } = prtsChooseLineup(m, ps, ctx, { fast: true });
   const chosenSet = new Set(set.map((p) => p.uid));
 
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  const hyperFarm = isHyperFarmingActive(m, ps, effRole);
+  const effPolicy = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role });
+  const hyperFarm = effPolicy.isHyperFarmingActive(m, ps);
   const visiL = ps.layers?.visiShip || 0;
   const invL = ps.layers?.investShip || 0;
   const has501 = ps.allChess().some((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE);
@@ -2794,7 +2792,7 @@ export function prtsSellJunk(m, ps) {
       if (bond?.countMode !== 'BOARD_AND_DECK' || isBondBlocked(m, gd, b)) return false;
       if (m.round >= gd.bossRound) return ps.bonds?.[b]?.active && (ps.layers?.[b] || 0) >= 20;
       // the hyper's engine alliance, read from the alliance table (playbook UV32 (e): no alliance id here)
-      return isPrtsSecond(ctx, b) || (b === obtainRepeatAlliance(gd) && effRole === 'hyper') || ps.bonds?.[b]?.active;
+      return isPrtsSecond(ctx, b) || effPolicy.countsEngineAllianceInDeck(b, obtainRepeatAlliance(gd)) || ps.bonds?.[b]?.active;
     }) && isUniqueBase;
     const needInvBridge = !isBondBlocked(m, gd, 'investShip')
       && (rec.bonds || []).includes('investShip')
@@ -3058,8 +3056,7 @@ function evalShopChess(m, ps, slot, ctx, {
       && (m.round >= 10 || !focusNeedMember))
   );
   const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.seconds);
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  const hyperFarm = isHyperFarmingActive(m, ps, effRole);
+  const hyperFarm = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps);
   const owned304Loop = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
   const isEngineCarrierR5 = hyperFarm
     && ((rec.bonds || []).some((b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active)
@@ -3310,8 +3307,7 @@ function engineDelayPoints(m, ps) {
 /** The rounds from this one on (at least 1) that her role's level curve keeps her at the next shop level. */
 function levelRoundsAhead(m, ps) {
   const gd = gdOf(m, ps);
-  const role = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  const targets = levelTargetsOf(m, ps, role) || [];
+  const targets = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).levelTargets(m, ps) || [];
   const next = ps.shop.level + 1;
   let n = 0;
   for (let r = m.round; r < gd.bossRound && r < targets.length; r++) {
@@ -3863,9 +3859,8 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
 
     if (infinite && !fillOnly && infinitePasses < 2 && shouldRunNaturalInfinite(m, ps)) {
       infinitePasses++;
-      const isHyper = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }) === 'hyper';
       yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
-        maxActions: isHyper ? 520 : 160,
+        maxActions: prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).naturalInfiniteMaxActions('loop'),
         reserve,
         takeOffers: () => prtsTakeOffers(m, ps),
         floor: planHold ? planHold() : 0,
@@ -4778,8 +4773,7 @@ export function protectPrtsEnginePieces(m, ps, { role = 'anchor', force = false 
 }
 
 function protectEngineBridgePieces(m, ps, { role = 'anchor', force = false } = {}) {
-  const effRole = effectivePrtsRole(m, ps, { rawRole: role });
-  const policy = rolePolicyOf(m, ps, effRole);
+  const policy = prtsEffectivePolicy(m, ps, { rawRole: role }).rolePolicyConfig();
   if (!force && !policy.allowEngineBridges) return 0;
 
   const gd = gdOf(m, ps);
@@ -5054,8 +5048,7 @@ function* foresightSnipePass(m, ps, { role, reserve, hold = null }) {
   // row 6o: the snipes come after the plan's buys and leave what it still holds
   const snipeReserve = hold ? Math.max(reserve, hold()) : reserve;
   if (ps.funds < snipeReserve + 4) return;
-  const maxDepth = role === 'hyper' ? 4 : (role === 'anchor' ? 3 : 2);
-  const maxSnipes = role === 'support' ? 1 : 2;
+  const { depth: maxDepth, maxSnipes } = prtsPolicyForRole(role).foresightSnipeBudget(4);
   traceForesightSnipe(m, ps, role, snipeReserve, maxDepth, maxSnipes);
   const steps = foresightSnipeSteps(m, ps, { reserve: snipeReserve, role, maxDepth, maxSnipes });
   yield* investorFirstSteps(m, ps, steps, { reserve, hold });
@@ -5118,7 +5111,13 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
     traceLevelSix(m, ps, role);
     yield;
   }
-  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 600 : 180, hold });
+  yield* naturalInfinitePass(m, ps, {
+    role,
+    reserve,
+    useForesight,
+    maxActions: prtsPolicyForRole(role).naturalInfiniteMaxActions('pre'),
+    hold,
+  });
   if (prtsInvestorTradeLoop(m, ps, { maxSteps: 6, hold })) yield;
   for (let guard = 0; guard < 3; guard++) {
     if (!buyPriorityMorphOrProjection(m, ps, { spareOnly: false, hold })) break;
@@ -5128,7 +5127,7 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
   const res = yield* investorFirstSteps(m, ps, loop, { reserve, hold });
   if (buyInvestorMembersFirst(m, ps, { reserve, hold })) yield;
   protectInvestorMembers(m, ps);
-  if (role === 'hyper' && (ps.shop?.level ?? 1) >= 5 && m.round < gd.bossRound) {
+  if (prtsPolicyForRole(role).shouldRunSpareLevelUp(ps, gd.bossRound, m)) {
     prtsLevelUp(m, ps, { role, spare: true, hold: hold ? prtsPlanHold(m, ps, { foresight: true, levelUp: true }) : 0 });
   }
   for (let guard = 0; guard < 2; guard++) {
@@ -5142,7 +5141,13 @@ export function* prtsMainBuySteps(m, ps, { role = 'anchor', reserve = 0, useFore
   }
   protectPrtsEnginePieces(m, ps, { role, force: false });
   protectPrtsBenchDiy(m, ps);
-  yield* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions: role === 'hyper' ? 420 : 120, hold });
+  yield* naturalInfinitePass(m, ps, {
+    role,
+    reserve,
+    useForesight,
+    maxActions: prtsPolicyForRole(role).naturalInfiniteMaxActions('post'),
+    hold,
+  });
   if (useForesight && foresightSmartLevelSix(m, ps, { reserve: held(), role })) {
     traceLevelSix(m, ps, role);
     yield;

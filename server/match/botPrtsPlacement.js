@@ -46,17 +46,16 @@ import {
   prtsState,
   tryAction,
 } from './botPrtsMacro.js';
+import { prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
   CIVILIGHT_TARGET_PRIORITY,
   DUSK_BASE,
   customKeepUids,
-  effectivePrtsRole,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
   investorKeepUids,
-  isHyperFarmingActive,
   MOUNTAIN_BASE,
   SANTALLA_BASE,
   SARIA_BASE,
@@ -3684,8 +3683,7 @@ function findPriorityBoardTarget(gd, boardPieces, baseOrder) {
  */
 export function applyHyperMultiplierRig(m, ps) {
   if (!ps) return 0;
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  if (!isHyperFarmingActive(m, ps, effRole)) return 0;
+  if (!prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps)) return 0;
 
   const gd = gdOf(m, ps);
   if (hasDuckLordLobby(m, gd) || (ps.lp ?? 0) < 18) return 0;
@@ -4316,7 +4314,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     }
 
     if (final && m.wave) {
-      if (effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role }) === 'hyper') {
+      if (prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).shouldIncludeCombatAltLineup()) {
         const combatSet = prtsChooseLineup(m, ps, undefined, { ignoreHyperRig: true }).set;
         const combatUids = new Set(combatSet.map((p) => p.uid));
         const outs = chosen.filter((p) => !combatUids.has(p.uid));

@@ -67,6 +67,7 @@ import { prtsPublishLeakForecast } from './botPrtsLeakSignal.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
 import { inheritPrtsProbe } from './botPrtsProbe.js';
 import { frontOf } from '../sim/dir.js';
+import { prtsPolicyForRole } from './botPrtsPolicy.js';
 import {
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
@@ -76,9 +77,7 @@ import {
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
   isBondBlockedSimple,
-  isInfiniteViableSeed,
   MOUNTAIN_BASE,
-  prtsLevelUpAllowed,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from './botPrtsRoles.js';
@@ -468,7 +467,7 @@ function runLevelFirstBranch(sm, sps, { reserve, role }) {
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   // the branch's level-up comes first, from the funds the plan does not hold (the plan does not model level-ups)
   const upgrade = Math.max(0, sps.shop?.upgradePrice || 0);
-  if (prtsLevelUpAllowed(sm, sps, role)
+  if (prtsPolicyForRole(role).isLevelUpAllowed(sm, sps)
     && (upgrade === 0 || !hold || sps.funds - upgrade >= prtsPlanHold(sm, sps, { foresight: true, levelUp: true }))) {
     tryAction(() => sps.levelUp());
   }
@@ -554,7 +553,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve }) {
     && ((sps.layers?.visiShip || 0) >= 80 || (sps.layers?.investShip || 0) >= 100
       || (!!sps.bonds?.investShip?.active && sm.round >= 11))
     && sps.funds >= Math.max(0, sps.shop?.upgradePrice || 0) + held() + 6
-    && prtsLevelUpAllowed(sm, sps, 'hyper')) {
+    && prtsPolicyForRole('hyper').isLevelUpAllowed(sm, sps)) {
     tryAction(() => sps.levelUp());
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 10, hold });
@@ -880,7 +879,7 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
     }
     drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 8 }), 120);
     buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
-    const leaf2 = evaluateEconomyLeaf(sm, sps, { isHyperBattery: role === 'hyper' && isInfiniteViableSeed(sm, sps) });
+    const leaf2 = evaluateEconomyLeaf(sm, sps, { isHyperBattery: prtsPolicyForRole(role).plannerIsHyperBattery(sm, sps) });
     const sim2 = simulateBranchCombat(sm, sps, { maxLeaks: maxR2Leaks });
     const r2Loss = Math.min(sim2.leaks || 0, 10);
     const r2Alive = (sps.lp || 0) - r2Loss > 0;
@@ -949,7 +948,8 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const gd = gdOf(m, ps);
   if (!ps || !m.wave || m._botPrtsPlanning) return null;
   const effRole = effectivePrtsRole(m, ps, { rawRole: role });
-  const isHyperBattery = effRole === 'hyper' && isInfiniteViableSeed(m, ps);
+  const effPolicy = prtsPolicyForRole(effRole);
+  const isHyperBattery = effPolicy.plannerIsHyperBattery(m, ps);
   const minRound = 6;
   if (m.round < minRound || m.round >= gd.bossRound) return null;
 
@@ -972,7 +972,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       { id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) },
       { id: 'refresh-hunt-engine', run: (sm, sps) => runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) },
     );
-  } else if (effRole === 'anchor' && shouldRunNaturalInfinite(m, ps)) {
+  } else if (effPolicy.shouldAddAnchorEngineCycle(m, ps) && shouldRunNaturalInfinite(m, ps)) {
     branches.push({ id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) });
   }
 
@@ -993,7 +993,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         || (useForesight && m.round >= 11 && ps.lp >= 20 && ps.funds >= upCost + reserve + 4)
         || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )));
-  if (canLevelBranch && prtsLevelUpAllowed(m, ps, effRole)) {
+  if (canLevelBranch && effPolicy.isLevelUpAllowed(m, ps)) {
     branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve, role: effRole }) });
   }
   branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
@@ -1047,7 +1047,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     const ply2Rec = attachTapeRecorder(ply2Sps);
     if ((ply2Sps.shop?.level || 1) < 5) {
       const up = Math.max(0, ply2Sps.shop?.upgradePrice || 0);
-      if (ply2Sps.funds >= up + reserve + 2 && prtsLevelUpAllowed(ply2Sm, ply2Sps, 'hyper')) {
+      if (ply2Sps.funds >= up + reserve + 2 && prtsPolicyForRole('hyper').isLevelUpAllowed(ply2Sm, ply2Sps)) {
         tryAction(() => ply2Sps.levelUp());
       }
     }

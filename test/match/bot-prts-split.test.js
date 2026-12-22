@@ -346,7 +346,8 @@ test('PRTS split: the prts profile is sealed, made only of PRTS owners, with no 
     'itemTarget', 'cellTarget'];
   for (const name of ['botPrts.js', 'botPrtsEconomy.js', 'botPrtsMacro.js', 'botPrtsItems.js', 'botPrtsPlacement.js',
     'botPrtsPlanner.js', 'botPrtsEngine.js', 'botPrtsForesight.js', 'botPrtsRoles.js', 'botPrtsPrepEnd.js',
-    'botPrtsPager.js', 'botPrtsOdds.js']) {
+    'botPrtsPager.js', 'botPrtsOdds.js', 'botPrtsRoleBase.js', 'botPrtsRoleAnchor.js', 'botPrtsRoleHyper.js',
+    'botPrtsPolicy.js']) {
     const src = read(name);
     const fromBot = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*'\.\/bot\.js'/g)]
       .flatMap((mm) => mm[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0]).filter(Boolean));

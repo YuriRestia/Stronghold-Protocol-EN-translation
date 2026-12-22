@@ -48,14 +48,13 @@ import { prtsEquip } from './botPrtsHumanItems.js';
 import { drainPerSecond, drainStackGain } from './botPrtsKnockouts.js';
 import { compareSupplyLines, stackSupplyPoints, SUPPLY_POINTS_CAP } from './botPrtsTraits.js';
 import { nnueUnitPrior } from './botPrtsNnue.js';
+import { prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   customKeepUids,
-  effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   HYPER_FARM_ITEM_PREFIXES,
   investorKeepUids,
   isHyperFarmItemId,
-  isHyperFarmingActive,
 } from './botPrtsRoles.js';
 
 /**
@@ -757,7 +756,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
           && !(p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId);
       });
       if (carriers.length && ps.funds - price >= bankReserve) priority = 62 + (rec.tier || 1);
-    } else if (m.round >= 6 && m.round < gd.bossRound && isHyperFarmingActive(m, ps, effectivePrtsRole(m, ps, { rawRole: st.role }))
+    } else if (m.round >= 6 && m.round < gd.bossRound && prtsEffectivePolicy(m, ps, { rawRole: st.role }).isHyperFarmingActive(m, ps)
       && !isBondBlocked(m, gd, 'visiShip') && (ps.layers?.visiShip || 0) < 150
       && isHyperFarmItemId(slot.id)) {
       const hasExSlot = ps.allChess().some((p) => p?.kind === 'chess'
@@ -1489,8 +1488,7 @@ function equipRemainingPrtsItems(m, ps) {
 export function equipHyperFarmingItems(m, ps) {
   if (!ps) return 0;
   const gd = gdOf(m, ps);
-  const effRole = effectivePrtsRole(m, ps, { rawRole: prtsState(ps).role });
-  if (!isHyperFarmingActive(m, ps, effRole)) return 0;
+  if (!prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperFarmingActive(m, ps)) return 0;
   if (isBondBlocked(m, gd, 'visiShip') || (ps.layers?.visiShip || 0) >= 150) return 0;
 
   const deployedEx = [...ps.board.values()]

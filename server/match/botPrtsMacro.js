@@ -15,19 +15,20 @@ import { engineOpportunity } from './botPrtsEngine.js';
 import { prtsLeakedLastRound, prtsTeammateMayLeak } from './botPrtsLeakSignal.js';
 import { prtsBountyKillChance } from './botPrtsOdds.js';
 import {
+  prtsDesignatedPolicy,
+  prtsEffectivePolicy,
+  prtsPolicyForRole,
+} from './botPrtsPolicy.js';
+import {
   bandHyperAffinity,
   CUSTOM_KEEP_TIER,
   designatedPrtsRole,
-  effectivePrtsRole,
   HYPER_BAND_ORDER,
   isCarrySuited,
   isHyperLeaningBand,
-  levelTargetsOf,
   prtsHyperMode,
   prtsHyperSlots,
-  prtsLevelUpAllowed,
   prtsTeamRoles,
-  rolePolicyOf,
 } from './botPrtsRoles.js';
 import { prtsSecondAlliances, secondAllianceTraceLine } from './botPrtsSecondAlliance.js';
 import { engineLevelTarget } from './botPrtsTraits.js';
@@ -646,7 +647,7 @@ export function collectPublicTeammateClaims(m, ps, gd) {
   const claimed = new Set();
   if (!ps || m.isSolo) return claimed;
   const ownBandBonds = new Set(gd.bandBondIds(ps.bandId));
-  const selfIsEarlyHyper = designatedPrtsRole(m, ps) === 'hyper' && (m.round || 1) < 7;
+  const selfPolicy = prtsDesignatedPolicy(m, ps);
   const mates = typeof m.alivePlayers === 'function' ? m.alivePlayers() : (m.order || []);
   for (const mate of mates) {
     if (!mate || mate === ps || mate.alive === false) continue;
@@ -675,7 +676,12 @@ export function collectPublicTeammateClaims(m, ps, gd) {
         mateBasesCount = mateBases.size;
       }
       if (!stripActive && stripCount < 3 && mateBasesCount < 3) continue;
-      if (selfIsEarlyHyper && !mateIsHyper && stripCount < 4 && mateLayers < 25) continue;
+      if (selfPolicy.shouldSkipWeakMateClaim({
+        round: m.round,
+        mateIsHyper,
+        stripCount,
+        mateLayers,
+      })) continue;
       claimed.add(bondId);
     }
   }
@@ -1028,7 +1034,7 @@ export function pickPrtsCard(m, ps, cards, available) {
   const focus = st.focus || null;
   const mateClaims = collectPublicTeammateClaims(m, ps, gd);
   const role = prtsRoleOf(m, ps);
-  const hyperBonus = role === 'hyper' ? 8 : 0;
+  const hyperBonus = prtsPolicyForRole(role).cardHyperBonus();
   const holdsMorph = hasOwnedMorph(gd, ps);
   const hasHighThreshold = !!focus && topBondThreshold(gd, focus) > (ps.deployCap || gd.deployCap || 8);
   const hasMorphReady = holdsMorph || hasFreeBondItem(gd, ps) || bandGrantsMorph(gd, ps.bandId) || hasHighThreshold;
@@ -1409,7 +1415,7 @@ export function buildPrtsRoundPlan(m, ps) {
   let focus = bandCore ?? (soloKjerag ? KJERAG_BOND : null);
   if (!focus) {
     const prevFocus = st.focus ?? null;
-    const isEarlyAnchor = designatedPrtsRole(m, ps) === 'anchor' && m.round <= 6;
+    const isEarlyAnchor = prtsDesignatedPolicy(m, ps).focusIsEarlyAnchor(m);
     const equippedItems = isEarlyAnchor
       ? ps.allChess().reduce((sum, p) => sum + (p?.items?.length || 0), 0)
       : 0;
@@ -1460,8 +1466,12 @@ export function buildPrtsRoundPlan(m, ps) {
   // economy-reach alliance that repeats obtain traits, obtainRepeatAlliance), not named; (b): not once its payback
   // reading says it can no longer pay for itself (`late`)
   const engineBond = obtainRepeatAlliance(gd);
-  if (engineBond && focus !== engineBond && designatedPrtsRole(m, ps) === 'hyper' && !isBondBlocked(m, gd, engineBond)
-    && m.round < gd.bossRound && !ps.bonds?.[engineBond]?.active && !(read.late || []).includes(engineBond)) {
+  if (engineBond && focus !== engineBond
+    && prtsDesignatedPolicy(m, ps).shouldPinEngineAsFirstSecond(m, ps, {
+      engineBond,
+      blocked: isBondBlocked(m, gd, engineBond),
+      late: (read.late || []).includes(engineBond),
+    })) {
     seconds = [engineBond, ...seconds.filter((id) => id !== engineBond)];
   }
 
@@ -1561,20 +1571,16 @@ export function fundsReserveOf(m, ps) {
  */
 export function prtsStabilizeHold(m, ps, { curLv, nextLv, target, eliteCount, price, effRole }) {
   if (!(nextLv >= 4 && curLv === target - 1 && price > 6)) return false;
-  const lp = ps.lp ?? 0;
-  if (lp <= 14 && eliteCount < 2) return true;
-  if (effRole === 'anchor' && nextLv === 4 && eliteCount === 0 && ps.funds - price < 4) return true;
-  if (
-    effRole === 'anchor'
-    && !m.isSolo
-    && eliteCount < 2
-    && lp <= 20
-    && prtsTeammateMayLeak(m, ps)
-    && prtsLeakedLastRound(m, ps)
-  ) {
-    return true;
-  }
-  return false;
+  const checkMateLeak = !m.isSolo && eliteCount < 2 && (ps.lp ?? 0) <= 20;
+  return prtsPolicyForRole(effRole).shouldStabilizeHold(m, ps, {
+    curLv,
+    nextLv,
+    target,
+    eliteCount,
+    price,
+    teammateMayLeak: checkMateLeak ? prtsTeammateMayLeak(m, ps) : false,
+    leakedLastRound: checkMateLeak ? prtsLeakedLastRound(m, ps) : false,
+  });
 }
 
 /**
@@ -1597,14 +1603,14 @@ export function prtsCurveLevelPrice(m, ps, { role = null } = {}) {
   if (ext?.holdLevel && ps.shop.level >= ext.level) return 0;
   const price = Math.max(0, ps.shop.upgradePrice);
   if (price === 0 || ps.funds < price) return 0;
-  const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
-  if (!prtsLevelUpAllowed(m, ps, effRole)) return 0;
+  const effPolicy = prtsEffectivePolicy(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
+  if (!effPolicy.isLevelUpAllowed(m, ps)) return 0;
   const r = m.round;
   const curLv = ps.shop.level;
   if (curLv + 1 >= 6) return 0;
-  const targets = levelTargetsOf(m, ps, effRole) || PRTS_LEVEL_TARGET;
+  const targets = effPolicy.levelTargets(m, ps) || PRTS_LEVEL_TARGET;
   // row 8d: the shop level her re-trigger engine's operator first shows at (botPrtsTraits.js engineLevelTarget)
-  const engineLv = engineLevelTarget(m, ps);
+  const engineLv = effPolicy.engineLevelTarget(m, ps, () => engineLevelTarget(m, ps));
   const target = Math.max(targets[Math.min(targets.length - 1, r)], engineLv);
   const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
   const bleedingOnCurve = prtsStabilizeHold(m, ps, {
@@ -1613,7 +1619,7 @@ export function prtsCurveLevelPrice(m, ps, { role = null } = {}) {
     target,
     eliteCount,
     price,
-    effRole,
+    effRole: effPolicy.id,
   });
   return !bleedingOnCurve && curLv < target ? price : 0;
 }
@@ -1634,11 +1640,11 @@ export function prtsLeftoverLevelPrice(m, ps, { role = null } = {}) {
   const price = Math.max(0, ps.shop.upgradePrice);
   const curLv = ps.shop.level;
   if (price === 0 || ps.funds < price || curLv + 1 >= 6) return 0;
-  const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
-  if (!prtsLevelUpAllowed(m, ps, effRole)) return 0;
-  const targets = levelTargetsOf(m, ps, effRole) || PRTS_LEVEL_TARGET;
+  const effPolicy = prtsEffectivePolicy(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
+  if (!effPolicy.isLevelUpAllowed(m, ps)) return 0;
+  const targets = effPolicy.levelTargets(m, ps) || PRTS_LEVEL_TARGET;
   const next = targets[Math.min(targets.length - 1, m.round + 1)];
-  return curLv < Math.max(next, engineLevelTarget(m, ps)) ? price : 0;
+  return curLv < Math.max(next, effPolicy.engineLevelTarget(m, ps, () => engineLevelTarget(m, ps))) ? price : 0;
 }
 
 /**
@@ -1667,8 +1673,7 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
   const gd = gdOf(m, ps);
   const ext = planOf(m, ps).economy;
   if (ext?.holdLevel && ps.shop.level >= ext.level) return -1;
-  const effRole = effectivePrtsRole(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
-  const policy = rolePolicyOf(m, ps, effRole);
+  const effPolicy = prtsEffectivePolicy(m, ps, { rawRole: role || prtsState(ps).role || prtsRoleOf(m, ps) });
   const reserve = fundsReserveOf(m, ps);
   {
     if (ps.shop.level >= gd.maxShopLevel) return -1;
@@ -1677,23 +1682,25 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
     if (ps.funds < price) return -1;
     if (price === 0) return 0;
     // the Investor hyper seat never levels past the human curve of this round
-    if (!prtsLevelUpAllowed(m, ps, effRole)) return -1;
+    if (!effPolicy.isLevelUpAllowed(m, ps)) return -1;
 
     const r = m.round;
     const curLv = ps.shop.level;
     const nextLv = curLv + 1;
-    const targets = levelTargetsOf(m, ps, effRole) || PRTS_LEVEL_TARGET;
+    const targets = effPolicy.levelTargets(m, ps) || PRTS_LEVEL_TARGET;
     const target = targets[Math.min(targets.length - 1, r)];
     const nextTarget = targets[Math.min(targets.length - 1, r + 1)];
     const ownedN = ps.allChess().length;
-    const needFullBoard = effRole === 'anchor' && !m.isSolo && r >= 5 && r <= 10 && prtsTeammateMayLeak(m, ps);
+    const needFullBoard = effPolicy.needsFullBoardBeforeLevel(m, ps, r, prtsTeammateMayLeak(m, ps));
     const boardReady = needFullBoard
       ? ownedN >= ps.deployCap
       : ownedN >= (r <= 4 ? ps.deployCap : Math.min(ps.deployCap, 6));
     const eliteCount = ps.allChess().filter((p) => gd.isGolden(p.id)).length;
 
     if (nextLv === 6) {
-      if (effRole === 'support') return -1;
+      const l6Gate = effPolicy.allowLevelSix(m, ps);
+      if (l6Gate.earlyReturn !== null) return l6Gate.earlyReturn;
+      if (!l6Gate.allowed) return -1;
       const focus = prtsState(ps).focus ?? null;
       const focusTop = focus ? topBondThreshold(gd, focus) : 0;
       const focusOwned = focus ? ownedBandSummary(m, ps) : null;
@@ -1713,18 +1720,18 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
       const invL = engineBond ? (ps.layers?.[engineBond] || 0) : 0;
       const investActive = !!engineBond && !!ps.bonds?.[engineBond]?.active;
       const investMissing = !!engineBond && !isBondBlocked(m, gd, engineBond) && !investActive;
-      let allowL6 = false;
-      if (policy.allowFastL6 && r >= 9 && r < gd.bossRound) {
-        if (investMissing && r <= 11) {
-          allowL6 = false;
-        } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
-          allowL6 = true;
-        } else if ((visiL >= 80 || invL >= 100) && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
-          allowL6 = true;
-        } else if (r >= 11 && investActive && ownedN >= 7 && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
-          allowL6 = true;
-        }
-      }
+      const l6Fast = effPolicy.allowLevelSix(m, ps, {
+        r,
+        bossRound: gd.bossRound,
+        price,
+        reserve,
+        ownedN,
+        visiL,
+        invL,
+        investActive,
+        investMissing,
+      });
+      let allowL6 = !!l6Fast.allowFastL6;
       if (!allowL6 && price <= 4 && ps.funds >= price + 3 + reserve && r >= 11) {
         allowL6 = true;
       }
@@ -1757,15 +1764,16 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
         target,
         eliteCount,
         price,
-        effRole,
+        effRole: effPolicy.id,
       });
       let want = false;
-      if (!bleedingOnCurve && decidedHere && choice.kept && curLv < Math.max(target, engineLevelTarget(m, ps))) {
+      const engineLv = effPolicy.engineLevelTarget(m, ps, () => engineLevelTarget(m, ps));
+      if (!bleedingOnCurve && decidedHere && choice.kept && curLv < Math.max(target, engineLv)) {
         want = true;
       }
       if (!want && !bleedingOnCurve && curLv < target && (boardReady || (!needFullBoard && r >= 6))) want = true;
       // row 8d: her re-trigger engine's operator first shows at a higher shop level (engineLevelTarget, reserve kept)
-      if (!want && !bleedingOnCurve && curLv < engineLevelTarget(m, ps) && ps.funds >= price + reserve) want = true;
+      if (!want && !bleedingOnCurve && curLv < engineLv && ps.funds >= price + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && price <= 2 && ps.funds >= price + 4 + reserve) want = true;
       if (!want && boardReady && curLv < nextTarget && nextLv === 5 && r >= 8
         && ps.lp >= 20 && eliteCount >= 2 && ps.funds >= price + 6 + reserve) want = true;

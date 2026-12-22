@@ -29,7 +29,7 @@ import { pieceBonds } from './bondsMeta.js';
 import { fieldControlSuppressorThreshold } from './botPrtsAllianceTable.js';
 import { prtsLossExempt } from './botPrtsKnockouts.js';
 import { gdOf, prtsState } from './botPrtsMacro.js';
-import { designatedPrtsRole } from './botPrtsRoles.js';
+import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
 import { prtsAnchorsQuiet, prtsTeammateMayLeak } from './botPrtsLeakSignal.js';
 
 /** Frozen rehearsal limits per order: no adaptive stop, no tick budget (the pool takes them, botRehearsalPool.js). */
@@ -79,32 +79,30 @@ export function prtsHyperJudge(m) {
 export function prtsJudgeOrder(m, ps) {
   if (prtsBossRound(m, ps)) return 'boss';
   if (m?.isSolo) return 'losses';
-  if (designatedPrtsRole(m, ps) === 'hyper') {
-    const judge = prtsHyperJudge(m);
-    if (judge === 'anchor') return 'anchor';
-    if (judge === 'always') return 'hyper';
-    return prtsAnchorsQuiet(m, ps) ? 'hyper' : 'anchor';
-  }
-  if (prtsTeammateMayLeak(m, ps)) {
-    // AN3: a seat focused on a field-control suppressor (e.g. cold/freeze storm at tier 2) with at least th - 1 unique
-    // members keeps 'anchor' so leaks remain #1 while 0-leak clears break ties by stack gain rather than own losses.
-    const gd = gdOf(m, ps);
-    const focus = prtsState(ps)?.focus;
-    const supTh = focus ? fieldControlSuppressorThreshold(gd, focus) : 0;
-    if (supTh >= 2) {
-      const ownedBases = new Set();
-      for (const p of (typeof ps?.allChess === 'function' ? ps.allChess() : [])) {
-        if (p?.kind !== 'chess') continue;
-        if (ps.find?.(p.uid)?.area === 'temp') continue;
-        if (pieceBonds(gd, p, m.rules).includes(focus)) {
-          ownedBases.add(gd.baseIdOf(p.id));
+  return prtsDesignatedPolicy(m, ps).judgeOrder(m, ps, {
+    hyperJudge: prtsHyperJudge(m),
+    anchorsQuiet: () => prtsAnchorsQuiet(m, ps),
+    defaultOrder: () => {
+      if (!prtsTeammateMayLeak(m, ps)) return 'anchor';
+      // AN3: a seat focused on a field-control suppressor (e.g. cold/freeze storm at tier 2) with at least th - 1 unique
+      // members keeps 'anchor' so leaks remain #1 while 0-leak clears break ties by stack gain rather than own losses.
+      const gd = gdOf(m, ps);
+      const focus = prtsState(ps)?.focus;
+      const supTh = focus ? fieldControlSuppressorThreshold(gd, focus) : 0;
+      if (supTh >= 2) {
+        const ownedBases = new Set();
+        for (const p of (typeof ps?.allChess === 'function' ? ps.allChess() : [])) {
+          if (p?.kind !== 'chess') continue;
+          if (ps.find?.(p.uid)?.area === 'temp') continue;
+          if (pieceBonds(gd, p, m.rules).includes(focus)) {
+            ownedBases.add(gd.baseIdOf(p.id));
+          }
         }
+        if (ownedBases.size >= supTh - 1) return 'anchor';
       }
-      if (ownedBases.size >= supTh - 1) return 'anchor';
-    }
-    return 'unite';
-  }
-  return 'anchor';
+      return 'unite';
+    },
+  });
 }
 
 /**
@@ -113,8 +111,8 @@ export function prtsJudgeOrder(m, ps) {
  * @param {any} m @param {any} ps
  */
 export function prtsTwoPicks(m, ps) {
-  return !!m?.wave && !m.isSolo && !prtsBossRound(m, ps) && designatedPrtsRole(m, ps) === 'hyper'
-    && prtsHyperJudge(m) === 'signal';
+  return !!m?.wave && !m.isSolo && !prtsBossRound(m, ps)
+    && prtsDesignatedPolicy(m, ps).usesTwoPicks(m, ps, { hyperJudge: prtsHyperJudge(m) });
 }
 
 /**

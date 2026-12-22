@@ -83,6 +83,7 @@ import {
 } from './botPrtsKnockouts.js';
 import { gdOf, isBondBlocked, ownedBandSummary, prtsState } from './botPrtsMacro.js';
 import { prtsRedeployProbe } from './botPrtsRedeploy.js';
+import { prtsPolicyForRole } from './botPrtsPolicy.js';
 import { designatedPrtsRole } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { litContext, projectionReach, prtsStackProjection } from './botPrtsStackProjection.js';
@@ -459,7 +460,7 @@ function readingEnv(m, ps, ctx) {
     // economy payout is worth its funds a prep; a hyper reinvests what it earns until the boss round (the engine's
     // cap is all the income the seat still earns before the boss round, botPrtsTraits.js enginePointsCap), so its
     // payout counts over the preps left
-    horizon: role === 'hyper' ? preps : Math.min(1, preps),
+    horizon: prtsPolicyForRole(role).secondAllianceHorizon(preps),
     deployCap: num(gd.deployCap, 8) + num(ps.deployCapBonus),
     armour: null,
     // UV23: the redeploy probe's reading per candidate, once a reading (measureRedeploys), and the lineup it fields
@@ -1184,7 +1185,15 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     }
     if (e.kind === 'traitRepeat' && e.reach === 'economy') {
       if (replacedFor(i, null) || !(effectCover(c, x) > 0)) return;
-      const rep = repeatBenefit(m, ps, env, cp, num(v) + num(e.plus), [...units, ...bridges]);
+      const rep = prtsPolicyForRole(env.role).valueTraitRepeat(
+        m,
+        ps,
+        env,
+        cp,
+        num(v) + num(e.plus),
+        [...units, ...bridges],
+        () => repeatBenefit(m, ps, env, cp, num(v) + num(e.plus), [...units, ...bridges]),
+      );
       // UV32 (a): what an economy-reach effect yields, the core stacks of its repeat included, is economy: its own kind,
       // counted over the role's horizon (econPoints) like the funds, so the anchor rule below sees it
       const pts = rep.points * (env.preps > 0 ? env.horizon / env.preps : 0);
@@ -1359,7 +1368,8 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   parts.cost += swapCost;
   const benefit = Object.values(kinds).reduce((s, p) => s + p, 0);
   const economy = benefit > 0 && Object.keys(kinds).every((k) => ECON_KINDS.includes(k));
-  const leakingAnchorBlock = env.role !== 'hyper' && env.leaking && !ps.bonds?.[bondId]?.active && isEconOnly;
+  const leakingAnchorBlock = prtsPolicyForRole(env.role)
+    .blocksLeakingEconAlliance(env.leaking, !!ps.bonds?.[bondId]?.active, isEconOnly);
   const worth = leakingAnchorBlock ? Math.min(0, benefit - parts.cost * NEED_JOB_WORTH) : benefit - parts.cost * NEED_JOB_WORTH;
   return {
     id: bondId,
@@ -1640,7 +1650,7 @@ export function prtsSecondAlliances(m, ps, focus, { ctx = null, prev = [] } = {}
   }
   applyOpportunityCost(reads, free);
   // UV24: an anchor ranks an economy-only candidate after every combat candidate whose benefit reaches its carriers
-  const anchorEcon = env.role !== 'hyper'
+  const anchorEcon = prtsPolicyForRole(env.role).defersEconBehindCombat()
     && reads.some((r) => !r.best.economy && r.best.worth > 0 && r.best.parts.damage + r.best.parts.link > 0);
   const late = (r) => (anchorEcon && r.best.economy ? 1 : 0);
   const keep = (r) => (prev.includes(r.id) ? pivotMargin(env, ps, r.best) : 0);
