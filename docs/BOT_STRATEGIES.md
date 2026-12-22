@@ -346,7 +346,7 @@ best first (`seconds` in her state, `second` the first), an anchor's economy-onl
 carriers use, last round's picks kept against a challenger within the pivot margin (the funds lost selling the
 outsiders of it she owns: shop price less sale price; 0 when she owns none, UV25); the assembling Investor seat still
 plays Investor first. Not valued: HP, DEF and revives as survival other than the measured comparison, summons,
-control, true damage, the refresh economy, a trait granted to another operator. A `SECOND` trace line states the
+control, true damage, a trait granted to another operator (refresh economy and refresh-stacking garrisons are valued since AN4: `e.kind === 'refresh' && e.reach === 'economy'` projects the geometric free-refresh chain `p / (1 - p)` capped at `6x` per refresh and credits refresh-stack garrisons into `kinds.stacks`, keeping pure-economy alliances blocked for leaking anchors under UV32). A `SECOND` trace line states the
 centerpiece and each alliance's worth, and the theater lists every second alliance; the best 4 with their worth are
 kept for the theater's "her plan" card (`secondWorth`). That card (`public/js/replay/theaterApp.js` `PlanPanel`, data
 from `server/match/replayMatchEnv.js` `planCardOf` and the aim's `values` / `funds`, theater only) shows per step her
@@ -354,7 +354,16 @@ role and judge order with the leak reading it follows, her core and second allia
 need's source, each card of the shop now with her buy score, the plan's value, the needs it fills and its reason, the
 funds her plan holds and for what, the leftover pass and her custom picks. Not valued by this reading:
 `valued: false` effects, timed effects other than SP on skill end, DEF / RES ignore, HP and DEF, redeploys and revives,
-price and refresh economy, Investor's obtain repeat, and alliances counted on elites or on exactly one member. A spending plan that
+price-discount economy, Investor's obtain repeat, and alliances counted on elites or on exactly one member.
+
+Since the Slice 1–3b updates (`LAY3`, `UV9`/`HY8`, `UV7`, `SP14`, `AN1`–`AN5`, and `mateClaims`), `prts` also applies the
+following native mechanics with zero hard-coded operator, item, alliance, or strategy ids in logic:
+- **Native exposure & boss layout (`LAY3`, `botPrtsExposure.js`, `botPrtsPlacement.js`):** all `planLayoutSteps` and boss-helper imports (`leaderChainPlan`, `leaderHoldPlansSteps`, `devourFeedSteps`) are replaced with native `'lay2-soft'`/`'lay2'` route-exposure candidates and native boss hold/chain/devour generators.
+- **Immigrant counting (`UV9`/`HY8`, `botPrtsMacro.js`, `botPrtsSecondAlliance.js`, `botPrtsItems.js`, `botPrtsEconomy.js`):** effective membership uses `pieceBonds` with deduplicated native/emblem counts, capped `+1` `MANI` harmony, morph/emblem bridge guarding in `equipDamaztiBridges`, and focus-emblem freezing.
+- **Focus discipline (`UV7`, `botPrtsEconomy.js`):** from R5 onward, off-plan splash units pay a slot cost and damped lineup tier score while preserving live engines, needed healers, `saleLockedUids`, morphed immigrants, and `MANI`.
+- **Carry-over reserve (`SP14`, `botPrtsMacro.js` `fundsReserveOf`):** returns `0` on R1 (`4g < 5g` capital earns no interest) and past `bossRound`, and flat `1x` interest capital (`5`) across R2–`bossRound`.
+- **Anchor core rules (`AN1`–`AN5`, `botPrtsMacro.js`, `botPrtsJudge.js`, `botPrtsAllianceTable.js`, `botPrtsPlacement.js`, `botPrtsEconomy.js`):** `fieldControlSuppressorThreshold` enables conditional `'anchor'` tie-breaks and alternate `supTh - 1` / `supTh` layouts with 1 protected swap-partner outsider (`AN3`); `anchorCoreProfile` reads v11 `prtsUnitRow(gd, id, { round: 7 })` non-`shelter` holders, healers, field control, and unconditional tier-1 survival into a capped `frontlineBonus <= 6` (`AN2`); item-gated cores take a gentle `-6` early anchor nudge unless `bandGrantsMorph`/`hasOwnedMorph` or `>= 3` owned (`AN5`); shared `prtsStabilizeHold` holds expensive `nextLv >= 4` upgrades for `eco1c` (`lp <= 14 && elite < 2`), the R7 `0`-elite L4 anchor trap (`funds - price < 4`), and leaking teammate-risk anchors (`lp <= 20 && elite < 2`), alongside an R5–R10 anchor board-first gate requiring `ownedN >= deployCap` when `prtsTeammateMayLeak` is true (`AN1`).
+- **Teammate core claims (`collectPublicTeammateClaims`, `botPrtsMacro.js`):** non-`bandCore` claims require actual commitment (`stripActive || stripCount >= 3 || mateBasesCount >= 3`, ignoring 2-unit filler pairs), give early hyper seats (`m.round < 7`) priority over non-hyper claims unless `stripCount >= 4 || mateLayers >= 25`, and soften R1–R4 `conflictPenalty` from `38` to `14`. A spending plan that
 passes a needed new main-alliance member (one she would field, so it raises her count toward the next threshold, or one
 that fills a board need the needs reading names), at any price, counts a merge valued by the tier value (no reward read),
 in the live shop or a later one, only at what she knows of it: the elite, without the reward points the tier value
