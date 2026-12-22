@@ -227,8 +227,11 @@ export function* replayPrtsTapeSteps(ps, tape) {
  * drainGen for a shadow seat's prep generator, with the designated hyper seat's missing Investor members bought after
  * every step (investorFirstSteps), as the live hooks do, so the recorded tape holds those buys.
  */
-function drainSeat(sm, sps, gen, maxYields = 200) {
-  return drainGen(investorFirstSteps(sm, sps, gen, { reserve: fundsReserveOf(sm, sps) }), maxYields);
+function drainSeat(sm, sps, gen, maxYields = 200, { isHyperBattery = false } = {}) {
+  const cap = isHyperBattery && !!sps?.bonds?.[INVESTOR_BOND]?.active
+    ? Math.max(maxYields, 400)
+    : maxYields;
+  return drainGen(investorFirstSteps(sm, sps, gen, { reserve: fundsReserveOf(sm, sps) }), cap);
 }
 
 /**
@@ -366,7 +369,7 @@ function branchHold(sm, sps, reserve, foresight = null) {
   };
 }
 
-function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
+function runEngineCycleBranch(sm, sps, { reserve, useForesight, isHyperBattery = false }) {
   const { hold, held, runLimits } = branchHold(sm, sps, reserve, useForesight);
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   buyNeededCoopHealer(sm, sps, { reserve, hold });
@@ -384,10 +387,10 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
           fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve: runReserve }),
         })
         : null,
-    }), 560);
+    }), 560, { isHyperBattery });
   }
   prtsInvestorTradeLoop(sm, sps, { maxSteps: 6, hold });
-  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420, { isHyperBattery });
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: false, hold })) break;
   }
@@ -396,7 +399,7 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight }) {
   }
 }
 
-function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
+function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBattery = false }) {
   const gd = gdOf(sm, sps);
   const focus = prtsState(sps).focus ?? null;
   const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
@@ -453,7 +456,7 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
             fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 2, reserve: runReserve }),
           })
           : null,
-      }), 320);
+      }), 320, { isHyperBattery });
     }
 
     buyInvestorMembersFirst(sm, sps, { reserve, hold });
@@ -462,10 +465,10 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) {
     if (sps.funds < cost + reserve + 3 || !tryAction(() => sps.refresh())) break;
   }
 
-  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 20 }), 360);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 20 }), 360, { isHyperBattery });
 }
 
-function runLevelFirstBranch(sm, sps, { reserve, role }) {
+function runLevelFirstBranch(sm, sps, { reserve, role, isHyperBattery = false }) {
   const { hold, runLimits } = branchHold(sm, sps, reserve);
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   // the branch's level-up comes first, from the funds the plan does not hold (the plan does not model level-ups)
@@ -480,9 +483,9 @@ function runLevelFirstBranch(sm, sps, { reserve, role }) {
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
       checkPaidRoll: null,
-    }), 260);
+    }), 260, { isHyperBattery });
   }
-  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400);
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400, { isHyperBattery });
   buyPriorityMorphOrProjection(sm, sps, { spareOnly: false, hold });
   buyPriorityMorphOrProjection(sm, sps, { spareOnly: true, hold });
 }
@@ -516,7 +519,7 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   }
 }
 
-function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper' }) {
+function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper', isHyperBattery = true }) {
   const gd = gdOf(sm, sps);
   const { hold, held, runLimits } = branchHold(sm, sps, reserve);
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
@@ -538,7 +541,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper' }) {
         ...runLimits(),
         takeOffers: () => prtsTakeOffers(sm, sps),
         checkPaidRoll: null,
-      }), 720);
+      }), 720, { isHyperBattery });
     }
     const needInvest = !sps.bonds?.[INVESTOR_BOND]?.active;
     const needVisi = !sps.bonds?.[VISI_BOND]?.active;
@@ -567,7 +570,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper' }) {
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
       checkPaidRoll: null,
-    }), 720);
+    }), 720, { isHyperBattery });
   }
   for (let guard = 0; guard < 2; guard++) {
     if (!buyPriorityMorphOrProjection(sm, sps, { spareOnly: true, hold })) break;
@@ -971,12 +974,12 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     if (opp.hasInvest || opp.hasVisi || opp.hasMira) {
       branches.push({
         id: 'hyper-engine-commit',
-        run: (sm, sps) => runHyperEngineCommitBranch(sm, sps, { reserve, role: effRole }),
+        run: (sm, sps) => runHyperEngineCommitBranch(sm, sps, { reserve, role: effRole, isHyperBattery }),
       });
     }
     branches.push(
-      { id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) },
-      { id: 'refresh-hunt-engine', run: (sm, sps) => runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight }) },
+      { id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight, isHyperBattery }) },
+      { id: 'refresh-hunt-engine', run: (sm, sps) => runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBattery }) },
     );
   } else if (effPolicy.shouldAddAnchorEngineCycle(m, ps) && shouldRunNaturalInfinite(m, ps)) {
     branches.push({ id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) });
@@ -1000,7 +1003,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )));
   if (canLevelBranch && effPolicy.isLevelUpAllowed(m, ps)) {
-    branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve, role: effRole }) });
+    branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve, role: effRole, isHyperBattery }) });
   }
   branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
 
@@ -1063,9 +1066,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         reserve,
         takeOffers: () => prtsTakeOffers(ply2Sm, ply2Sps),
         checkPaidRoll: null,
-      }), 540);
+      }), 540, { isHyperBattery });
     }
-    drainSeat(ply2Sm, ply2Sps, prtsBuyLoopSteps(ply2Sm, ply2Sps, { fillOnly: false, maxRefreshes: 12 }), 220);
+    drainSeat(ply2Sm, ply2Sps, prtsBuyLoopSteps(ply2Sm, ply2Sps, { fillOnly: false, maxRefreshes: 12 }), 220, { isHyperBattery });
     ply2Rec.stopRecording();
     const combinedTape = [...ply2Seed.parentTape, ...ply2Rec.tape];
     const combinedSig = tapeSig(combinedTape);

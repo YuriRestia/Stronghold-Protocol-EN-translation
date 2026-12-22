@@ -129,6 +129,7 @@ import {
 import { prtsWaveRoutes } from './botPrtsWave.js';
 import {
   allianceDamageMul,
+  copyFrontOperators,
   enablerDeals,
   engineBuyValue,
   engineLineupPoints,
@@ -137,8 +138,10 @@ import {
   POINTS_PER_FUND,
   prtsPriceToken,
   recurringSupply,
+  retriggerTable,
   stackSupplyPoints,
   traitBuyValues,
+  traitsOf,
 } from './botPrtsTraits.js';
 export { prtsPriceToken };
 
@@ -959,6 +962,72 @@ export function prtsLineupScore(m, ps, set, ctx = buildContext(m, ps)) {
   return lineupScore(m, ps, set, ctx);
 }
 
+function hasUnreachedBondMilestone(gd, ps, bondId) {
+  const rec = typeof gd?.bond === 'function' ? gd.bond(bondId) : gd?.bonds?.[bondId];
+  const milestones = Array.isArray(rec?.layerMilestones) ? rec.layerMilestones : [];
+  const curLayers = ps?.layers?.[bondId] || 0;
+  return milestones.some((ms) => curLayers < (ms?.layer ?? Infinity));
+}
+
+function buildHyperEngineFieldInfo(gd, allPieces) {
+  const table = retriggerTable(gd);
+  const retriggerBases = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
+  const prepStartTriggerBases = new Set(
+    table.operators.filter((s) => s.when === 'prepStart').map((s) => gd.baseIdOf(s.chessId)),
+  );
+  const obtainBases = new Set(table.obtain.map((id) => gd.baseIdOf(id)));
+  const copyOps = copyFrontOperators(gd);
+  const copyStartBases = new Set(copyOps.prepStart);
+  const copyEndBases = new Set(copyOps.prepEnd);
+
+  let hasObtain = false;
+  let hasPrepStartTrigger = false;
+  let hasInBoardPrepEndPrinter = false;
+  for (const p of allPieces) {
+    if (!p || p.kind !== 'chess') continue;
+    const base = gd.baseIdOf(p.id);
+    if (obtainBases.has(base)) hasObtain = true;
+    if (prepStartTriggerBases.has(base)) hasPrepStartTrigger = true;
+    const rec = typeof gd.chess === 'function' ? gd.chess(p.id) : null;
+    if (
+      rec
+      && traitsOf(gd, rec).some(
+        (t) => t.kind === 'stacks' && t.event === 'prepEnd' && t.counter === 'obtained' && t.inBoard,
+      )
+    ) {
+      hasInBoardPrepEndPrinter = true;
+    }
+  }
+  return {
+    retriggerBases,
+    copyStartBases,
+    copyEndBases,
+    hasObtain,
+    hasPrepStartTrigger,
+    hasInBoardPrepEndPrinter,
+  };
+}
+
+function hyperEnginePieceBonus(gd, ps, piece, info) {
+  const rec = typeof gd.chess === 'function' ? gd.chess(piece.id) : null;
+  if (!rec) return 0;
+  let bonus = 0;
+  const isUnreachedPrinter = traitsOf(gd, rec).some(
+    (t) => t.kind === 'stacks'
+      && t.event === 'prepEnd'
+      && t.counter === 'obtained'
+      && t.inBoard
+      && (t.bonds || []).some((b) => !!ps.bonds?.[b]?.active && hasUnreachedBondMilestone(gd, ps, b)),
+  );
+  if (isUnreachedPrinter) bonus += 120;
+  const base = gd.baseIdOf(piece.id);
+  const isRetriggerOrCopier = (info.retriggerBases.has(base) && info.hasObtain)
+    || (info.copyStartBases.has(base) && info.hasPrepStartTrigger)
+    || (info.copyEndBases.has(base) && info.hasInBoardPrepEndPrinter);
+  if (isRetriggerOrCopier) bonus += 90;
+  return bonus;
+}
+
 function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone = null, { ignoreHyperRig = false } = {}) {
   const gd = ctx.gd;
   const isBoss = !m.wave && m.round >= gd.bossRound;
@@ -1107,6 +1176,17 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
         || (hasDusk && m.round >= 8 && duskAct && anyEngineAct)
         || (hasAstgenne && m.round >= 9 && astAct && anyEngineAct);
       if (hasSaria && hasActivePrepFinPrinter) v += 40;
+    }
+  }
+
+  if (
+    !ignoreHyperRig
+    && m.round < gd.bossRound
+    && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps)
+  ) {
+    const info = buildHyperEngineFieldInfo(gd, ps.allChess());
+    for (const p of set) {
+      v += hyperEnginePieceBonus(gd, ps, p, info);
     }
   }
 
@@ -1475,6 +1555,8 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
 
   const maxIter = fast ? 2 : 4;
   const climbOpts = { ignoreHyperRig };
+  const keepEngineDip = m.round < gd.bossRound && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
+  const hyperInfo = keepEngineDip ? buildHyperEngineFieldInfo(gd, all) : null;
   const standalone = new Map();
   const pieceVal = new Map();
   for (const p of all) {
@@ -1489,6 +1571,9 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       else if (isPrtsSecond(ctx, b)) pv += 8;
       else if (ps.bonds?.[b]?.active) pv += offPlanActive ? 3 : 6;
       else pv += offPlanActive ? 0 : 2;
+    }
+    if (hyperInfo && !ignoreHyperRig) {
+      pv += hyperEnginePieceBonus(gd, ps, p, hyperInfo);
     }
     pieceVal.set(p.uid, pv);
   }

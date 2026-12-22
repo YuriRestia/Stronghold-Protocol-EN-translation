@@ -486,3 +486,53 @@ test('Bucket 2 P1 data helpers & multiplierRigConfig match official data and pre
   assert.equal(rig.printerActiveBonds, HYPER_PRINTER_ACTIVE_BONDS);
   assert.deepEqual([...rig.printerActiveBonds[INES_BASE]], [VISI_BOND]);
 });
+
+test('Pillar 1 HY4 policy hooks: defaults, Hyper overrides, LP floor, and Anchor isolation', () => {
+  const gd = new GameData(loadData(), 'ABYSS');
+  const m = makeMockMatch({ round: 9, gd });
+  const base = new PrtsRoleBase();
+
+  const invActivePs = makeMockPs({
+    lp: 16,
+    funds: 10,
+    level: 4,
+    gd,
+    bonds: { [INVESTOR_BOND]: { active: true, tier: 1 } },
+    layers: { [INVESTOR_BOND]: 20 },
+  });
+  invActivePs.allChess = () => [{ kind: 'chess', id: 'chess_char_5_17_a', uid: 1 }]; // Mountain (round_gain_char -> investShip)
+
+  const invNoPrinterPs = { ...invActivePs, allChess: () => [] };
+  const invCappedPs = { ...invActivePs, layers: { [INVESTOR_BOND]: 100 } };
+  const visiActivePs = makeMockPs({
+    lp: 16,
+    funds: 10,
+    level: 4,
+    gd,
+    bonds: { [VISI_BOND]: { active: true, tier: 1 } },
+    layers: { [VISI_BOND]: 40 },
+  });
+  visiActivePs.allChess = () => [];
+  const lowLpPs = { ...invActivePs, lp: 9 };
+  const noDeckBondPs = makeMockPs({ lp: 20, funds: 10, level: 4, gd, bonds: {} });
+  noDeckBondPs.allChess = () => [];
+
+  // PrtsRoleBase / Anchor / Support safe defaults
+  for (const pol of [base, ANCHOR_POLICY, SUPPORT_POLICY]) {
+    assert.equal(pol.keepsEngineThroughTeamLpDip(m, invActivePs), false);
+    assert.equal(pol.prefersRetriggerOverSidegrade(m, invActivePs), false);
+    assert.equal(pol.cycleMomentumBonus(m, invActivePs, gd), 0);
+  }
+
+  // Hyper overrides
+  assert.equal(HYPER_POLICY.keepsEngineThroughTeamLpDip(m, invActivePs), true);
+  assert.equal(HYPER_POLICY.keepsEngineThroughTeamLpDip(m, lowLpPs), false);
+  assert.equal(HYPER_POLICY.keepsEngineThroughTeamLpDip(m, noDeckBondPs), false);
+  assert.equal(HYPER_POLICY.prefersRetriggerOverSidegrade(m, invActivePs), true);
+
+  assert.equal(HYPER_POLICY.cycleMomentumBonus(m, invActivePs, gd), 0.15);
+  assert.equal(HYPER_POLICY.cycleMomentumBonus(m, invNoPrinterPs, gd), 0);
+  assert.equal(HYPER_POLICY.cycleMomentumBonus(m, invCappedPs, gd), 0);
+  assert.equal(HYPER_POLICY.cycleMomentumBonus(m, visiActivePs, gd), 0.15);
+  assert.equal(HYPER_POLICY.cycleMomentumBonus(m, noDeckBondPs, gd), 0);
+});

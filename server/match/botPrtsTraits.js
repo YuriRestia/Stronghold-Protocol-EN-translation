@@ -15,7 +15,7 @@ import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
-import { prtsEffectivePolicy } from './botPrtsPolicy.js';
+import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import { prtsLpDanger } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
@@ -1705,6 +1705,47 @@ export function operatorRetriggers(gd, rec) {
  */
 const retriggerTableCache = new WeakMap();
 
+const copyFrontOperatorsCache = new WeakMap();
+
+/**
+ * Pure P1 helper: base IDs of visible operators whose traits include a `copyFront` trigger,
+ * partitioned into `prepStart`, `prepEnd`, and deduplicated `all`.
+ * @param {any} gd
+ * @returns {{ prepStart: string[], prepEnd: string[], all: string[] }}
+ */
+export function copyFrontOperators(gd) {
+  if (!gd || typeof gd !== 'object') {
+    return { prepStart: [], prepEnd: [], all: [] };
+  }
+  const cached = copyFrontOperatorsCache.get(gd);
+  if (cached) return cached;
+  const prepStart = [];
+  const prepEnd = [];
+  const all = new Set();
+  for (const base of gd.visibleChess || []) {
+    const rec = typeof gd.chess === 'function' ? gd.chess(base) : null;
+    if (!rec) continue;
+    let hasStart = false;
+    let hasEnd = false;
+    for (const t of traitsOf(gd, rec)) {
+      if (t.kind !== 'trigger' || t.rule !== 'copyFront') continue;
+      if (t.event === 'prepStart') hasStart = true;
+      else if (t.event === 'prepEnd') hasEnd = true;
+    }
+    if (hasStart) {
+      prepStart.push(base);
+      all.add(base);
+    }
+    if (hasEnd) {
+      prepEnd.push(base);
+      all.add(base);
+    }
+  }
+  const out = { prepStart, prepEnd, all: [...all] };
+  copyFrontOperatorsCache.set(gd, out);
+  return out;
+}
+
 export function retriggerTable(gd) {
   if (retriggerTableCache.has(gd)) return retriggerTableCache.get(gd);
   const bands = [];
@@ -2168,8 +2209,10 @@ function ownedSummaryOf(gd, ps) {
 
 export function engineTarget(m, ps, ctx = null) {
   const gd = ctx?.gd || gdOf(m, ps);
-  if (!ps?.allChess || m.round >= gd.bossRound || prtsLpDanger(m, ps)) return null;
-  const policy = prtsEffectivePolicy(m, ps);
+  const desigPolicy = prtsDesignatedPolicy(m, ps);
+  const keepEngine = desigPolicy.keepsEngineThroughTeamLpDip(m, ps);
+  if (!ps?.allChess || m.round >= gd.bossRound || (prtsLpDanger(m, ps) && !keepEngine)) return null;
+  const policy = keepEngine ? desigPolicy : prtsEffectivePolicy(m, ps);
   const st = ps.botStrategyState?.prts || {};
   const disabledKey = Array.isArray(m.disabledBonds) ? [...m.disabledBonds].sort().join(',') : '';
   const sig = `${m.round}|${ps.bandId}|${ps.shop?.level}|${ps.funds}|${policy.id}|${st.focus ?? ''}|${disabledKey}|${ps.allChess().map((p) => p.id).sort().join(',')}`;
@@ -2196,6 +2239,7 @@ export function engineTarget(m, ps, ctx = null) {
     const ownedBest = plan.targets[0]?.v ?? 0;
     const retrigger = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
     let bestEngine = null;
+    let bestRetrigger = null;
     let bestAny = null;
     let bestSub = null;
     for (const id of ids) {
@@ -2230,11 +2274,22 @@ export function engineTarget(m, ps, ctx = null) {
         if (isSub && (!bestSub || v > bestSub.engine)) bestSub = entry;
       }
       if (!bestAny || v > bestAny.engine) bestAny = entry;
+      if (kind === 'retrigger' && (!bestRetrigger || v > bestRetrigger.engine)) bestRetrigger = entry;
       const formsEngine = kind === 'obtain' && obtainTriggerFunds(m, ps, rc, gd.chess(id)).funds > ownedBest + 1e-9;
       if (formsEngine && (!bestEngine || v > bestEngine.engine)) bestEngine = entry;
     }
-    // a missing engine operator comes before any re-trigger operator: the re-trigger pays most once it stands behind one
-    out = bestEngine || bestAny || bestSub;
+    // Prefer a strong re-trigger operator ahead of a marginal obtain sidegrade when policy allows it.
+    if (
+      policy.prefersRetriggerOverSidegrade(m, ps)
+      && plan.targets.length > 0
+      && bestRetrigger
+      && (!bestEngine || bestRetrigger.engine >= bestEngine.engine * 0.85)
+    ) {
+      out = bestRetrigger;
+    } else {
+      // a missing engine operator comes before any re-trigger operator: the re-trigger pays most once it stands behind one
+      out = bestEngine || bestAny || bestSub;
+    }
   }
   engineTargetMemo.set(ps, { sig, out, later });
   return out;

@@ -16,8 +16,9 @@
 import { legalTiles, parseKey, placeClass, tileKey } from './board.js';
 import { frontOf } from '../sim/dir.js';
 import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
+import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
 import { isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
-import { grantedBases, seatEngine } from './botPrtsTraits.js';
+import { copyFrontOperators, grantedBases, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
 
 const DIR_ORDER = Object.freeze(['UP', 'DOWN', 'RIGHT', 'LEFT']);
 // the most characters of the trace line (bounded diagnostics)
@@ -53,7 +54,8 @@ export function prtsEngineState(m, ps, ctx = null) {
   const retriggers = plan.fired.filter((f) => f.source.source === 'operator' && f.targets.length)
     .map((f) => ({ uid: f.source.uid, id: f.source.chessId, count: f.source.count, targets: f.targets }));
   const active = !!engine && plan.sources.length > 0 && m.round < gd.bossRound;
-  return { plan, band, engine, retriggers, active, lpDanger: prtsLpDanger(m, ps) };
+  const lpDanger = prtsLpDanger(m, ps) && !prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
+  return { plan, band, engine, retriggers, active, lpDanger };
 }
 
 /**
@@ -63,14 +65,44 @@ export function prtsEngineState(m, ps, ctx = null) {
  */
 export function prtsEngineSync(m, ps, ctx = null) {
   const st = prtsEngineState(m, ps, ctx);
+  const rc = readerCtx(m, ps, ctx);
+  const gd = rc.gd;
+  const keepDip = prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
   const uids = [];
+  const addUid = (uid) => {
+    if (uid != null && !uids.includes(uid)) uids.push(uid);
+  };
   if (st.active) {
-    uids.push(st.engine.uid);
+    addUid(st.engine.uid);
     for (const r of st.retriggers) {
-      if (!uids.includes(r.uid)) uids.push(r.uid);
+      addUid(r.uid);
       for (const t of r.targets) {
-        if (!uids.includes(t.uid)) uids.push(t.uid);
+        addUid(t.uid);
       }
+    }
+  }
+  if ((st.active || (keepDip && m.round < gd.bossRound)) && typeof ps?.allChess === 'function') {
+    const owned = ps.allChess().filter((p) => p?.kind === 'chess');
+    const table = retriggerTable(gd);
+    const retriggerBases = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
+    const obtainBases = new Set(table.obtain.map((id) => gd.baseIdOf(id)));
+    const copyOps = copyFrontOperators(gd);
+    const copyStartBases = new Set(copyOps.prepStart);
+    const copyEndBases = new Set(copyOps.prepEnd);
+    const hasObtain = owned.some((p) => obtainBases.has(gd.baseIdOf(p.id)));
+    const hasRetrigger = owned.some((p) => retriggerBases.has(gd.baseIdOf(p.id)))
+      || st.band.length > 0;
+    const hasPrepEndPrinter = owned.some((p) => {
+      const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
+      return !!rec && traitsOf(gd, rec).some(
+        (t) => t.kind === 'stacks' && t.event === 'prepEnd' && t.counter === 'obtained' && t.inBoard,
+      );
+    });
+    for (const p of owned) {
+      const base = gd.baseIdOf(p.id);
+      if (hasObtain && retriggerBases.has(base)) addUid(p.uid);
+      if (hasRetrigger && copyStartBases.has(base)) addUid(p.uid);
+      if (hasPrepEndPrinter && copyEndBases.has(base)) addUid(p.uid);
     }
   }
   prtsState(ps).engineKeep = { round: m.round, uids };

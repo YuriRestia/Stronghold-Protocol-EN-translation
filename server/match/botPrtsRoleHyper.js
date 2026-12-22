@@ -5,6 +5,7 @@ import { PrtsRoleBase } from './botPrtsRoleBase.js';
 import {
   CIVILIGHT_BASE,
   CIVILIGHT_TARGET_PRIORITY,
+  deckCountingBonds,
   HYPER_PRINTER_ACTIVE_BONDS,
   HYPER_PRINTER_PRIORITY,
   INVESTOR_BOND,
@@ -467,5 +468,59 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       printerPriority: HYPER_PRINTER_PRIORITY,
       printerActiveBonds: HYPER_PRINTER_ACTIVE_BONDS,
     };
+  }
+
+  /** @returns {boolean} */
+  keepsEngineThroughTeamLpDip(m, ps) {
+    if (!this.isDesignatedEngineSeat(m, ps)) return false;
+    if ((ps?.lp ?? 0) < 10) return false;
+    const gd = ps?.gd || m?.gd;
+    return deckCountingBonds(gd).some((b) => !!ps?.bonds?.[b]?.active);
+  }
+
+  /** @returns {boolean} */
+  prefersRetriggerOverSidegrade(m, ps) {
+    return this.isDesignatedEngineSeat(m, ps);
+  }
+
+  /** @returns {number} */
+  cycleMomentumBonus(m, ps, gd) {
+    if (!this.isDesignatedEngineSeat(m, ps)) return 0;
+    const g = gd || ps?.gd || m?.gd;
+    if (!g) return 0;
+    const owned = typeof ps?.allChess === 'function' ? ps.allChess() : [];
+    const hasRoundGainPrinterFor = (bondId) => {
+      if (typeof g.chess !== 'function' || typeof g.garrison !== 'function') return false;
+      for (const p of owned) {
+        if (!p || p.kind !== 'chess') continue;
+        const gids = g.chess(p.id)?.garrisonIds;
+        if (!Array.isArray(gids)) continue;
+        for (const gid of gids) {
+          const gar = g.garrison(gid);
+          if (
+            gar?.eventType === 'SERVER_PREP_FIN'
+            && gar?.effectType === 'SERVER_ADD_BOND_METHOD'
+            && gar?.bbStr?.add_method === 'round_gain_char'
+          ) {
+            const targetBonds = String(gar.bbStr.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+            if (targetBonds.includes(bondId)) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    for (const b of deckCountingBonds(g)) {
+      if (!ps?.bonds?.[b]?.active) continue;
+      const rec = typeof g.bond === 'function' ? g.bond(b) : g.bonds?.[b];
+      const milestones = Array.isArray(rec?.layerMilestones) ? rec.layerMilestones : [];
+      const curLayers = ps?.layers?.[b] || 0;
+      const hasUnreached = milestones.some((ms) => curLayers < (ms?.layer ?? Infinity));
+      if (!hasUnreached) continue;
+      if (b !== INVESTOR_BOND || hasRoundGainPrinterFor(b)) {
+        return 0.15;
+      }
+    }
+    return 0;
   }
 }

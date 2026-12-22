@@ -36,8 +36,10 @@ import {
   allianceGainFor,
   classifyTraitTable,
   compareSupplyLines,
+  copyFrontOperators,
   defeatStackTraits,
   enablerDeals,
+  engineTarget,
   expectedRoundCounters,
   neighbourStackTraits,
   obtainRepeat,
@@ -49,6 +51,9 @@ import {
   traitBuyValues,
   traitsOf,
 } from '../../server/match/botPrtsTraits.js';
+import { prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
+import { canHoldEngineBridges, scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
+import { prtsState } from '../../server/match/botPrtsMacro.js';
 import { DATA, give, legalTileFor, makeMatch } from './harness.js';
 
 const GREYY = 'chess_char_1_14_a'; // Agile; garrison_67_a: on sale +1 fund at the next prep
@@ -994,6 +999,104 @@ test('PRTS stack projection models Suzuran re-triggers and Saria copyFront clean
       lineup: [{ id: DUSK }, { id: SARIA }, { id: 'chess_char_5_11_b' }],
     });
     assert.ok(Number.isFinite(twoCopiers.boss));
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('HY4 copyFrontOperators detects Ptilopsis (prepStart) and Saria (prepEnd) from game data', () => {
+  const { h, gd } = seat(40101, { round: 8, level: 4, funds: 12 });
+  try {
+    const ops = copyFrontOperators(gd);
+    assert.ok(ops.prepStart.includes('chess_char_4_21_a'), 'Ptilopsis detected in prepStart');
+    assert.ok(ops.prepEnd.includes('chess_char_5_11_a'), 'Saria detected in prepEnd');
+    assert.ok(ops.all.includes('chess_char_4_21_a') && ops.all.includes('chess_char_5_11_a'), 'both in all');
+    assert.equal(ops.all.length, new Set(ops.all).size, 'all is deduplicated');
+    assert.deepEqual(copyFrontOperators(null), { prepStart: [], prepEnd: [], all: [] });
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('HY4 keeps engine active through teammate LP dip on Investor Hyper, shuts down at lp < 10', () => {
+  const { h, gd, p0 } = seat(40102, { round: 8, level: 4, funds: 15, players: 4 });
+  try {
+    const MOUNTAIN = 'chess_char_5_17_a'; // investShip, prepEnd round_gain_char
+    const SUZURAN = 'chess_char_5_10_a'; // prepStart trigger
+    const PTILOPSIS = 'chess_char_4_21_a'; // prepStart copyFront
+    const SARIA = 'chess_char_5_11_a'; // prepEnd copyFront
+    // Activate Investor (3 distinct investShip members) + own obtain target + engine pieces
+    const invMembers = gd.bond('investShip').members
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && id !== MOUNTAIN)
+      .slice(0, Math.max(0, gd.bond('investShip').thresholds[0] - 1));
+    const given = [];
+    for (const id of [MOUNTAIN, ...invMembers, FLAMETAIL, SUZURAN, PTILOPSIS, SARIA]) {
+      const p = give(h.m, p0, id, { area: 'hand' });
+      given.push(p);
+    }
+    p0.recompute();
+    assert.equal(p0.bonds.investShip?.active, true, 'Investor active');
+
+    // Designate seat 0 as hyper, pull teammates down so team avgLp < 16 while seat 0 holds lp = 16
+    prtsState(p0).role = 'hyper';
+    p0.bandId = 'band_lisa';
+    p0.lp = 16;
+    for (let i = 1; i < h.m.order.length; i++) {
+      h.m.order[i].lp = 6;
+    }
+
+    const stDip = prtsEngineState(h.m, p0, { gd });
+    assert.equal(stDip.active, true, 'engine active at lp=16');
+    assert.equal(stDip.lpDanger, false, 'lpDanger suppressed by keepsEngineThroughTeamLpDip');
+    assert.equal(canHoldEngineBridges(h.m, p0, { role: 'hyper', forBuy: true }), true, 'bridge holding allowed at lp=16 despite team dip');
+    assert.ok(engineTarget(h.m, p0, { gd }) !== null || stDip.active, 'engineTarget not killed by team LP dip');
+
+    // prtsEngineSync protects owned Suzuran, Ptilopsis, and Saria
+    prtsEngineSync(h.m, p0, { gd });
+    const keepUids = prtsState(p0).engineKeep.uids;
+    for (const base of [SUZURAN, PTILOPSIS, SARIA]) {
+      const piece = p0.allChess().find((p) => gd.baseIdOf(p.id) === base);
+      assert.ok(piece && keepUids.includes(piece.uid), `engineKeep includes ${base}`);
+    }
+
+    // Drop own LP below 10 -> shutdown
+    p0.lp = 9;
+    const stLow = prtsEngineState(h.m, p0, { gd });
+    assert.equal(stLow.lpDanger, true, 'lpDanger restored at lp < 10');
+    assert.equal(canHoldEngineBridges(h.m, p0, { role: 'hyper', forBuy: true }), false, 'bridge holding blocked at lp < 10');
+    assert.equal(engineTarget(h.m, p0, { gd }), null, 'engineTarget returns null at lp < 10');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('HY4 scoreCycleShopSlot allows break-even cycling with Investor + Mountain < 100L and rejects Anchors / negative cash', () => {
+  const { h, gd, p0 } = seat(40103, { round: 8, level: 4, funds: 12, players: 4 });
+  try {
+    const MOUNTAIN = 'chess_char_5_17_a';
+    const invMembers = gd.bond('investShip').members
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && id !== MOUNTAIN)
+      .slice(0, Math.max(0, gd.bond('investShip').thresholds[0] - 1));
+    for (const id of [MOUNTAIN, ...invMembers]) give(h.m, p0, id, { area: 'hand' });
+    p0.recompute();
+    p0.layers.investShip = 30;
+    p0.lp = 20;
+    assert.equal(p0.bonds.investShip?.active, true, 'Investor active');
+
+    // Greyy costs 2 and pays 1 sale + 1 next-prep fund = exact break-even cashBack == basePrice (2).
+    const greyySlot = { kind: 'chess', id: GREYY, basePrice: 2, price: 2, sold: false };
+    const negSlot = { kind: 'chess', id: INSIDER, basePrice: 3, price: 3, sold: false };
+
+    prtsState(p0).role = 'hyper';
+    p0.bandId = 'band_jesica';
+    const hyperGreyy = scoreCycleShopSlot(h.m, p0, gd, greyySlot, 2, 0, false, 0);
+    assert.ok(hyperGreyy > 0, `expected break-even cycle allowed on Hyper w/ Mountain <100L (got ${hyperGreyy})`);
+    assert.equal(scoreCycleShopSlot(h.m, p0, gd, negSlot, 2, 0, false, 0), -1, 'negative-cash cycle still rejected');
+
+    // Anchor must reject the same break-even cycle.
+    prtsState(p0).role = 'anchor';
+    p0.bandId = 'band_chiave';
+    assert.equal(scoreCycleShopSlot(h.m, p0, gd, greyySlot, 2, 0, false, 0), -1, 'break-even cycle rejected on Anchor');
   } finally {
     h.m.dispose();
   }

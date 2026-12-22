@@ -575,4 +575,35 @@ export class PrtsRoleBase {
   shouldAddAnchorEngineCycle(_m, _ps) {
     return false;
   }
+
+  /**
+   * True when this seat keeps its engine active even if teammates dip team average LP.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  keepsEngineThroughTeamLpDip(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when this seat prefers acquiring a re-trigger operator ahead of a marginal sidegrade obtain op.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  prefersRetriggerOverSidegrade(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * Per-cycle momentum bonus added to break-even shop cycles while an engine milestone remains unreached.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @returns {number}
+   */
+  cycleMomentumBonus(_m, _ps, _gd) {
+    return 0;
+  }
 }
