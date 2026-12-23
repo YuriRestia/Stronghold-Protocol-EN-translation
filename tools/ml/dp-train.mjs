@@ -13,7 +13,10 @@ import { createAdamState, fitNorm, mlpTrainBatch, mlpForward, roundMlpWeights } 
 import { createDpBundle } from './dp-init.mjs';
 
 function parseArgs(argv) {
-  const opt = { size: 'medium', steps: 200, batch: 128, lr: 0.001, seed: 42, snapEvery: 5 };
+  const opt = {
+    size: 'medium', steps: 200, batch: 128, lr: 0.001, seed: 42, snapEvery: 5,
+    maxTrainFiles: 1500, maxValFiles: 1000, maxTrainRows: 60000, maxValRows: 8000,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) continue;
@@ -48,6 +51,24 @@ function mulberry32(seed) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+function fnv1a(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function reservoirPush(arr, seenCount, limit, item, rng) {
+  if (arr.length < limit) {
+    arr.push(item);
+    return;
+  }
+  const j = Math.floor(rng() * (seenCount + 1));
+  if (j < limit) arr[j] = item;
 }
 
 function writeAtomic(filePath, obj) {
@@ -87,37 +108,93 @@ const REG_PHASES = ['band', 'card', 'offer'];
 const TRAIN_PHASES = [...CLS_PHASES, ...REG_PHASES];
 const trainByPhase = Object.fromEntries(TRAIN_PHASES.map((p) => [p, []]));
 const valByPhase = Object.fromEntries(TRAIN_PHASES.map((p) => [p, []]));
+const trainSeen = Object.fromEntries(TRAIN_PHASES.map((p) => [p, 0]));
+const valSeen = Object.fromEntries(TRAIN_PHASES.map((p) => [p, 0]));
+
+const meta = (bundle.trainMeta ||= { steps: 0, recordsSeen: 0, samplesSeen: 0, includeFastForward, valLoss: null, history: [] });
+meta.includeFastForward = includeFastForward;
+
+const maxTrainFiles = Math.max(1, Number(opt['max-train-files'] ?? opt.maxTrainFiles) || 1500);
+const maxValFiles = Math.max(1, Number(opt['max-val-files'] ?? opt.maxValFiles) || 1000);
+const maxTrainRows = Math.max(100, Number(opt['max-train-rows'] ?? opt.maxTrainRows) || 60000);
+const maxValRows = Math.max(50, Number(opt['max-val-rows'] ?? opt.maxValRows) || 8000);
 
 const files = collectGz(String(opt.records).split(',').map((s) => s.trim()).filter(Boolean));
-let filesLoaded = 0;
 
-for (const file of files) {
-  const stem = path.basename(file, '.json.gz');
-  const cacheFile = cacheDir ? path.join(cacheDir, `${stem}.v4.json`) : null;
-  let cached = null;
-  if (cacheFile && fs.existsSync(cacheFile)) {
-    try { cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch { cached = null; }
-  }
-  if (!cached) {
+// Stage A: backfill missing cache files without retaining extracted rows in RAM.
+if (cacheDir) {
+  for (const file of files) {
+    const stem = path.basename(file, '.json.gz');
+    const cacheFile = path.join(cacheDir, `${stem}.v4.json`);
+    if (fs.existsSync(cacheFile)) continue;
     let rec;
     try { rec = JSON.parse(zlib.gunzipSync(fs.readFileSync(file))); } catch { continue; }
     const seed = Number(rec.seed) || 0;
     const isFf = !!rec.fastForward;
     const extracted = extractDpRowsFromRecord(rec, gd);
-    cached = { seed, isFf, extracted };
-    if (cacheFile) writeAtomic(cacheFile, cached);
-  }
-  if (cached.seed >= 5001 && cached.seed <= 5300) continue;
-  if (cached.isFf && !includeFastForward) continue;
-  filesLoaded++;
-  const bucket = cached.seed % 10 === 0 ? valByPhase : trainByPhase;
-  for (const ph of TRAIN_PHASES) {
-    for (const row of cached.extracted[ph] || []) bucket[ph].push(row);
+    writeAtomic(cacheFile, { seed, isFf, extracted });
   }
 }
 
-const meta = (bundle.trainMeta ||= { steps: 0, recordsSeen: 0, samplesSeen: 0, includeFastForward, valLoss: null, history: [] });
-meta.includeFastForward = includeFastForward;
+const loadCachedOrParse = (file) => {
+  if (cacheDir) {
+    const cacheFile = path.join(cacheDir, `${path.basename(file, '.json.gz')}.v4.json`);
+    if (fs.existsSync(cacheFile)) {
+      try { return JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
+    }
+  }
+  let rec;
+  try { rec = JSON.parse(zlib.gunzipSync(fs.readFileSync(file))); } catch { return null; }
+  return { seed: Number(rec.seed) || 0, isFf: !!rec.fastForward, extracted: extractDpRowsFromRecord(rec, gd) };
+};
+
+// Stage B: bounded file + reservoir loading (stable validation split, rotating train corpus).
+const valFiles = [...files]
+  .sort((a, b) => fnv1a(path.basename(a)) - fnv1a(path.basename(b)))
+  .slice(0, maxValFiles);
+const valRng = mulberry32(7331);
+let valFilesLoaded = 0;
+for (const file of valFiles) {
+  const cached = loadCachedOrParse(file);
+  if (!cached) continue;
+  if (cached.seed >= 5001 && cached.seed <= 5300) continue;
+  if (cached.isFf && !includeFastForward) continue;
+  if (cached.seed % 10 !== 0) continue;
+  valFilesLoaded++;
+  for (const ph of TRAIN_PHASES) {
+    for (const row of cached.extracted[ph] || []) {
+      const seen = valSeen[ph]++;
+      reservoirPush(valByPhase[ph], seen, maxValRows, { x: Float32Array.from(row.x), y: row.y, w: row.w }, valRng);
+    }
+  }
+}
+
+const trainShuffleRng = mulberry32((Number(opt.seed) || 42) + meta.steps * 97 + 1);
+const trainCandidates = [...files];
+for (let i = trainCandidates.length - 1; i > 0; i--) {
+  const j = Math.floor(trainShuffleRng() * (i + 1));
+  const tmp = trainCandidates[i];
+  trainCandidates[i] = trainCandidates[j];
+  trainCandidates[j] = tmp;
+}
+const trainFiles = trainCandidates.slice(0, maxTrainFiles);
+const trainRng = mulberry32((Number(opt.seed) || 42) + meta.steps * 131 + 7);
+let trainFilesLoaded = 0;
+for (const file of trainFiles) {
+  const cached = loadCachedOrParse(file);
+  if (!cached) continue;
+  if (cached.seed >= 5001 && cached.seed <= 5300) continue;
+  if (cached.isFf && !includeFastForward) continue;
+  if (cached.seed % 10 === 0) continue;
+  trainFilesLoaded++;
+  for (const ph of TRAIN_PHASES) {
+    for (const row of cached.extracted[ph] || []) {
+      const seen = trainSeen[ph]++;
+      reservoirPush(trainByPhase[ph], seen, maxTrainRows, { x: Float32Array.from(row.x), y: row.y, w: row.w }, trainRng);
+    }
+  }
+}
+const filesLoaded = trainFilesLoaded + valFilesLoaded;
 
 const totalTrain = TRAIN_PHASES.reduce((s, p) => s + trainByPhase[p].length, 0);
 if (!totalTrain) {
@@ -196,7 +273,7 @@ const meanValLoss = valCount ? valLossSum / valCount : meanTrainLoss;
 const meanValAcc = valCount ? valAccSum / valCount : 0;
 
 meta.steps += steps;
-meta.recordsSeen = filesLoaded;
+meta.recordsSeen = files.length;
 meta.samplesSeen = totalTrain + TRAIN_PHASES.reduce((s, p) => s + valByPhase[p].length, 0);
 meta.valLoss = Math.round(meanValLoss * 1e5) / 1e5;
 meta.valTop1Acc = Math.round(meanValAcc * 1e4) / 1e4;
