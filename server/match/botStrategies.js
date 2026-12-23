@@ -15,6 +15,7 @@ import { SURROGATE_TACTICS } from './botTacticsSurrogate.js';
 import { DP_TACTICS } from './botTacticsDp.js';
 import { RECIPE_TACTICS } from './botTacticsRecipes.js';
 import { COMP_ROUTER_TACTICS } from './botCompRouter.js';
+import { COMBO_TACTICS } from './botTacticsCombos.js';
 import { bindProfileModels } from './ml/modelRegistry.js';
 import { defineProfile } from './botTactics.js';
 
@@ -25,7 +26,7 @@ export const BOT_STRATEGIES = createBotRegistry([...(llmIntegrationEnabledNow &&
 /** (fork) Every defined tactic by id: profiles given as data name their tactics by these. */
 export const TACTICS = Object.freeze(Object.fromEntries([
   ...BASIC_TACTICS, ...LEGACY_TACTICS, ...EVO_TACTICS, ...PLAN_TACTICS, ...DIY_TACTICS,
-  ...INFINITE_TACTICS, ...EXPLORE_TACTICS, ...SURROGATE_TACTICS, ...DP_TACTICS, ...RECIPE_TACTICS, ...COMP_ROUTER_TACTICS,
+  ...INFINITE_TACTICS, ...EXPLORE_TACTICS, ...SURROGATE_TACTICS, ...DP_TACTICS, ...RECIPE_TACTICS, ...COMP_ROUTER_TACTICS, ...COMBO_TACTICS,
 ].map((t) => [t.id, t])));
 
 /**

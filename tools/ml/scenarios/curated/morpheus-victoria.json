@@ -1,0 +1,26 @@
+{
+  "id": "morpheus-victoria",
+  "diy": [
+    {
+      "tier": 5,
+      "index": 0,
+      "charId": "char_4152_morphs",
+      "skillIndex": 2,
+      "uniEquipId": "uniequip_002_morphs"
+    }
+  ],
+  "gifts": [
+    {
+      "round": 7,
+      "diy": 0
+    },
+    {
+      "round": 7,
+      "chess": "chess_char_6_07_a"
+    },
+    {
+      "round": 7,
+      "chess": "chess_char_5_08_a"
+    }
+  ]
+}

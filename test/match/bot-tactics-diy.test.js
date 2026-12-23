@@ -9,6 +9,7 @@ import { profileOf, resolveParams } from '../../server/match/botTactics.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DIY_PICKS, FIELD_PICKS, DIY_CHOICES, fieldPicks, isomorphCustomOps } from '../../server/match/botTacticsDiy.js';
+import { equipComboItems, COMBO_ISOMORPH } from '../../server/match/botTacticsCombos.js';
 import { pieceBonds } from '../../server/match/bondsMeta.js';
 import { parseScenario } from '../../tools/scenario.mjs';
 import { ROOM_BOTS } from '../../shared/botProfiles.js';
@@ -137,4 +138,31 @@ test('isomorph gift scenarios under tools/ml/scenarios pass parseScenario', () =
     assert.ok(sc.gifts.length >= 3, `${name} must have gifts`);
     if (name.startsWith('isomorph-')) assert.equal(sc.diy.length, 2, `${name} must configure 2 diy picks`);
   }
+  const manifest = JSON.parse(fs.readFileSync(path.resolve('tools/ml/scenarios/curated/manifest.json'), 'utf8'));
+  assert.equal(manifest.count, 51, 'must have all 51 curated scenarios');
+  for (const entry of manifest.scenarios) {
+    const raw = fs.readFileSync(path.resolve('tools/ml/scenarios/curated', entry.file), 'utf8');
+    const sc = parseScenario(raw, gd);
+    assert.ok(sc.gifts.length >= 2, `${entry.file} must have gifts`);
+  }
+});
+
+test('equipComboItems equips Raid Grenade + Isomorph onto Degenbrecher and cloning items onto Muelsyse', () => {
+  assert.equal(TACTICS['combo-isomorph'], COMBO_ISOMORPH);
+  const h = soloBot({ botStrategy: 'legacy', seed: 29 });
+  try {
+    h.start();
+    h.toPrep(5);
+    const ps = h.m.order[0];
+    const degen = give(h.m, ps, 'chess_char_6_19_a', 'hand');
+    const muel = give(h.m, ps, 'chess_char_6_11_a', 'hand');
+    giveItem(h.m, ps, 'chess_item_3_11_e_a', 'hand'); // 突袭手雷 (raidShip)
+    giveItem(h.m, ps, 'chess_item_6_09_e_a', 'hand'); // 变形同构体
+    const comm = giveItem(h.m, ps, 'chess_item_2_06_e_a', 'hand'); // 简易通讯机
+    const n = equipComboItems(h.m, ps);
+    assert.ok(n >= 2, `expected >= 2 combo equips (degen + muel), got ${n}`);
+    assert.ok(pieceBonds(ps.gd, degen, h.m.rules).includes('raidShip'), 'Degenbrecher must gain raidShip');
+    assert.ok(!ps.hand.some((x) => x && x.uid === comm.uid), 'Muelsyse must consume/equip Simple Communicator');
+    void muel;
+  } finally { h.m.dispose(); }
 });
