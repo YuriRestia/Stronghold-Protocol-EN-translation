@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { getData } from '../../server/data.js';
+import { GameData } from '../../server/match/gamedata.js';
 import { extractDpRowsFromRecord } from '../../server/match/ml/dpFeatures.js';
 import { createAdamState, fitNorm, mlpTrainBatch, mlpForward, roundMlpWeights } from '../../server/match/ml/mlp.js';
 import { createDpBundle } from './dp-init.mjs';
@@ -71,7 +72,7 @@ if (!includeFastForward && opt.config && fs.existsSync(String(opt.config))) {
 }
 
 const QUIET = { warn() {}, error() {}, info() {} };
-const gd = getData({ log: QUIET });
+const gd = new GameData(getData({ log: QUIET }));
 const size = String(opt.size || 'medium');
 
 const inPath = opt.in && opt.in !== 'none' && fs.existsSync(String(opt.in)) ? String(opt.in) : null;
@@ -92,7 +93,7 @@ let filesLoaded = 0;
 
 for (const file of files) {
   const stem = path.basename(file, '.json.gz');
-  const cacheFile = cacheDir ? path.join(cacheDir, `${stem}.v3.json`) : null;
+  const cacheFile = cacheDir ? path.join(cacheDir, `${stem}.v4.json`) : null;
   let cached = null;
   if (cacheFile && fs.existsSync(cacheFile)) {
     try { cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch { cached = null; }
@@ -136,6 +137,8 @@ let lossTerms = 0;
 let valLossSum = 0;
 let valAccSum = 0;
 let valCount = 0;
+let buyValAcc = null;
+let levelValAcc = null;
 
 for (const ph of TRAIN_PHASES) {
   const rows = trainByPhase[ph];
@@ -162,12 +165,13 @@ for (const ph of TRAIN_PHASES) {
   roundMlpWeights(head);
 
   const vRows = valByPhase[ph].length ? valByPhase[ph] : rows.slice(0, Math.min(300, rows.length));
+  let phValAcc = 0;
   for (const r of vRows) {
     const logits = mlpForward(head, r.x);
     if (isReg) {
       const diff = logits[0] - r.y[0];
       valLossSum += 0.5 * diff * diff;
-      if ((logits[0] >= 0.5) === (r.y[0] >= 0.5)) valAccSum++;
+      if ((logits[0] >= 0.5) === (r.y[0] >= 0.5)) { valAccSum++; phValAcc++; }
       valCount++;
       continue;
     }
@@ -180,9 +184,11 @@ for (const ph of TRAIN_PHASES) {
     for (let o = 0; o < logits.length; o++) sumE += Math.exp(Math.max(-30, Math.min(30, logits[o] - maxL)));
     const pT = Math.max(1e-7, Math.exp(Math.max(-30, Math.min(30, logits[r.y] - maxL))) / sumE);
     valLossSum += -Math.log(pT);
-    if (best === r.y) valAccSum++;
+    if (best === r.y) { valAccSum++; phValAcc++; }
     valCount++;
   }
+  if (ph === 'buy' && vRows.length) buyValAcc = phValAcc / vRows.length;
+  if (ph === 'level' && vRows.length) levelValAcc = phValAcc / vRows.length;
 }
 
 const meanTrainLoss = lossTerms ? totalLoss / lossTerms : 0;
@@ -249,4 +255,6 @@ if (opt.snapshots) {
   }
 }
 
-console.log(`dp-train (${size} step=${meta.steps} includeFF=${includeFastForward}): files=${filesLoaded} train=${totalTrain} val=${valCount} trainLoss=${meanTrainLoss.toFixed(4)} valLoss=${meanValLoss.toFixed(4)} valAcc=${(100 * meanValAcc).toFixed(1)}%`);
+const buyStr = buyValAcc == null ? '' : ` buyAcc=${(100 * buyValAcc).toFixed(1)}%`;
+const lvlStr = levelValAcc == null ? '' : ` levelAcc=${(100 * levelValAcc).toFixed(1)}%`;
+console.log(`dp-train (${size} step=${meta.steps} includeFF=${includeFastForward}): files=${filesLoaded} train=${totalTrain} val=${valCount} trainLoss=${meanTrainLoss.toFixed(4)} valLoss=${meanValLoss.toFixed(4)} valAcc=${(100 * meanValAcc).toFixed(1)}%${buyStr}${lvlStr}`);

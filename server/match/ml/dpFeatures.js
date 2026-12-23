@@ -25,6 +25,9 @@ const getItem = (gd, id) => (typeof gd?.item === 'function' ? gd.item(id) : gd?.
 const getBand = (gd, id) => (typeof gd?.band === 'function' ? gd.band(id) : gd?.bands?.[id] ?? null);
 const isGoldenId = (gd, id) => (typeof gd?.isGolden === 'function' ? gd.isGolden(id) : !!getChess(gd, id)?.isGolden);
 const baseIdOf = (gd, id) => (typeof gd?.baseIdOf === 'function' ? gd.baseIdOf(id) : (getChess(gd, id)?.baseId || id));
+const priceOfChess = (gd, id) => (typeof gd?.chessPrice === 'function' ? gd.chessPrice(id) : (getChess(gd, id)?.price ?? getChess(gd, id)?.tier ?? 2));
+const upgradePriceOf = (gd, level) => (typeof gd?.upgradeBase === 'function' ? (gd.upgradeBase(level) ?? 0) : 0);
+const leftoverBands = (gd) => (Array.isArray(gd?.leftoverKeptBands) ? gd.leftoverKeptBands : []);
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 
 /**
@@ -267,12 +270,15 @@ export function extractDpRowsFromRecord(rec, gd) {
   const seatMeta = new Map((rec.seats || []).map((s) => [s.seat, s]));
   const winBonus = rec.result?.victory ? 1.0 : -0.4 + 0.05 * (rec.result?.roundsPassed || 0);
 
+  const refreshPrice = gd?.refreshPrice ?? 1;
+  const maxShopLevel = gd?.maxShopLevel || 6;
+  const deployCap = gd?.deployCap || 8;
+  const keptBands = leftoverBands(gd);
+
   const openShop = new Map();
-  const buysRound = new Map();
-  const refRound = new Map();
-  const sellsRound = new Map();
   const didInRound = new Map(); // `${seat}:${r}` -> Set('level'|'freeze'|'sell'|'equip')
   const seenSeatRounds = new Set();
+  const roundStartSv = new Map();
 
   // Pre-compute net prep spend per (seat, r) so offline curFunds mirrors live prep funds
   const netSpend = new Map();
@@ -281,55 +287,60 @@ export function extractDpRowsFromRecord(rec, gd) {
     const r = a.r || 1;
     if (!seat || r < 1) continue;
     const key = `${seat}:${r}`;
-    if (a.a === 'buy') netSpend.set(key, (netSpend.get(key) || 0) + (a.price || 2));
-    else if (a.a === 'refresh') netSpend.set(key, (netSpend.get(key) || 0) + 1);
-    else if (a.a === 'sell') netSpend.set(key, (netSpend.get(key) || 0) - (a.price || 1));
-    else if (a.a === 'levelUp') netSpend.set(key, (netSpend.get(key) || 0) + (a.price || 4));
+    if (a.a === 'buy') netSpend.set(key, (netSpend.get(key) || 0) + (Number.isFinite(a.price) ? a.price : priceOfChess(gd, a.id)));
+    else if (a.a === 'refresh') netSpend.set(key, (netSpend.get(key) || 0) + (a.free ? 0 : (Number.isFinite(a.price) ? a.price : refreshPrice)));
+    else if (a.a === 'sell') netSpend.set(key, (netSpend.get(key) || 0) - (Number.isFinite(a.price) ? a.price : (getChess(gd, a.id)?.sellPrice ?? 1)));
+    else if (a.a === 'levelUp') netSpend.set(key, (netSpend.get(key) || 0) + (Number.isFinite(a.price) ? a.price : Math.max(0, upgradePriceOf(gd, Math.max(1, (a.to || 2) - 1)))));
   }
 
-  const seatRoundState = new Map(); // seat -> { r, funds }
-  const getFunds = (seat, r) => {
-    const cur = seatRoundState.get(seat);
-    if (!cur || cur.r !== r) {
-      const endFunds = roundByR.get(r)?.[seat]?.funds ?? 0;
-      const init = Math.max(0, endFunds + (netSpend.get(`${seat}:${r}`) || 0));
-      seatRoundState.set(seat, { r, funds: init });
-      return init;
-    }
-    return cur.funds;
-  };
-  const addFunds = (seat, r, delta) => {
-    const cur = getFunds(seat, r);
-    seatRoundState.set(seat, { r, funds: Math.max(0, cur + delta) });
-  };
+  const seatState = new Map();
 
-  const makeStateVec = (seat, r) => {
-    const snap = roundByR.get(r - 1)?.[seat] || roundByR.get(r)?.[seat] || {};
-    const curFunds = getFunds(seat, r);
+  const makeStateVecFrom = (st, r) => {
+    const prevSnap = roundByR.get(r - 1)?.[st.seat] || {};
+    const curSnap = roundByR.get(r)?.[st.seat] || {};
+    let pairs = 0;
+    for (const cnt of st.ownedCounts.values()) if (cnt >= 2) pairs++;
+    let topBondCount = 0;
+    for (const b of prevSnap.bonds || []) if (b && (b.count || 0) > topBondCount) topBondCount = b.count || 0;
+
     const s = new Array(DP_STATE_DIM).fill(0);
     s[0] = (r || 1) / 15;
-    s[1] = (snap.lp ?? 35) / 45;
-    s[2] = clamp(curFunds / 20, 0, 3);
-    s[3] = (snap.level ?? 1) / 6;
-    s[5] = 0.5; // matches live refPrice / 2 (1 / 2)
-    s[8] = (snap.deployed ?? 0) / 8;
-    s[9] = 1;
-    s[13] = clamp((snap.value ?? 0) / 60, 0, 3);
-    s[14] = (snap.elites ?? 0) / 8;
-    s[15] = (snap.items ?? 0) / 12;
-    s[18] = clamp((snap.layers ?? 0) / 300, 0, 3);
-    s[19] = (snap.bonds?.length ?? 0) / 6;
+    s[1] = (st.prevLp ?? curSnap.lp ?? 35) / 45;
+    s[2] = clamp(st.funds / 20, 0, 3);
+    s[3] = st.level / 6;
+    s[4] = Math.max(0, st.upPrice) / 15;
+    s[5] = refreshPrice / 2;
+    s[6] = 0;
+    s[7] = st.frozen ? 1 : 0;
+    s[8] = st.deployed / 8;
+    s[9] = deployCap / 8;
+    s[10] = Math.min(10, st.handCount) / 10;
+    s[11] = st.handCount < 10 ? 1 : 0;
+    s[12] = 0;
+    s[13] = clamp(st.boardVal / 60, 0, 3);
+    s[14] = st.elites / 8;
+    s[15] = st.itemsHeld / 12;
+    s[16] = pairs / 4;
+    s[17] = topBondCount / 9;
+    s[18] = clamp((prevSnap.layers ?? 0) / 300, 0, 3);
+    s[19] = (prevSnap.bonds?.length ?? 0) / 6;
     s[20] = rec.mode === 'solo' ? 1 : 0;
     s[21] = r + 1 >= (rec.bossRound || 14) ? 1 : 0;
-    s[24] = Math.min(10, buysRound.get(`${seat}:${r}`) || 0) / 10;
-    s[25] = Math.min(10, refRound.get(`${seat}:${r}`) || 0) / 10;
-    s[26] = Math.min(10, sellsRound.get(`${seat}:${r}`) || 0) / 10;
+    s[22] = st.prev2Lp != null && st.prevLp != null ? Math.min(10, Math.max(0, st.prev2Lp - st.prevLp)) / 10 : 0;
+    s[23] = st.prev2Lp != null && st.prevLp != null && st.prev2Lp <= st.prevLp ? 1 : 0;
+    s[24] = Math.min(10, st.buys) / 10;
+    s[25] = Math.min(10, st.refreshes) / 10;
+    s[26] = Math.min(10, st.sells) / 10;
+    s[27] = st.funds >= st.upPrice && st.level < maxShopLevel ? 1 : 0;
+    s[28] = st.funds >= refreshPrice ? 1 : 0;
+    s[29] = 0;
+    s[30] = keptBands.includes(st.bandId) ? 1 : 0;
+    s[31] = st.handCount > 0 && st.deployed < deployCap ? 1 : 0;
     return s;
   };
 
-  const buildShopVec = (seat, r, ids) => {
-    const curFunds = getFunds(seat, r);
-    const x = [...makeStateVec(seat, r)];
+  const buildShopVecFrom = (st, r, ids) => {
+    const x = [...makeStateVecFrom(st, r)];
     for (let i = 0; i < DP_SHOP_SLOTS; i++) {
       const id = ids[i];
       if (!id) { x.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0); continue; }
@@ -337,10 +348,91 @@ export function extractDpRowsFromRecord(rec, gd) {
       const ir = cr ? null : getItem(gd, id);
       const isChess = cr ? 1 : 0;
       const tier = (cr?.tier || ir?.tier || 1);
-      const price = cr ? (gd.chessPrice?.(id) ?? tier) : (ir?.price ?? 2);
-      x.push(1, isChess, 1 - isChess, price / 6, price <= curFunds ? 1 : 0, tier / 6, 0, 0, 0, cr?.isDiy ? 1 : 0);
+      const price = cr ? priceOfChess(gd, id) : (ir?.price ?? 2);
+      const base = isChess ? baseIdOf(gd, id) : id;
+      const copies = isChess ? (st.ownedCounts.get(base) || 0) : 0;
+      const bondHit = isChess && (cr?.bonds || []).some((bd) => st.ownedBonds.has(bd)) ? 1 : 0;
+      const merges = isChess && copies >= (cr?.upgradeNum || 3) - 1 ? 1 : 0;
+      x.push(
+        1, isChess, 1 - isChess, price / 6, price <= st.funds ? 1 : 0,
+        tier / 6, bondHit, Math.min(2, copies) / 2, merges, cr?.isDiy ? 1 : 0,
+      );
     }
     return x;
+  };
+
+  const flushOpenShop = (seat) => {
+    const prev = openShop.get(seat);
+    openShop.delete(seat);
+    if (!prev || !prev.ids.some(Boolean)) return;
+    const st = seatState.get(seat);
+    if (!st) return;
+    const px = buildShopVecFrom(st, prev.r, prev.ids);
+    rows.buy.push({ x: px, y: 0, w: prev.w });
+    rows.spend.push({ x: px, y: 0, w: prev.w });
+  };
+
+  const ensureRound = (seat, r) => {
+    const cur = seatState.get(seat);
+    if (cur && cur.r === r) return cur;
+    if (openShop.has(seat) && openShop.get(seat).r < r) {
+      flushOpenShop(seat);
+    }
+    const prevSnap = roundByR.get(r - 1)?.[seat] || {};
+    const curSnap = roundByR.get(r)?.[seat] || {};
+    const prev2Snap = roundByR.get(r - 2)?.[seat] || null;
+    const level = prevSnap.level ?? cur?.level ?? 1;
+    const upPrice = !cur ? upgradePriceOf(gd, level)
+      : cur.level === level ? Math.max(0, cur.upPrice - 1)
+      : upgradePriceOf(gd, level);
+    const funds = Math.max(0, (curSnap.funds ?? 0) + (netSpend.get(`${seat}:${r}`) || 0));
+    const bandId = cur?.bandId || prevSnap.band || curSnap.band || seatMeta.get(seat)?.band || null;
+
+    const ownedCounts = new Map();
+    const ownedBonds = new Set();
+    for (const uidOrId of prevSnap.units || []) {
+      if (!uidOrId) continue;
+      if (!isGoldenId(gd, uidOrId)) {
+        const b = baseIdOf(gd, uidOrId);
+        ownedCounts.set(b, (ownedCounts.get(b) || 0) + 1);
+      }
+      for (const bd of getChess(gd, uidOrId)?.bonds || []) ownedBonds.add(bd);
+    }
+
+    const st = {
+      seat,
+      r,
+      funds,
+      level,
+      upPrice,
+      frozen: false,
+      bandId,
+      buys: 0,
+      refreshes: 0,
+      sells: 0,
+      ownedCounts,
+      ownedBonds,
+      deployed: prevSnap.deployed ?? (prevSnap.units?.length ?? 0),
+      boardVal: prevSnap.value ?? 0,
+      elites: prevSnap.elites ?? 0,
+      itemsHeld: prevSnap.items ?? 0,
+      handCount: 0,
+      prevLp: prevSnap.lp ?? null,
+      prev2Lp: prev2Snap?.lp ?? null,
+    };
+    seatState.set(seat, st);
+    roundStartSv.set(`${seat}:${r}`, makeStateVecFrom(st, r));
+    return st;
+  };
+
+  const addOwnedChess = (st, id) => {
+    const cr = getChess(gd, id);
+    if (!cr) return;
+    if (!isGoldenId(gd, id)) {
+      const b = baseIdOf(gd, id);
+      st.ownedCounts.set(b, (st.ownedCounts.get(b) || 0) + 1);
+    }
+    for (const bd of cr.bonds || []) st.ownedBonds.add(bd);
   };
 
   const advFor = (seat, r) => {
@@ -361,14 +453,16 @@ export function extractDpRowsFromRecord(rec, gd) {
     const seat = a.s;
     if (!seat) continue;
     const r = a.r || 1;
-    const st = seatMeta.get(seat);
-    if (!st) continue;
-    if (r >= 1) seenSeatRounds.add(`${seat}:${r}`);
-    const sv = makeStateVec(seat, r);
+    const meta = seatMeta.get(seat);
+    if (!meta) continue;
+    if (a.r >= 1) seenSeatRounds.add(`${seat}:${r}`);
+    const st = ensureRound(seat, r);
+    const sv = makeStateVecFrom(st, r);
     const adv = advFor(seat, r);
     const w = clamp(1.0 + 0.5 * adv, 0.25, 3.0);
 
     if (a.a === 'band' && a.id) {
+      st.bandId = a.id;
       rows.band.push({ x: extractBandCandidate(sv, gd, a.id), y: [clamp(0.5 + 0.35 * adv, 0, 1)], w });
     } else if (a.a === 'card' && a.id) {
       rows.card.push({ x: extractCardCandidate(sv, gd, { id: a.id, kind: a.kind, enemyKey: a.enemyKey }), y: [clamp(0.5 + 0.35 * adv, 0, 1)], w });
@@ -377,52 +471,75 @@ export function extractDpRowsFromRecord(rec, gd) {
       if (slotId) {
         const isChess = !!getChess(gd, slotId);
         rows.offer.push({ x: extractOfferCandidate(sv, gd, { id: slotId, kind: isChess ? 'chess' : 'item' }), y: [clamp(0.5 + 0.35 * adv, 0, 1)], w });
+        if (isChess) addOwnedChess(st, slotId);
       }
+    } else if (a.a === 'gain' && a.id) {
+      if (getChess(gd, a.id)) addOwnedChess(st, a.id);
+      else if (getItem(gd, a.id)) st.itemsHeld++;
     } else if (a.a === 'shop') {
-      const prev = openShop.get(seat);
-      if (prev && prev.ids.some(Boolean)) {
-        const px = buildShopVec(seat, prev.r, prev.ids);
-        rows.buy.push({ x: px, y: 0, w: prev.w });
-        rows.spend.push({ x: px, y: 0, w: prev.w });
-      }
+      if (openShop.has(seat)) flushOpenShop(seat);
+      if (Number.isInteger(a.lvl)) st.level = a.lvl;
       openShop.set(seat, { ids: [...(a.ids || [])], r, w });
     } else if (a.a === 'buy') {
-      buysRound.set(`${seat}:${r}`, (buysRound.get(`${seat}:${r}`) || 0) + 1);
       const cur = openShop.get(seat);
       if (cur) {
         const slotIdx = Number.isInteger(a.slot) ? a.slot : cur.ids.indexOf(a.id);
         if (slotIdx >= 0 && slotIdx < DP_SHOP_SLOTS) {
-          const x = buildShopVec(seat, r, cur.ids);
+          const x = buildShopVecFrom(st, r, cur.ids);
           rows.buy.push({ x, y: 1 + slotIdx, w });
           rows.spend.push({ x, y: 1 + slotIdx, w });
           cur.ids[slotIdx] = null;
         }
       }
-      addFunds(seat, r, -(a.price || 2));
+      const buyCost = Number.isFinite(a.price) ? a.price : priceOfChess(gd, a.id);
+      st.funds = Math.max(0, st.funds - buyCost);
+      st.buys++;
+      st.handCount++;
+      if (a.id && getChess(gd, a.id)) {
+        addOwnedChess(st, a.id);
+        st.boardVal += priceOfChess(gd, a.id);
+        if (st.deployed < deployCap) st.deployed++;
+      } else if (a.id && getItem(gd, a.id)) {
+        st.itemsHeld++;
+      }
     } else if (a.a === 'refresh') {
-      refRound.set(`${seat}:${r}`, (refRound.get(`${seat}:${r}`) || 0) + 1);
       const cur = openShop.get(seat);
       if (cur) {
-        const x = buildShopVec(seat, r, cur.ids);
+        const x = buildShopVecFrom(st, r, cur.ids);
         rows.buy.push({ x, y: 6, w });
         rows.spend.push({ x, y: 6, w });
         openShop.delete(seat);
       }
-      addFunds(seat, r, -1);
+      const refCost = a.free ? 0 : (Number.isFinite(a.price) ? a.price : refreshPrice);
+      st.funds = Math.max(0, st.funds - refCost);
+      st.refreshes++;
+      st.frozen = false;
     } else if (a.a === 'levelUp') {
       markDid(seat, r, 'level');
       rows.level.push({ x: sv, y: 1, w });
-      addFunds(seat, r, -(a.price || 4));
+      const lvlPrice = Number.isFinite(a.price) ? a.price : Math.max(0, st.upPrice);
+      st.funds = Math.max(0, st.funds - lvlPrice);
+      st.level = a.to || (st.level + 1);
+      st.upPrice = upgradePriceOf(gd, st.level);
     } else if (a.a === 'freeze') {
       markDid(seat, r, 'freeze');
       rows.freeze.push({ x: [...sv, 0, 0, 0, 0], y: 1, w });
+      st.frozen = a.on !== false;
     } else if (a.a === 'sell') {
       markDid(seat, r, 'sell');
-      sellsRound.set(`${seat}:${r}`, (sellsRound.get(`${seat}:${r}`) || 0) + 1);
+      st.sells++;
       const sx = [...sv];
       for (let i = 0; i < DP_HAND_SLOTS; i++) sx.push(i === 0 ? 1 : 0, i === 0 ? 1 : 0, 0.3, 0, 0, 0, 0);
       rows.sell.push({ x: sx, y: 1, w });
-      addFunds(seat, r, a.price || 1);
+      const sellGain = Number.isFinite(a.price) ? a.price : (getChess(gd, a.id)?.sellPrice ?? 1);
+      st.funds = Math.max(0, st.funds + sellGain);
+      if (st.handCount > 0) st.handCount--;
+      if (a.id && getChess(gd, a.id) && !isGoldenId(gd, a.id)) {
+        const b = baseIdOf(gd, a.id);
+        const prevCnt = st.ownedCounts.get(b) || 0;
+        if (prevCnt > 1) st.ownedCounts.set(b, prevCnt - 1);
+        else st.ownedCounts.delete(b);
+      }
     } else if (a.a === 'equip') {
       markDid(seat, r, 'equip');
       const ex = [...sv, 1, 0.5, 1, 0, 0, 0];
@@ -430,17 +547,15 @@ export function extractDpRowsFromRecord(rec, gd) {
       rows.equip.push({ x: ex, y: 1, w });
     }
   }
-  for (const [seat, prev] of openShop) {
-    if (!prev.ids.some(Boolean)) continue;
-    const px = buildShopVec(seat, prev.r, prev.ids);
-    rows.buy.push({ x: px, y: 0, w: prev.w });
-    rows.spend.push({ x: px, y: 0, w: prev.w });
+  for (const seat of [...openShop.keys()]) {
+    flushOpenShop(seat);
   }
   // Balance with explicit `y = 0` (pass) negatives for rounds where those actions did not occur
   for (const sr of seenSeatRounds) {
     const [seat, rStr] = sr.split(':');
     const r = Number(rStr);
-    const sv = makeStateVec(seat, r);
+    const sv = roundStartSv.get(sr);
+    if (!sv) continue;
     const w = weightFor(seat, r);
     const did = didInRound.get(sr);
     if (!did?.has('level')) rows.level.push({ x: sv, y: 0, w });

@@ -31,6 +31,42 @@ function pickAction(head, input, forbidden) {
   return best < 0 ? 0 : best;
 }
 
+function detExpNeg(z) {
+  const c = z < -16 ? -16 : z > 0 ? 0 : z;
+  let v = 1 + c / 256;
+  for (let k = 0; k < 8; k++) v *= v;
+  return v;
+}
+
+/**
+ * Grouped shop action selection: sums probability mass across the 5 buy slots (1..5) before
+ * comparing against `pass` (0) and `refresh` (6), preventing 5-way argmax dilution against `pass`.
+ */
+function pickShopAction(head, input, forbidden) {
+  if (!head) return 0;
+  const logits = mlpForward(head, input);
+  let maxL = -Infinity;
+  for (let i = 0; i < logits.length; i++) {
+    if (!forbidden.has(i) && logits[i] > maxL) maxL = logits[i];
+  }
+  if (!Number.isFinite(maxL)) return 0;
+
+  const pPass = forbidden.has(0) ? 0 : detExpNeg(logits[0] - maxL);
+  let pBuy = 0;
+  let bestBuy = 0;
+  let bestBuyL = -Infinity;
+  for (let i = 1; i <= DP_SHOP_SLOTS && i < logits.length; i++) {
+    if (forbidden.has(i)) continue;
+    pBuy += detExpNeg(logits[i] - maxL);
+    if (logits[i] > bestBuyL) { bestBuyL = logits[i]; bestBuy = i; }
+  }
+  const pRefresh = logits.length > 6 && !forbidden.has(6) ? detExpNeg(logits[6] - maxL) : 0;
+
+  if (pPass >= pBuy && pPass >= pRefresh) return 0;
+  if (pRefresh >= pBuy && !forbidden.has(6)) return 6;
+  return bestBuy;
+}
+
 function scoreCandidates(head, candidates) {
   if (!head || !candidates.length) return 0;
   let bestIdx = 0;
@@ -194,7 +230,7 @@ export const DP_BUY = defineTactic({
       if (opts?.fillOnly) return undefined;
       const head = getModel(p.modelKey)?.heads?.buy ?? null;
       yield* runGuardLoopGen(40, 3, (forbidden) => {
-        const act = pickAction(head, extractBuyInput(m, ps), forbidden);
+        const act = pickShopAction(head, extractBuyInput(m, ps), forbidden);
         const res = executeBuyAction(ps, act);
         if (res === 'invalid') forbidden.add(act);
         return res;
@@ -247,7 +283,7 @@ export const DP_SPEND = defineTactic({
       const bundle = getModel(p.modelKey);
       const head = bundle?.heads?.spend ?? bundle?.heads?.buy ?? null;
       runGuardLoop(8, 3, (forbidden) => {
-        const act = pickAction(head, extractBuyInput(m, ps), forbidden);
+        const act = pickShopAction(head, extractBuyInput(m, ps), forbidden);
         const res = executeBuyAction(ps, act);
         if (res === 'invalid') forbidden.add(act);
         return res;
