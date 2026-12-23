@@ -22,7 +22,7 @@ function parseArgs(argv) {
   return opt;
 }
 
-const PRESET_SIZES = { small: [32, 16], medium: [64, 32], large: [128, 64] };
+const PRESET_SIZES = { small: [32, 16], medium: [64, 32], large: [128, 64], xlarge: [192, 96] };
 
 function collectGz(dirs) {
   const out = [];
@@ -231,17 +231,15 @@ if (opt.best) {
 if (opt['global-best']) {
   const gbPath = path.resolve(String(opt['global-best']));
   let prevGb = Infinity;
-  let prevSize = size;
   let prevValSamples = 0;
   if (fs.existsSync(gbPath)) {
     try {
       const gb = JSON.parse(fs.readFileSync(gbPath, 'utf8'));
       prevGb = gb.trainMeta?.valLoss ?? Infinity;
-      prevSize = gb.size ?? size;
       prevValSamples = gb.trainMeta?.history?.at(-1)?.valSamples ?? 0;
     } catch {}
   }
-  if (meta.valLoss <= prevGb || prevSize === size || evalRows.length > prevValSamples * 1.25 || !fs.existsSync(gbPath)) {
+  if (meta.valLoss <= prevGb || evalRows.length > prevValSamples * 1.25 || !fs.existsSync(gbPath)) {
     writeAtomic(gbPath, model);
   }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // (fork) rlbot #197: initialize a deterministic Battle Surrogate MLP checkpoint.
-//   node tools/ml/surrogate-init.mjs --size small|medium|large --out FILE [--seed 42] [--hidden 64,32]
+//   node tools/ml/surrogate-init.mjs --size small|medium|large|xlarge --out FILE [--seed 42] [--hidden 64,32]
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,6 +11,7 @@ const PRESET_SIZES = {
   small: [32, 16],
   medium: [64, 32],
   large: [128, 64],
+  xlarge: [192, 96],
 };
 
 function parseArgs(argv) {

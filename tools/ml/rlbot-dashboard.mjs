@@ -36,7 +36,7 @@ function lineSvg(title, seriesList, yLabel = 'Loss') {
   const minY = Math.min(0, ...allPts.map((p) => p.y));
   const sx = (x) => padL + ((x - minX) / (maxX - minX)) * (w - padL - padR);
   const sy = (y) => h - padB - ((y - minY) / Math.max(1e-6, maxY - minY)) * (h - padT - padB);
-  const colors = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#d97706', '#0891b2'];
+  const colors = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#d97706', '#0891b2', '#be185d', '#4f46e5'];
   const paths = seriesList.map((s, idx) => {
     const d = s.pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');
     const c = colors[idx % colors.length];
@@ -54,7 +54,7 @@ function lineSvg(title, seriesList, yLabel = 'Loss') {
     </svg></div>`;
 }
 
-const sizes = ['small', 'medium', 'large'];
+const sizes = ['small', 'medium', 'large', 'xlarge'];
 const surrSeries = [];
 for (const sz of sizes) {
   const m = readJson(`compute/out/rlbot-models/surrogate/${sz}-latest.json`);

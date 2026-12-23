@@ -311,17 +311,15 @@ if (opt.best) {
 if (opt['global-best']) {
   const gbPath = path.resolve(String(opt['global-best']));
   let prevGb = Infinity;
-  let prevSize = size;
   let prevValSamples = 0;
   if (fs.existsSync(gbPath)) {
     try {
       const gb = JSON.parse(fs.readFileSync(gbPath, 'utf8'));
       prevGb = gb.trainMeta?.valLoss ?? Infinity;
-      prevSize = gb.size ?? size;
       prevValSamples = gb.trainMeta?.history?.at(-1)?.valSamples ?? 0;
     } catch {}
   }
-  if (meta.valLoss <= prevGb || prevSize === size || valCount > prevValSamples * 1.25 || !fs.existsSync(gbPath)) writeAtomic(gbPath, bundle);
+  if (meta.valLoss <= prevGb || valCount > prevValSamples * 1.25 || !fs.existsSync(gbPath)) writeAtomic(gbPath, bundle);
 }
 
 if (opt.snapshots) {

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // (fork) rlbot #197: initialize a multi-head Decision-Point MLP bundle checkpoint.
-//   node tools/ml/dp-init.mjs --size small|medium|large --out FILE [--seed 42]
+//   node tools/ml/dp-init.mjs --size small|medium|large|xlarge --out FILE [--seed 42]
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { initMlp } from '../../server/match/ml/mlp.js';
 import { DP_HEAD_SPECS } from '../../server/match/ml/dpFeatures.js';
 
-const PRESET_SIZES = { small: [32, 16], medium: [64, 32], large: [128, 64] };
+const PRESET_SIZES = { small: [32, 16], medium: [64, 32], large: [128, 64], xlarge: [192, 96] };
 
 function parseArgs(argv) {
   const opt = { size: 'medium', seed: 42 };
