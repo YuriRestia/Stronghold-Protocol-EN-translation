@@ -18,7 +18,7 @@ import { frontOf } from '../sim/dir.js';
 import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
 import { isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
-import { copyFrontOperators, grantedBases, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
+import { classifyEngineRole, copyFrontOperators, grantedBases, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
 
 const DIR_ORDER = Object.freeze(['UP', 'DOWN', 'RIGHT', 'LEFT']);
 // the most characters of the trace line (bounded diagnostics)
@@ -99,15 +99,39 @@ export function prtsEngineSync(m, ps, ctx = null) {
     });
     const hasPrepEndPrinter = owned.some((p) => {
       const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
-      return !!rec && traitsOf(gd, rec).some(
+      if (!rec) return false;
+      if (classifyEngineRole(gd, rec).isEnginePrinter) return true;
+      return traitsOf(gd, rec).some(
         (t) => t.kind === 'stacks' && t.event === 'prepEnd' && t.counter === 'obtained' && t.inBoard,
       );
     });
+    const hasInBattleStacker = owned.some((p) => {
+      const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
+      if (!rec) return false;
+      const tag = classifyEngineRole(gd, rec);
+      return tag.isInBattle && tag.targetEngineBonds.some((b) => !!ps.bonds?.[b]?.active);
+    });
+    const needsEnginePrinterKeep = (rec) => {
+      const tag = classifyEngineRole(gd, rec);
+      if (!tag.isEnginePrinter) return false;
+      return tag.targetEngineBonds.some((bondId) => {
+        if (!ps.bonds?.[bondId]?.active) return false;
+        const bondRec = typeof gd.bond === 'function' ? gd.bond(bondId) : gd.bonds?.[bondId];
+        const milestones = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+        const topMs = milestones.reduce((mx, ms) => Math.max(mx, Number(ms?.layer ?? 0) || 0), 0) || 150;
+        const curLayers = ps.layers?.[bondId] ?? ps.bonds?.[bondId]?.layers ?? 0;
+        return curLayers < topMs;
+      });
+    };
     for (const p of owned) {
       const base = gd.baseIdOf(p.id);
+      const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
+      const tag = rec ? classifyEngineRole(gd, rec) : null;
       if (hasObtain && retriggerBases.has(base)) addUid(p.uid);
       if (hasPrepStartTrigger && copyStartBases.has(base)) addUid(p.uid);
       if (hasPrepEndPrinter && copyEndBases.has(base)) addUid(p.uid);
+      if (rec && needsEnginePrinterKeep(rec)) addUid(p.uid);
+      if (tag?.isBattleStackDoubler && hasInBattleStacker) addUid(p.uid);
     }
   }
   prtsState(ps).engineKeep = { round: m.round, uids };

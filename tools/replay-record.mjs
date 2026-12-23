@@ -43,6 +43,7 @@ import { SharedBossPool, CreditPool } from '../server/match/finalAssault.js';
 import { bossRiskConfig } from '../server/sim/bossRisk.js';
 import { CC } from '../shared/ruleData.js';
 import { morphBattleOpt } from '../shared/plugins/rules.js';
+import { installRecorder, finishRecord } from '../server/match/records.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
@@ -80,7 +81,20 @@ const refused = (res) => res && typeof res === 'object' && res.error;
  * @param {any} rec a record (readRecord)
  * @param {{ until?: number, bot?: string|null, botNative?: boolean, data?: any, maxSteps?: number }} [opts]
  */
-export function replayRecord(rec, { until = Infinity, bot = null, botNative = false, reseed = null, data = null, maxSteps = 5e6, onBattle = null } = {}) {
+export function replayRecord(rec, {
+  until = Infinity,
+  bot = null,
+  botNative = false,
+  reseed = null,
+  data = null,
+  maxSteps = 5e6,
+  onBattle = null,
+  botRehearsal = undefined,
+  seatStreams = undefined,
+  prtsHyperJudge = undefined,
+  recordOut = null,
+  traceOut = null,
+} = {}) {
   const sched = new VirtualScheduler();
   const pid = (s) => `p_${Number(String(s).slice(1))}`;
   const seats = rec.seats.map((s) => ({
@@ -91,12 +105,18 @@ export function replayRecord(rec, { until = Infinity, bot = null, botNative = fa
   let summary = null;
   const errors = [];
   const log = { info() {}, debug() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ').slice(0, 200)) };
+  const useSeatStreams = seatStreams ?? !!rec.seatStreams;
   const m = new Match({
     roomCode: 'REPLAY', mode: rec.mode, difficulty: rec.difficulty, seats, seed: rec.seed, data: data ?? getData({ log }), log,
     scheduler: sched, lobbyRules: rec.lobbyRules ?? {}, ...(rec.rules ? { rules: rec.rules } : {}),
     clientCombat: false, botStrategy: bot || 'legacy', botStrategySeats: {},
+    seatStreams: useSeatStreams,
+    ...(botRehearsal != null ? { botRehearsal } : {}),
+    ...(prtsHyperJudge ? { prtsHyperJudge } : {}),
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
+  if (recordOut) installRecorder(m, { detail: true });
+  if (traceOut) m._prtsTrace = [];
   if (typeof onBattle === 'function') {
     const origNewBattle = m.newBattle.bind(m);
     m.newBattle = (opts, meta) => {
@@ -260,6 +280,38 @@ export function replayRecord(rec, { until = Infinity, bot = null, botNative = fa
   if (summary || bot || !Number.isFinite(until)) {
     out.result = summary ? { victory: !!summary.victory, roundsPassed: summary.roundsPassed ?? 0, teamLp: summary.teamLp ?? null } : null;
     out.recordResult = rec.result ?? null;
+  }
+  if (recordOut) {
+    fs.mkdirSync(path.dirname(path.resolve(recordOut)), { recursive: true });
+    const full = finishRecord(m, summary);
+    const buf = Buffer.from(JSON.stringify(full), 'utf8');
+    fs.writeFileSync(recordOut, recordOut.endsWith('.gz') ? zlib.gzipSync(buf) : buf);
+  }
+  if (traceOut && Array.isArray(m._prtsTrace)) {
+    fs.mkdirSync(path.dirname(path.resolve(traceOut)), { recursive: true });
+    const lines = [
+      JSON.stringify({
+        kind: 'header',
+        seed: m.seed,
+        mode: rec.mode,
+        difficulty: rec.difficulty,
+        bot: bot || 'legacy',
+        handoverFrom: out.botFrom ?? null,
+        botRehearsal: m.botRehearsal ?? null,
+        seatStreams: !!m.seatStreams,
+        prtsHyperJudge: m.prtsHyperJudge ?? null,
+      }),
+      ...m._prtsTrace.map((e) => JSON.stringify(e)),
+      JSON.stringify({
+        kind: 'end',
+        partial: !summary,
+        victory: !!summary?.victory,
+        roundsPassed: summary?.roundsPassed ?? 0,
+        traceEntries: m._prtsTrace.length,
+      }),
+    ];
+    const buf = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+    fs.writeFileSync(traceOut, traceOut.endsWith('.gz') ? zlib.gzipSync(buf) : buf);
   }
   m.dispose?.();
   return out;
@@ -624,15 +676,31 @@ async function main() {
   const until = flag('--until');
   const bot = flag('--bot');
   const reseed = flag('--reseed');
+  const rehearsalRaw = flag('--rehearsal');
+  const prtsHyperJudge = flag('--prts-hyper-judge');
+  const recordOut = flag('--record-out');
+  const traceOut = flag('--trace-out');
+  const seatStreams = args.includes('--seat-streams');
+  if (seatStreams) args.splice(args.indexOf('--seat-streams'), 1);
   const native = args.includes('--native');
   if (native) args.splice(args.indexOf('--native'), 1);
   const [file] = args;
   if (!file) {
-    console.error('usage: node tools/replay-record.mjs FILE [--until R] [--bot ID] [--native] [--reseed S] [--json]');
+    console.error('usage: node tools/replay-record.mjs FILE [--until R] [--bot ID] [--native] [--reseed S] [--rehearsal N] [--seat-streams] [--prts-hyper-judge J] [--record-out F] [--trace-out F] [--json]');
     process.exit(2);
   }
   const rec = readRecord(file);
-  const out = replayRecord(rec, { until: until != null ? Number(until) : Infinity, bot: bot ?? null, botNative: native, reseed: reseed != null ? Number(reseed) : null });
+  const out = replayRecord(rec, {
+    until: until != null ? Number(until) : Infinity,
+    bot: bot ?? null,
+    botNative: native,
+    reseed: reseed != null ? Number(reseed) : null,
+    botRehearsal: rehearsalRaw != null ? Math.max(0, Math.floor(Number(rehearsalRaw) || 0)) : undefined,
+    seatStreams: seatStreams ? true : undefined,
+    prtsHyperJudge: prtsHyperJudge || undefined,
+    recordOut: recordOut || null,
+    traceOut: traceOut || null,
+  });
   if (json) { console.log(JSON.stringify(out, null, 1)); return; }
   console.log(`${path.basename(file)}: app ${out.app} (this checkout ${out.appNow}), ${rec.mode} ${rec.difficulty}, seed ${rec.seed}`);
   console.log(`replayed ${out.replayed} of ${out.total} actions; as recorded: ${out.checks.shops} shop rolls, ${out.checks.rounds} rounds (LP, level), ${out.checks.battles} battles`);

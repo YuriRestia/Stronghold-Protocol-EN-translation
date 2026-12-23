@@ -102,6 +102,7 @@ import {
   CIVILIGHT_BASE,
   CUSTOM_KEEP_TIER,
   customKeepUids,
+  deckCountingBonds,
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
@@ -1706,6 +1707,149 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
 
   const call = traceAs || (fast ? 'shop' : ignoreHyperRig ? 'hyper-alt' : 'lineup');
   best = promoteHigherTierUnits(m, ps, ctx, best, standalone, climbOpts, call);
+  // Pillar 1e: pin active round_gain_char printers onto the board ahead of onPrepEnd so obtained-operator
+  // stacks are never lost to bench swaps (e.g. Mountain benched after 14 gains).
+  if (!ignoreHyperRig && prtsDesignatedPolicy(m, ps).locksActiveRoundGainPrintersOnBoard(m, ps)) {
+    const deckBonds = deckCountingBonds(gd);
+    const printerByBase = new Map();
+    const doublerOnlyUids = new Set();
+    for (const p of all) {
+      if (!p || p.kind !== 'chess') continue;
+      const rec = gd.chess(p.id);
+      if (!rec) continue;
+      let live = false;
+      for (const gid of rec.garrisonIds || []) {
+        const gar = gd.garrison(gid);
+        if (
+          gar?.eventType !== 'SERVER_PREP_FIN'
+          || gar?.effectType !== 'SERVER_ADD_BOND_METHOD'
+          || gar?.bbStr?.add_method !== 'round_gain_char'
+        ) continue;
+        const targets = String(gar.bbStr.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        for (const b of targets) {
+          if (!deckBonds.includes(b) || !ps.bonds?.[b]?.active) continue;
+          const bondRec = typeof gd.bond === 'function' ? gd.bond(b) : gd.bonds?.[b];
+          const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+          const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
+          const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+          if (cur < topMs || (ps.round?.gainedChess || 0) >= 3) {
+            live = true;
+            break;
+          }
+        }
+        if (live) break;
+      }
+      if (!live) continue;
+      const base = gd.baseIdOf(p.id);
+      const prev = printerByBase.get(base);
+      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+        printerByBase.set(base, p);
+      }
+    }
+    // Also pin active in-battle engine stackers below top milestone and any owned battle-stack doubler alongside them.
+    const activeInBattle = [];
+    for (const p of all) {
+      if (!p || p.kind !== 'chess') continue;
+      const rec = gd.chess(p.id);
+      if (!rec) continue;
+      const tag = classifyEngineRole(gd, rec);
+      if (!tag.isInBattle) continue;
+      const belowTop = tag.targetEngineBonds.some((b) => {
+        if (!deckBonds.includes(b) || !ps.bonds?.[b]?.active) return false;
+        const bondRec = typeof gd.bond === 'function' ? gd.bond(b) : gd.bonds?.[b];
+        const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+        const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
+        const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+        return cur < topMs;
+      });
+      if (belowTop) activeInBattle.push(p);
+    }
+    if (activeInBattle.length) {
+      for (const p of activeInBattle) {
+        const base = gd.baseIdOf(p.id);
+        const prev = printerByBase.get(base);
+        if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+          printerByBase.set(base, p);
+        }
+      }
+      for (const p of all) {
+        if (!p || p.kind !== 'chess') continue;
+        const rec = gd.chess(p.id);
+        if (!rec || !classifyEngineRole(gd, rec).isBattleStackDoubler) continue;
+        const base = gd.baseIdOf(p.id);
+        const prev = printerByBase.get(base);
+        if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+          if (prev) doublerOnlyUids.delete(prev.uid);
+          printerByBase.set(base, p);
+          doublerOnlyUids.add(p.uid);
+        }
+      }
+    }
+    if (printerByBase.size) {
+      const pinned = [...printerByBase.values()];
+      const pinnedUids = new Set(pinned.map((p) => p.uid));
+      const nextSet = best.set.slice();
+      const nextBench = best.bench.slice();
+      const boardCountsFor = (pieces) => {
+        const seen = new Map();
+        for (const q of pieces) {
+          const base = gd.baseIdOf(q.id);
+          for (const b of pieceBonds(gd, q, m.rules)) {
+            if (gd.bond(b)?.countMode === 'BOARD_AND_DECK') continue;
+            if (!seen.has(b)) seen.set(b, new Set());
+            seen.get(b).add(base);
+          }
+        }
+        return seen;
+      };
+      const evalSwapLoss = (idx, pr) => {
+        const before = boardCountsFor(nextSet);
+        const afterPieces = nextSet.slice();
+        afterPieces[idx] = pr;
+        const after = boardCountsFor(afterPieces);
+        let breaksEngine = false;
+        let breaksFocus = false;
+        let lostLayers = 0;
+        for (const [b, bases] of before.entries()) {
+          const th0 = gd.bond(b)?.thresholds?.[0] ?? 99;
+          if (bases.size < th0) continue;
+          const afterCount = after.get(b)?.size ?? 0;
+          if (afterCount >= th0) continue;
+          if (deckBonds.includes(b)) breaksEngine = true;
+          if (ctx.focus && b === ctx.focus) breaksFocus = true;
+          lostLayers += ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+        }
+        return { breaksEngine, breaksFocus, lostLayers };
+      };
+      for (const pr of pinned) {
+        if (nextSet.some((p) => p.uid === pr.uid)) continue;
+        const benchIdx = nextBench.findIndex((p) => p.uid === pr.uid);
+        if (benchIdx < 0) continue;
+        const maxLostLayers = doublerOnlyUids.has(pr.uid) ? 10 : 25;
+        let dropIdx = -1;
+        let bestRank = Infinity;
+        let bestVal = Infinity;
+        for (let i = 0; i < nextSet.length; i++) {
+          const cur = nextSet[i];
+          if (pinnedUids.has(cur.uid) || gd.chess(cur.id)?.diyFor) continue;
+          const loss = evalSwapLoss(i, pr);
+          if (loss.breaksEngine || loss.breaksFocus || loss.lostLayers > maxLostLayers) continue;
+          const val = standalone.get(cur.uid) ?? 0;
+          if (loss.lostLayers < bestRank || (loss.lostLayers === bestRank && val < bestVal)) {
+            bestRank = loss.lostLayers;
+            bestVal = val;
+            dropIdx = i;
+          }
+        }
+        if (dropIdx >= 0) {
+          const dropped = nextSet[dropIdx];
+          nextSet[dropIdx] = pr;
+          nextBench[benchIdx] = dropped;
+        }
+      }
+      best = { ...best, set: nextSet, bench: nextBench };
+    }
+  }
   return { ...best, standalone };
 }
 
@@ -2160,6 +2304,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
   for (const piece of candidates) {
     if (!piece || piece.kind !== 'chess') continue;
     if (chosenSet?.has(piece.uid) || investorKeep.has(piece.uid) || pagerKeep.has(piece.uid)) continue;
+    if (isSaleLocked(m, ps, piece)) continue;
     // (PRTS split) the pieces this prep protects (planProtected: the round plan's keeps and the protected uids) are
     // never the weakest piece sold for room
     if (planProtected(m, ps, piece)) continue;
@@ -4308,7 +4453,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
 export function prtsSpendDown(m, ps, { foresight = true } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
-  if (gd.leftoverKeptBands?.includes(ps.bandId)) return;
+  if (gd.leftoverKeptBands?.includes(ps.bandId) && fundsReserveOf(m, ps) > 0) return;
   const cachedModel = fieldModel(m, ps);
 
   const reserve = fundsReserveOf(m, ps);

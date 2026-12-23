@@ -488,7 +488,7 @@ test('Bucket 2 P1 data helpers & multiplierRigConfig match official data and pre
   assert.equal(SUPPORT_POLICY.multiplierRigConfig(), null);
   const rig = HYPER_POLICY.multiplierRigConfig();
   assert.ok(rig);
-  assert.equal(rig.minLp, 18);
+  assert.equal(rig.minLp, 14);
   assert.equal(rig.printerActiveBonds, HYPER_PRINTER_ACTIVE_BONDS);
   assert.deepEqual([...rig.printerActiveBonds[INES_BASE]], [VISI_BOND]);
 });

@@ -49,9 +49,11 @@ import {
 import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   customKeepUids,
+  deckCountingBonds,
   MOUNTAIN_BASE,
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
+import { classifyEngineRole } from './botPrtsTraits.js';
 import {
   buildContext,
   hitsFlyRec,
@@ -3670,8 +3672,89 @@ function findPriorityBoardTarget(gd, boardPieces, baseOrder) {
 }
 
 /**
- * Pairs Civilight Eterna (4_25) directly behind Executor Alter / priority battle-stackers and
- * Saria (5_11) directly behind the highest-value Prep-End printer on an active Hyper seat.
+ * Active `round_gain_char` printers targeting an active deck-counting bond with an unreached milestone
+ * (at most one copy per distinct base, highest tier first). Pure data-driven lookup.
+ */
+function activeRoundGainPrinterPieces(gd, ps, pieces) {
+  const deckBonds = deckCountingBonds(gd);
+  const byBase = new Map();
+  for (const p of pieces) {
+    if (!p || p.kind !== 'chess') continue;
+    const rec = gd.chess(p.id);
+    if (!rec) continue;
+    let live = false;
+    for (const gid of rec.garrisonIds || []) {
+      const gar = gd.garrison(gid);
+      if (
+        gar?.eventType !== 'SERVER_PREP_FIN'
+        || gar?.effectType !== 'SERVER_ADD_BOND_METHOD'
+        || gar?.bbStr?.add_method !== 'round_gain_char'
+      ) continue;
+      const targets = String(gar.bbStr.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+      for (const b of targets) {
+        if (!deckBonds.includes(b) || !ps.bonds?.[b]?.active) continue;
+        const bondRec = typeof gd.bond === 'function' ? gd.bond(b) : gd.bonds?.[b];
+        const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+        const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
+        const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+        if (cur < topMs || (ps.round?.gainedChess || 0) >= 3) {
+          live = true;
+          break;
+        }
+      }
+      if (live) break;
+    }
+    if (!live) continue;
+    const base = gd.baseIdOf(p.id);
+    const prev = byBase.get(base);
+    if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+      byBase.set(base, p);
+    }
+  }
+  const activeInBattle = [];
+  for (const p of pieces) {
+    if (!p || p.kind !== 'chess') continue;
+    const rec = gd.chess(p.id);
+    if (!rec) continue;
+    const tag = classifyEngineRole(gd, rec);
+    if (!tag.isInBattle) continue;
+    const belowTop = tag.targetEngineBonds.some((b) => {
+      if (!deckBonds.includes(b) || !ps.bonds?.[b]?.active) return false;
+      const bondRec = typeof gd.bond === 'function' ? gd.bond(b) : gd.bonds?.[b];
+      const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+      const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
+      const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+      return cur < topMs;
+    });
+    if (belowTop) activeInBattle.push(p);
+  }
+  if (activeInBattle.length) {
+    for (const p of activeInBattle) {
+      const base = gd.baseIdOf(p.id);
+      const prev = byBase.get(base);
+      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+        byBase.set(base, p);
+      }
+    }
+    for (const p of pieces) {
+      if (!p || p.kind !== 'chess') continue;
+      const rec = gd.chess(p.id);
+      if (!rec || !classifyEngineRole(gd, rec).isBattleStackDoubler) continue;
+      const base = gd.baseIdOf(p.id);
+      const prev = byBase.get(base);
+      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+        byBase.set(base, p);
+      }
+    }
+  }
+  return [...byBase.values()];
+}
+
+/**
+ * Pairs multiplier supporters generically via `classifyEngineRole`:
+ * - battle-stack doublers (e.g. Civilight Eterna) behind active in-battle engine stackers (e.g. Executor Alter, Warfarin),
+ * - prep-end copiers (e.g. Saria) behind active prep-end engine printers (e.g. Mountain, Santalla, Thorns Alter, Ines),
+ * - prep-start copiers (e.g. Ptilopsis) behind active prep-start engine printers/retriggers (e.g. Santalla, Suzuran).
  */
 export function applyHyperMultiplierRig(m, ps) {
   if (!ps) return 0;
@@ -3688,34 +3771,88 @@ export function applyHyperMultiplierRig(m, ps) {
   const lockedUids = new Set();
   let paired = 0;
 
-  const civ = boardPieces.find((p) => gd.baseIdOf(p.id) === rig.civilightBase);
-  if (civ) {
-    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== civ.uid), rig.civilightTargets);
-    if (tgt && pairSupporterBehindTarget(m, ps, gd, civ, tgt, lockedUids)) {
-      lockedUids.add(civ.uid);
-      lockedUids.add(tgt.uid);
-      paired++;
+  const tagOf = (p) => {
+    const rec = gd.chess(p.id);
+    return rec ? classifyEngineRole(gd, rec) : null;
+  };
+  const sortBest = (arr) => arr.slice().sort(
+    (a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+      || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
+      || a.uid - b.uid,
+  );
+  const targetsActiveEngine = (tag) => !!tag?.targetEngineBonds?.some((b) => !!ps.bonds?.[b]?.active);
+  const tryPairRole = (supporters, pickTarget) => {
+    for (const sup of sortBest(supporters)) {
+      if (lockedUids.has(sup.uid)) continue;
+      const pool = boardPieces.filter((p) => p.uid !== sup.uid && !lockedUids.has(p.uid));
+      const tgt = pickTarget(pool);
+      if (tgt && pairSupporterBehindTarget(m, ps, gd, sup, tgt, lockedUids)) {
+        lockedUids.add(sup.uid);
+        lockedUids.add(tgt.uid);
+        paired++;
+      }
     }
-  }
+  };
 
-  const saria = boardPieces.find((p) => gd.baseIdOf(p.id) === rig.sariaBase);
-  if (saria) {
-    const priorityBases = [
+  // 1. Battle-stack doublers (e.g. Civilight Eterna -> Executor Alter / Warfarin / active in-battle stacker).
+  const doublers = boardPieces.filter((p) => tagOf(p)?.isBattleStackDoubler || gd.baseIdOf(p.id) === rig.civilightBase);
+  tryPairRole(doublers, (pool) => {
+    const inBattle = pool.filter((p) => {
+      const t = tagOf(p);
+      return !!t?.isInBattle && targetsActiveEngine(t);
+    });
+    if (inBattle.length) {
+      const prioBattle = findPriorityBoardTarget(gd, inBattle, rig.civilightTargets);
+      return prioBattle || sortBest(inBattle)[0];
+    }
+    return findPriorityBoardTarget(gd, pool, rig.civilightTargets);
+  });
+
+  // 2. Prep-end copiers (e.g. Saria -> Mountain / Santalla / Thorns Alter / Ines / Astgenne Alter / Dusk).
+  const finCopiers = boardPieces.filter((p) => tagOf(p)?.isCopyPrepFin || gd.baseIdOf(p.id) === rig.sariaBase);
+  tryPairRole(finCopiers, (pool) => {
+    const genericFin = sortBest(pool.filter((p) => {
+      const t = tagOf(p);
+      return !!t?.isEnginePrinter && t.isPrepFin && targetsActiveEngine(t);
+    }));
+    if (genericFin.length) {
+      const priorityBases = [
+        MOUNTAIN_BASE,
+        SANTALLA_BASE,
+        ...rig.printerPriority.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
+      ];
+      for (const base of priorityBases) {
+        const hit = genericFin.find((p) => gd.baseIdOf(p.id) === base);
+        if (hit) return hit;
+      }
+      return genericFin[0];
+    }
+    const activeOrder = [
       MOUNTAIN_BASE,
       SANTALLA_BASE,
       ...rig.printerPriority.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
-    ];
-    const activeOrder = priorityBases.filter((base) => {
+    ].filter((base) => {
       const activeBonds = rig.printerActiveBonds[base];
       return Array.isArray(activeBonds) && activeBonds.some((b) => !!ps.bonds?.[b]?.active);
     });
-    const tgt = findPriorityBoardTarget(gd, boardPieces.filter((p) => p.uid !== saria.uid), activeOrder);
-    if (tgt && pairSupporterBehindTarget(m, ps, gd, saria, tgt, lockedUids)) {
-      lockedUids.add(saria.uid);
-      lockedUids.add(tgt.uid);
-      paired++;
-    }
-  }
+    return findPriorityBoardTarget(gd, pool, activeOrder);
+  });
+
+  // 3. Prep-start copiers (e.g. Ptilopsis -> Santalla / Suzuran / active prep-start printer or retrigger).
+  const startCopiers = boardPieces.filter((p) => tagOf(p)?.isCopyPrepStart);
+  tryPairRole(startCopiers, (pool) => {
+    const hasPrepStartGar = (p) => {
+      const rec = gd.chess(p.id);
+      return (rec?.garrisonIds || []).some((gid) => gd.garrison(gid)?.eventType === 'SERVER_PREP_START');
+    };
+    const prepStartTargets = sortBest(pool.filter((p) => {
+      const t = tagOf(p);
+      if (!t || t.isCopyPrepStart) return false;
+      return (t.isEnginePrinter && t.isPrepStart && targetsActiveEngine(t))
+        || (t.isRetrigger && hasPrepStartGar(p));
+    }));
+    return prepStartTargets[0] || null;
+  });
 
   return paired;
 }
@@ -4307,6 +4444,56 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     if (final && m.wave) {
       if (prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).shouldIncludeCombatAltLineup()) {
         const combatSet = prtsChooseLineup(m, ps, undefined, { ignoreHyperRig: true }).set;
+        if (prtsDesignatedPolicy(m, ps).locksActiveRoundGainPrintersOnBoard(m, ps)) {
+          const lockedPrinters = activeRoundGainPrinterPieces(gd, ps, chosen);
+          const focusId = prtsState(ps).focus;
+          const deckBonds = deckCountingBonds(gd);
+          const boardCountsFor = (pieces) => {
+            const seen = new Map();
+            for (const q of pieces) {
+              const base = gd.baseIdOf(q.id);
+              for (const b of pieceBonds(gd, q, m.rules)) {
+                if (gd.bond(b)?.countMode === 'BOARD_AND_DECK') continue;
+                if (!seen.has(b)) seen.set(b, new Set());
+                seen.get(b).add(base);
+              }
+            }
+            return seen;
+          };
+          for (const pr of lockedPrinters) {
+            if (combatSet.some((p) => p.uid === pr.uid)) continue;
+            const prRec = gd.chess(pr.id);
+            const prTag = prRec ? classifyEngineRole(gd, prRec) : null;
+            const isPureDoubler = !!prTag?.isBattleStackDoubler && !prTag.isEnginePrinter && !prTag.isInBattle;
+            const maxLostLayers = isPureDoubler ? 10 : 25;
+            const before = boardCountsFor(combatSet);
+            let dropIdx = -1;
+            let bestLoss = Infinity;
+            for (let i = combatSet.length - 1; i >= 0; i--) {
+              const cur = combatSet[i];
+              if (lockedPrinters.some((lp) => lp.uid === cur.uid) || gd.chess(cur.id)?.diyFor) continue;
+              const afterPieces = combatSet.slice();
+              afterPieces[i] = pr;
+              const after = boardCountsFor(afterPieces);
+              let breaksEngine = false;
+              let breaksFocus = false;
+              let lostLayers = 0;
+              for (const [b, bases] of before.entries()) {
+                const th0 = gd.bond(b)?.thresholds?.[0] ?? 99;
+                if (bases.size < th0 || (after.get(b)?.size ?? 0) >= th0) continue;
+                if (deckBonds.includes(b)) breaksEngine = true;
+                if (focusId && b === focusId) breaksFocus = true;
+                lostLayers += ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+              }
+              if (breaksEngine || breaksFocus || lostLayers > maxLostLayers) continue;
+              if (lostLayers < bestLoss) {
+                bestLoss = lostLayers;
+                dropIdx = i;
+              }
+            }
+            if (dropIdx >= 0) combatSet[dropIdx] = pr;
+          }
+        }
         const combatUids = new Set(combatSet.map((p) => p.uid));
         const outs = chosen.filter((p) => !combatUids.has(p.uid));
         const ins = combatSet.filter((p) => !ownLineup.has(p.uid));

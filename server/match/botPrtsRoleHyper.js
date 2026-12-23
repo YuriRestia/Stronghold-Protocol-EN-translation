@@ -10,6 +10,7 @@ import {
   hasRetriggerOwned,
   hasRoundGainPrinter,
   hasWarmEngineMilestone,
+  HYPER_MIN_LP,
   HYPER_PRINTER_ACTIVE_BONDS,
   HYPER_PRINTER_PRIORITY,
   INVESTOR_BOND,
@@ -274,7 +275,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const gd = ps.gd || m.gd;
     const round = m.round ?? 0;
     const bossRound = gd?.bossRound ?? 14;
-    return round >= 4 && round < bossRound && (ps.lp ?? 0) >= 16 && isInfiniteViableSeed(m, ps);
+    return round >= 4 && round < bossRound && (ps.lp ?? 0) >= HYPER_MIN_LP && isInfiniteViableSeed(m, ps);
   }
 
   /** @returns {boolean} */
@@ -542,7 +543,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   multiplierRigConfig() {
     return {
-      minLp: 18,
+      minLp: HYPER_MIN_LP,
       civilightBase: CIVILIGHT_BASE,
       civilightTargets: CIVILIGHT_TARGET_PRIORITY,
       sariaBase: SARIA_BASE,
@@ -581,6 +582,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
         return 0.15;
       }
     }
+    if (this.holdsCheapCyclePairs(m, ps, g)) {
+      return 0.25;
+    }
     return 0;
   }
 
@@ -598,6 +602,34 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const bossRound = g.bossRound ?? 14;
     if (round < 8 || round >= bossRound || (ps?.lp ?? 0) < 12) return 0;
 
+    // Two-regime discipline: once any full infinite unlock is active, preserve rolling cash
+    // strictly for cash-neutral/profit units unless cash is overflowing (>= 25g).
+    let unlocked = false;
+    for (const b of deckCountingBonds(g)) {
+      if (!ps?.bonds?.[b]?.active) continue;
+      const rec = typeof g.bond === 'function' ? g.bond(b) : g.bonds?.[b];
+      const buffs = Array.isArray(rec?.buffs) ? rec.buffs : [];
+      const curLayers = ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0;
+      for (const bf of buffs) {
+        if (bf?.key === 'bond_layer_char_garrison_bonus') {
+          const at = Number(bf.bb?.layer ?? 0) || 0;
+          if (at > 0 && curLayers >= at) unlocked = true;
+        } else if (bf?.key === 'bond_multi_layer_char_goods_price_bond_discount') {
+          const layer2 = Number(bf.bb?.layer2 ?? 0) || 0;
+          if (layer2 > 0 && curLayers >= layer2) unlocked = true;
+        } else if (bf?.key === 'bond_refresh_shop_next_free') {
+          const baseProb = Number(bf.bb?.baseprob ?? 0) || 0;
+          const perLayer = Number(bf.bb?.prob ?? 0) || 0;
+          if (baseProb + perLayer * curLayers >= 0.33 - 1e-9) unlocked = true;
+        }
+      }
+      if (unlocked) break;
+    }
+    if (unlocked) {
+      return (ps?.funds ?? 0) >= 25 ? 1 : 0;
+    }
+
+    // Pre-unlock ramp regime: allow -1g net stack fodder to cross the first unlock threshold.
     for (const b of deckCountingBonds(g)) {
       if (!ps?.bonds?.[b]?.active) continue;
       const rec = typeof g.bond === 'function' ? g.bond(b) : g.bonds?.[b];
@@ -618,6 +650,46 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   /** @returns {number} */
   cheapStackCycleBonus(_m, _ps, _gd) {
     return 1.1;
+  }
+
+  /** @returns {boolean} */
+  enforcesCycleCashDiscipline(m, ps) {
+    return this.isDesignatedEngineSeat(m, ps)
+      && hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
+  }
+
+  /** @returns {boolean} */
+  usesSelfishEconomyJudge(m, ps) {
+    return this.isDesignatedEngineSeat(m, ps)
+      && (ps?.lp ?? 0) >= 14
+      && this.hasInfinityStonesOnline(m, ps, ps?.gd || m?.gd);
+  }
+
+  /** @returns {boolean} */
+  holdsCheapCyclePairs(m, ps, gd) {
+    const g = gd || ps?.gd || m?.gd;
+    if (!g || !this.isDesignatedEngineSeat(m, ps)) return false;
+    if ((m?.round ?? 0) > (g.bossRound ?? 14)) return false;
+    for (const id of deckCountingBonds(g)) {
+      if (!ps?.bonds?.[id]?.active) continue;
+      const bondRec = typeof g.bond === 'function' ? g.bond(id) : g.bonds?.[id];
+      const buffs = Array.isArray(bondRec?.buffs) ? bondRec.buffs : [];
+      const curLayers = ps?.layers?.[id] ?? ps?.bonds?.[id]?.layers ?? 0;
+      for (const buff of buffs) {
+        if (buff?.key !== 'bond_multi_layer_char_goods_price_bond_discount') continue;
+        const layer2 = Number(buff.bb?.layer2 ?? 0) || 0;
+        if (layer2 > 0 && curLayers >= layer2) return true;
+      }
+    }
+    return false;
+  }
+
+  /** @returns {boolean} */
+  locksActiveRoundGainPrintersOnBoard(m, ps) {
+    const gd = ps?.gd || m?.gd;
+    if (!gd || !this.isDesignatedEngineSeat(m, ps)) return false;
+    if ((ps?.lp ?? 0) < 12 || (m?.round ?? 0) >= (gd.bossRound ?? 14)) return false;
+    return hasActiveEngineBond(m, ps, gd);
   }
 
   /** @returns {boolean} */

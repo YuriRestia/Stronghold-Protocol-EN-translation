@@ -695,6 +695,51 @@ export class PrtsRoleBase {
   }
 
   /**
+   * True when shop cycle buys must obey the real cash-loss cap (`maxCycleNetSpend`) instead of burning
+   * liquid gold on stack-only units with negative cash-back.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  enforcesCycleCashDiscipline(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when the economy branch planner judges active Infinity-Stones engine branches stacks-first
+   * regardless of teammates' leak signals (while keeping fatal and R2-death guards intact).
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  usesSelfishEconomyJudge(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when natural infinite cycling keeps 2-copy cheap fodder pairs (while hand space permits)
+   * to cash free merge rewards under a global shop price discount milestone.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @returns {boolean}
+   */
+  holdsCheapCyclePairs(_m, _ps, _gd) {
+    return false;
+  }
+
+  /**
+   * True when active `round_gain_char` printers are pinned onto the board ahead of `onPrepEnd`
+   * so obtained-operator stacks are never lost to bench swaps.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  locksActiveRoundGainPrintersOnBoard(_m, _ps) {
+    return false;
+  }
+
+  /**
    * Combat equipment purchase policy for this role.
    * All roles route loose gear through prtsSpendPlan and spend-down rather than Step 2 vacuuming.
    * @param {any} _m

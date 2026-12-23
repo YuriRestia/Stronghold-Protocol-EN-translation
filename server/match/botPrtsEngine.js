@@ -27,6 +27,7 @@ import {
   deckCountingBonds,
   DUSK_BASE,
   EXECUTOR_ALTER_BASE,
+  hasRoundGainPrinter,
   INES_BASE,
   INVESTOR_BOND,
   isCustomKeepId,
@@ -569,19 +570,29 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     if (r.on === 'hold') continue;
     if (r.kind === 'funds' || r.kind === 'refresh') {
       cashBack += r.funds;
-    } else if (countUnitSell && r.kind === 'unit') {
-      cashBack += Math.min(Math.max(0, r.funds || 0), Math.max(0, r.amount || 1) * unitSellVal);
+    } else if (countUnitSell && (r.kind === 'unit' || r.kind === 'offer')) {
+      const unitAmt = Math.max(0, r.amount || 1);
+      const val = r.kind === 'offer' ? unitAmt * unitSellVal : Math.min(Math.max(0, r.funds || 0), unitAmt * unitSellVal);
+      cashBack += val;
     }
   }
   const withinCashBack = cashBack >= basePrice - 1e-9;
   const maxNetSpend = profitOnly ? 0 : desigPolicy.maxCycleNetSpend(m, ps, gd);
   const deckBonds = maxNetSpend > 0 ? deckCountingBonds(gd) : [];
-  const hasActiveEngineStackReward = maxNetSpend > 0
-    && tv.rewards.some((r) => r.on !== 'hold' && r.kind === 'stacks' && deckBonds.includes(r.bond));
+  const hasOwnedRoundGain = maxNetSpend > 0 && deckBonds.some((b) => (
+    !!ps.bonds?.[b]?.active && hasRoundGainPrinter(gd, ps, b)
+  ));
+  const hasActiveEngineStackReward = maxNetSpend > 0 && (
+    hasOwnedRoundGain
+    || tv.rewards.some((r) => r.on !== 'hold' && r.kind === 'stacks' && deckBonds.includes(r.bond))
+  );
   const cheapNetSpendOk = hasActiveEngineStackReward
-    && price <= 2
     && basePrice - cashBack <= maxNetSpend + 1e-9
-    && ps.funds - price >= reserve + 1;
+    && ps.funds - price >= reserve + 5;
+  const enforceCash = !profitOnly && desigPolicy.enforcesCycleCashDiscipline(m, ps);
+  if (enforceCash && !withinCashBack && !cheapNetSpendOk) {
+    return -1;
+  }
   const relaxHold = desigPolicy.relaxesPlanHoldForEngine(m, ps);
   if (floor > 0 && ps.funds - price < floor && !(relaxHold && (withinCashBack || cheapNetSpendOk))) {
     return -1;
@@ -595,7 +606,8 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   if (profitOnly && !(cashBack > basePrice + 1e-9)) return -1;
   const requiredReserve = withinCashBack ? 0 : (cheapNetSpendOk ? reserve + 1 : reserve);
   if (price > ps.funds - requiredReserve) return -1;
-  return 640 + Math.min(610, effVal * 60);
+  const cashPriority = (enforceCash && withinCashBack) ? 200 : 0;
+  return 640 + cashPriority + Math.min(610, effVal * 60);
 }
 
 function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, profitOnly = false) {
@@ -607,12 +619,33 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
   // the hyper seat's Investor members and the seat's custom tier 6 operators (the cycle never buys one as fodder:
   // scoreCycleShopSlot)
   const saleLocked = saleLockedUids(m, ps);
-  const aggressiveResell = !profitOnly
-    && prtsDesignatedPolicy(m, ps).resellsCycleFodderAggressively(m, ps);
-  for (const q of ps.allChess()) {
-    if (keepUids.has(q.uid) || saleLocked.has(q.uid) || gd.isGolden(q.id)) continue;
+  const desigPolicy = prtsDesignatedPolicy(m, ps);
+  const aggressiveResell = !profitOnly && desigPolicy.resellsCycleFodderAggressively(m, ps);
+  const cheapPairMode = !profitOnly && desigPolicy.holdsCheapCyclePairs(m, ps, gd);
+  const pieces = ps.allChess().slice();
+  if (cheapPairMode && countFree(ps.hand) <= 3) {
+    // Sell cheap singletons before breaking 2-copy pairs so merges stay live when hand space tightens.
+    pieces.sort((a, b) => {
+      const ca = counts.get(gd.baseIdOf(a.id)) || 0;
+      const cb = counts.get(gd.baseIdOf(b.id)) || 0;
+      const pairA = (!gd.isGolden(a.id) && gd.chessPrice(gd.baseIdOf(a.id)) <= 2 && ca === 2) ? 1 : 0;
+      const pairB = (!gd.isGolden(b.id) && gd.chessPrice(gd.baseIdOf(b.id)) <= 2 && cb === 2) ? 1 : 0;
+      return pairA - pairB;
+    });
+  }
+  for (const q of pieces) {
+    if (keepUids.has(q.uid) || saleLocked.has(q.uid)) continue;
+    const isGolden = gd.isGolden(q.id);
+    if (isGolden) {
+      // Sell back cheap cycle-merged T1/T2 elites created from cheap-pair fodder once hand tightens.
+      if (!(cheapPairMode && (gd.tierOf(q.id) || 1) <= 2 && countFree(ps.hand) <= 3)) continue;
+    }
     const rec = gd.chess(q.id);
     const b = gd.baseIdOf(q.id);
+    if (!isGolden && cheapPairMode && countFree(ps.hand) >= 4
+      && gd.chessPrice(b) <= 2 && (counts.get(b) || 0) <= 2) {
+      continue;
+    }
     const clogBench = aggressiveResell && countFree(ps.hand) <= 2;
     const needEngine = !profitOnly && !clogBench && (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
       && !isBondBlocked(m, gd, id)
@@ -710,16 +743,41 @@ export function* naturalInfiniteSteps(m, ps, {
   let acts = 0;
   let dry = 0;
   const takeTrackedOffers = () => {
-    if (!ps.offers?.length || !takeOffers) return;
-    const before = new Set(ps.allChess().map((q) => q.uid));
+    if (!ps.offers?.length || !takeOffers) return false;
+    const beforePieces = ps.allChess();
+    const before = new Set(beforePieces.map((q) => q.uid));
+    const beforeBases = new Set(beforePieces.map((q) => gd.baseIdOf(q.id)));
+    const locked = saleLockedUids(m, ps);
     takeOffers();
     for (const q of ps.allChess()) {
-      if (!before.has(q.uid)) keepUids.add(q.uid);
+      if (before.has(q.uid)) continue;
+      const rec = gd.chess(q.id);
+      if (!rec) continue;
+      const base = gd.baseIdOf(q.id);
+      const isKeyMeta = gd.isGolden(q.id) || !!rec.diyFor || locked.has(q.uid);
+      const tag = classifyEngineRole(gd, rec);
+      const isNewEngineRole = !beforeBases.has(base) && (
+        tag.isEnginePrinter
+        || tag.isBattleStackDoubler
+        || tag.isRetrigger
+        || tag.isCopyPrepStart
+        || tag.isCopyPrepFin
+      );
+      const isNewEngineBridge = !beforeBases.has(base) && (rec.bonds || []).some(
+        (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
+      );
+      if (isKeyMeta || isNewEngineRole || isNewEngineBridge) {
+        keepUids.add(q.uid);
+      }
     }
+    return true;
   };
   while (acts < maxActions) {
     crackCoinItems(ps);
-    takeTrackedOffers();
+    if (takeTrackedOffers()) {
+      const focusCount = focus ? (ps.bonds?.[focus]?.count || 0) : 0;
+      sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusCount < focusTop, profitOnly);
+    }
 
     if (!profitOnly) {
       const rotated = rotateCappedTopBond(ps, gd, BOND_LAYER_CAP, saleLockedUids(m, ps));
@@ -888,8 +946,11 @@ export function* naturalInfiniteSteps(m, ps, {
         const completesBridge = fillsBridge && inactiveMatches.some(
           (b) => (ownedByBond.get(b) || 0) + 1 >= (gd.bond(b)?.thresholds?.[0] ?? 2),
         );
+        const hotSpin = invMul >= 3 || visiHot || miraHot;
         if (!merges && !isPrinter && !fillsBridge) return;
-        if (!merges && !completesBridge && !wantsEx501 && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd
+        if (hotSpin && !merges && !completesBridge
+          && (countFree(ps.hand) < 5 || ps.funds - price < reserve + 8)) return;
+        if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd
           && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
         const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsEx501 ? 155 : 0)
           + (wantsRetrigger ? 158 : 0) + (wantsCopyStart ? 148 : 0) + (wantsCopyEnd ? 146 : 0)

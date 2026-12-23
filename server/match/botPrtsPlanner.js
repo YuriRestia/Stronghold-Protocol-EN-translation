@@ -865,7 +865,7 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
   }
   try {
     sps.endPrep();
-    const loss = Math.min(sim.leaks || 0, 10);
+    const loss = Math.min(sim.leaks || 0, gd.lpCapPerRound ?? 10);
     sps.lp = Math.max(0, (sps.lp || 0) - loss);
     if (sps.lp <= 0) {
       return { hasR2: true, alive: false, score: -1000, r2Layers: 0, r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
@@ -921,7 +921,7 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
     buyPriorityMorphOrProjection(sm, sps, { spareOnly: false });
     const leaf2 = evaluateEconomyLeaf(sm, sps, { isHyperBattery: prtsPolicyForRole(role).plannerIsHyperBattery(sm, sps) });
     const sim2 = simulateBranchCombat(sm, sps, { maxLeaks: maxR2Leaks });
-    const r2Loss = Math.min(sim2.leaks || 0, 10);
+    const r2Loss = Math.min(sim2.leaks || 0, gd.lpCapPerRound ?? 10);
     const r2Alive = (sps.lp || 0) - r2Loss > 0;
     return {
       hasR2: true,
@@ -1168,12 +1168,17 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
   const lpPenalty = prtsLpPenalty(ps);
   const scores = [];
-  // her judge order by role (playbook RH2): the combat term's weights and the gates below follow it
+  // her judge order by role (playbook RH2): the combat term's weights follow it; an active Infinity-Stones Hyper
+  // seat uses stacks-first inside the economy branch gates regardless of teammates' leak forecasts.
   const order = prtsJudgeOrder(m, ps);
   const hyperOrder = order === 'hyper';
+  const selfishEcon = isHyperBattery && prtsDesignatedPolicy(m, ps).usesSelfishEconomyJudge(m, ps);
+  const econHyperOrder = hyperOrder || selfishEcon;
   // the orders that rank the leaks first ('unite': the anchor's order when a teammate may leak, RH5)
   const leaksFirstOrder = order === 'anchor' || order === 'unite';
-  const totalOpts = { isHyperBattery, visiL, invL, order, deployCap: ps.deployCap };
+  const econLeaksFirst = !selfishEcon && leaksFirstOrder;
+  const econOrder = selfishEcon ? 'hyper' : order;
+  const totalOpts = { isHyperBattery, visiL, invL, order: econOrder, deployCap: ps.deployCap };
 
   const simBase = simulateBranchCombat(base.sm, base.sps);
   // UV4: what the first rehearsal of the base board says about her healing (read before the lookahead moves on)
@@ -1210,23 +1215,31 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
   const totalLayersOf = (cand) => (cand.activeLayers || 0) + (cand.simLayers || 0);
   const moreHyperLayers = (cand) => (cand.simLayers > base.simLayers)
-    || (totalLayersOf(cand) >= totalLayersOf(base) + 6);
+    || (totalLayersOf(cand) >= totalLayersOf(base) + 6)
+    || (selfishEcon && (
+      (cand.r2Layers || 0) >= (base.r2Layers || 0) + 10
+      || (cand.engineProgress || 0) > (base.engineProgress || 0)
+      || (cand.total || 0) >= (base.total || 0) + 200
+    ));
+
+  const lpCap = gd.lpCapPerRound ?? 10;
+  const lpLossOf = (leaks) => Math.min(Math.max(0, leaks || 0), lpCap);
+  const baseLpLoss = lpLossOf(base.leaks);
 
   const survivingAlts = [];
   for (const alt of uniqueAlts) {
     if (!alt.tape.length) continue;
     // RH2: a hyper ranks the layers gained above the leaks, so her alternative's battle runs to its end (a leak cut
     // short would hide the layers it was leaking for)
-    const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: hyperOrder ? Infinity : base.leaks + r1AllowExtra });
-    const fatalAlt = sim.leaks >= ps.lp && !(base.leaks >= ps.lp && sim.leaks < base.leaks);
-    const altTotalLayers = (alt.activeLayers || 0) + (sim.simLayers || 0);
-    const altMoreLayers = (sim.simLayers > base.simLayers) || (altTotalLayers >= totalLayersOf(base) + 6);
-    const overLeakR1 = sim.leaks > base.leaks + r1AllowExtra && !(hyperOrder && altMoreLayers);
+    const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: econHyperOrder ? Infinity : base.leaks + r1AllowExtra });
+    const altLpLoss = lpLossOf(sim.leaks);
+    const fatalAlt = altLpLoss >= ps.lp && !(baseLpLoss >= ps.lp && altLpLoss < baseLpLoss);
+    const overLeakR1 = !selfishEcon && sim.leaks > base.leaks + r1AllowExtra && !(econHyperOrder && moreHyperLayers({ ...alt, simLayers: sim.simLayers }));
     const r2 = (!fatalAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
       ? advanceOneRoundAndEvaluate(alt.sm, alt.sps, sim, {
         role: effRole,
         useForesight,
-        maxR2Leaks: base.r2Leaks + r1AllowExtra + 1,
+        maxR2Leaks: econHyperOrder ? Infinity : base.r2Leaks + r1AllowExtra + 1,
       })
       : { hasR2: false, alive: !fatalAlt, score: 0, r2Layers: alt.activeLayers, r2OpeningFunds: 0, r2Elites: alt.elites, r2Leaks: 0, r2SimLayers: 0, r2Skipped: true };
     alt.leaks = sim.leaks;
@@ -1253,7 +1266,8 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
   let winner = base;
   for (const alt of survivingAlts) {
-    const fatalAlt = alt.leaks >= ps.lp && !(base.leaks >= ps.lp && alt.leaks < base.leaks);
+    const altLpLoss = lpLossOf(alt.leaks);
+    const fatalAlt = altLpLoss >= ps.lp && !(baseLpLoss >= ps.lp && altLpLoss < baseLpLoss);
     if (fatalAlt) continue;
     if (!alt.r2Alive && base.r2Alive) continue;
 
@@ -1278,13 +1292,13 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     // RH2 gates, the first criterion of her order strict against the base branch: a hyper's alternative that gains more
     // layers (in-battle simLayers or >= +6 total prep+battle layers) passes the leak gates (stacks before leaks, no LP
     // floor; elimination above still stops it); an anchor's alternative never leaks more than the base this round.
-    if (alt.leaks > base.leaks + (leaksFirstOrder ? 0 : maxExtraLeaks)) {
-      if (!(hyperOrder && moreHyperLayers(alt))) continue;
+    if (alt.leaks > base.leaks + (econLeaksFirst ? 0 : maxExtraLeaks)) {
+      if (!(econHyperOrder && moreHyperLayers(alt))) continue;
     }
     // RH5, the unite order (own losses right after the leaks): at the base's leaks, an alternative that loses more own
     // operators this round does not take its place
-    if (order === 'unite' && alt.leaks === base.leaks && (alt.deaths || 0) > (base.deaths || 0)) continue;
-    if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks && !(hyperOrder && moreHyperLayers(alt))) continue;
+    if (order === 'unite' && !selfishEcon && alt.leaks === base.leaks && (alt.deaths || 0) > (base.deaths || 0)) continue;
+    if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks && !(econHyperOrder && moreHyperLayers(alt))) continue;
 
     const beatMargin = (isHyperBattery && alt.engineProgress > base.engineProgress) ? 15 : 25;
     const beatsTotal = alt.total >= base.total + beatMargin;
@@ -1292,10 +1306,10 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     // a hyper saves leaks only at no cost in layers (her order puts the layers first)
     const saferClear = baseTwoRdLeaks > 0
       && (savedLeaks >= 2 || (savedLeaks >= 1 && (ps.lp <= 18 || base.leaks >= ps.lp)))
-      && !(hyperOrder && alt.simLayers < base.simLayers)
+      && !(econHyperOrder && alt.simLayers < base.simLayers)
       && alt.total >= base.total + 5;
     // RH2 for a hyper: more layers (in-battle or >= +6 total) take the base's place on the margin saferClear uses
-    const greedier = hyperOrder && moreHyperLayers(alt) && alt.total >= base.total + 5;
+    const greedier = econHyperOrder && moreHyperLayers(alt) && alt.total >= base.total + 5;
     if ((beatsTotal || saferClear || greedier) && alt.total > winner.total) {
       winner = alt;
     }
