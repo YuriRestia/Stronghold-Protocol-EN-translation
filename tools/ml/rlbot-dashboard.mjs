@@ -54,7 +54,7 @@ function lineSvg(title, seriesList, yLabel = 'Loss') {
     </svg></div>`;
 }
 
-const sizes = ['small', 'medium', 'large', 'xlarge'];
+const sizes = ['small', 'medium', 'large', 'xlarge', 'large-v2', 'xlarge-v2'];
 const surrSeries = [];
 for (const sz of sizes) {
   const m = readJson(`compute/out/rlbot-models/surrogate/${sz}-latest.json`);

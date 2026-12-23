@@ -14,7 +14,7 @@ import { registerModel, clearModels } from '../../server/match/ml/modelRegistry.
 import { RECIPES_MODEL_KEY } from '../../server/match/botTacticsRecipes.js';
 import { COMP_GOALS_MODEL_KEY } from '../../server/match/botCompRouter.js';
 import { getModel } from '../../server/match/ml/modelRegistry.js';
-import { SURROGATE_FEATURE_NAMES } from '../../server/match/ml/surrogateFeatures.js';
+import { SURROGATE_FEATURE_NAMES, extractBattleFeatures } from '../../server/match/ml/surrogateFeatures.js';
 import { createSurrogateBattleClass } from '../../server/match/ml/SurrogateBattle.js';
 import { makeMatch, checkInvariants } from './harness.js';
 
@@ -210,4 +210,60 @@ test('profileFromData binds models.recipes and models.compGoals cleanly', () => 
   } finally {
     clearModels();
   }
+});
+
+test('extractBattleFeatures: resolves RouteSpec spatial geometry, high ground, and boss pool/mirror', () => {
+  const idx = Object.fromEntries(SURROGATE_FEATURE_NAMES.map((n, i) => [n, i]));
+  // Normal battle on act2autochess_m04: ground path 9,10->9,2 goes through (9,9) and (10,8)...(10,4),(9,4),(9,3)
+  const normalSpec = {
+    kind: 'normal',
+    round: 6,
+    stageId: 'act2autochess_m04',
+    routes: [{ motion: 'WALK', start: [9, 10], end: [9, 2], checkpoints: [] }],
+    players: [{
+      playerId: 's0',
+      units: [
+        // Melee blocker standing on road tile (10, 4) facing RIGHT
+        { uid: 1, kind: 'chess', chessId: 'chess_char_1_02_a', row: 10, col: 4, dir: 'RIGHT', items: [] },
+        // Ranged unit on HIGH ground (10, 2) facing RIGHT covering road tiles (9..11, 3..4)
+        { uid: 2, kind: 'chess', chessId: 'chess_char_1_01_a', row: 10, col: 2, dir: 'RIGHT', items: [] },
+      ],
+    }],
+    spawns: [{ enemyKey: 'enemy_1007_slime', count: 5 }],
+  };
+  const fn = extractBattleFeatures(normalSpec, normalSpec.players[0], DATA);
+  assert.ok(fn[idx.routeCoverDps] > 0, `expected routeCoverDps > 0, got ${fn[idx.routeCoverDps]}`);
+  assert.equal(fn[idx.roadBlockers], 1, 'melee blocker on road tile (10,4) should count');
+  assert.ok(fn[idx.roadBlockCap] >= 1, 'roadBlockCap should be >= 1');
+  assert.equal(fn[idx.meleeOnRoad], 1, 'meleeOnRoad should be 1');
+  assert.equal(fn[idx.rangedHighGround], 1, 'ranged unit on HIGH tile (10,2) should count');
+  assert.ok(fn[idx.rangeOverlapOnRoute] >= 1, 'two units covering (10,4) should give overlap >= 1');
+
+  // Boss battle with spec.boss.poolMax (as in saved records) and board-coord units on side L and mirrored side R
+  const bossSpec = {
+    kind: 'boss',
+    round: 14,
+    stageId: 'act2autochess_m04',
+    boss: { poolHp: 4000000, poolMax: 4000000 },
+    routes: [{ motion: 'WALK', start: [2, 10], end: [1, 3], checkpoints: [] }],
+    players: [
+      {
+        playerId: 's0',
+        side: 'L',
+        units: [{ uid: 1, kind: 'chess', chessId: 'chess_char_1_17_a', row: 9, col: 6, dir: 'RIGHT', items: [] }],
+      },
+      {
+        playerId: 's1',
+        side: 'R',
+        mirror: true,
+        units: [{ uid: 2, kind: 'chess', chessId: 'chess_char_1_17_a', row: 9, col: 6, dir: 'RIGHT', items: [] }],
+      },
+    ],
+    spawns: [{ enemyKey: 'enemy_1007_slime', count: 1 }],
+  };
+  const fbL = extractBattleFeatures(bossSpec, bossSpec.players[0], DATA);
+  const fbR = extractBattleFeatures(bossSpec, bossSpec.players[1], DATA);
+  assert.equal(fbL[idx.bossPoolHpNorm], 4, 'bossPoolHpNorm should read spec.boss.poolMax');
+  assert.ok(fbL[idx.routeCoverDps] > 0, `expected boss L routeCoverDps > 0, got ${fbL[idx.routeCoverDps]}`);
+  assert.equal(fbR[idx.avgCol], fbL[idx.avgCol], 'avgCol stays board-relative across L/R');
 });

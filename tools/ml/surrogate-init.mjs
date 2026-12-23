@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { initMlp } from '../../server/match/ml/mlp.js';
-import { SURROGATE_FEATURE_NAMES } from '../../server/match/ml/surrogateFeatures.js';
+import { SURROGATE_FEATURE_NAMES, SURROGATE_FEATURE_VERSION } from '../../server/match/ml/surrogateFeatures.js';
 
 const PRESET_SIZES = {
   small: [32, 16],
@@ -46,6 +46,7 @@ const model = initMlp({
   featureNames: SURROGATE_FEATURE_NAMES,
   seed,
 });
+model.featureVersion = SURROGATE_FEATURE_VERSION;
 
 const outPath = path.resolve(String(opt.out));
 fs.mkdirSync(path.dirname(outPath), { recursive: true });

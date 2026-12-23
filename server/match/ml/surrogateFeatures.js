@@ -1,7 +1,10 @@
 // (fork) rlbot #197: deterministic, browser-safe battle feature extractor (board + spatial placement + wave).
 // Works identically on live Match GameData (`gd.chess(id)` / `gd.enemy(key)`) and offline `{ chess, enemies }` objects.
 
-import { rotateOffset } from '../../sim/dir.js';
+import { rotateOffset, mirrorDir } from '../../sim/dir.js';
+import { BOSS_ROW_OFFSET, COLS } from '../../sim/constants.js';
+
+export const SURROGATE_FEATURE_VERSION = 2;
 
 const PROFESSIONS = ['PIONEER', 'WARRIOR', 'TANK', 'SNIPER', 'CASTER', 'MEDIC', 'SUPPORT', 'SPECIAL'];
 
@@ -28,6 +31,39 @@ const getEnemy = (gd, key) => {
   return typeof gd.enemy === 'function' ? gd.enemy(key) : gd.enemies?.[key] ?? null;
 };
 
+const getStage = (gd, id) => {
+  if (!gd || !id) return null;
+  return typeof gd.stage === 'function' ? gd.stage(id) : gd.stages?.[id] ?? null;
+};
+
+const pointRC = (pt) => {
+  if (Array.isArray(pt) && pt.length >= 2) {
+    const r = Number(pt[0]);
+    const c = Number(pt[1]);
+    return Number.isInteger(r) && Number.isInteger(c) ? [r, c] : null;
+  }
+  if (pt && typeof pt === 'object') {
+    if (Array.isArray(pt.pos)) return pointRC(pt.pos);
+    const r = Number(pt.row ?? pt.r);
+    const c = Number(pt.col ?? pt.c);
+    return Number.isInteger(r) && Number.isInteger(c) ? [r, c] : null;
+  }
+  return null;
+};
+
+const traceLine = (pts) => {
+  const out = [];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [r0, c0] = pts[i];
+    const [r1, c1] = pts[i + 1];
+    const steps = Math.max(Math.abs(r1 - r0), Math.abs(c1 - c0), 1);
+    for (let s = i === 0 ? 0 : 1; s <= steps; s++) {
+      out.push([Math.round(r0 + ((r1 - r0) * s) / steps), Math.round(c0 + ((c1 - c0) * s) / steps)]);
+    }
+  }
+  return out;
+};
+
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 
 /**
@@ -52,16 +88,56 @@ export function extractBattleFeatures(spec, pl, gd) {
   set('timeLimit', Number.isFinite(spec.timeLimit) ? spec.timeLimit : 150);
 
   // Collect ground & fly route tile sets
+  const stage = getStage(gd, spec.stageId);
+  const gpaths = (stage && (stage.groundPathsWithDevices || stage.groundPaths)) || {};
   const roadTiles = new Set();
   const flyTiles = new Set();
   for (const rt of spec.routes || []) {
-    const target = rt.fly || rt.motion === 'FLY' || rt.mode === 'AIR' ? flyTiles : roadTiles;
-    for (const pt of rt.waypoints || rt.tiles || rt.path || []) {
-      const r = Array.isArray(pt) ? pt[0] : pt?.row ?? pt?.r;
-      const c = Array.isArray(pt) ? pt[1] : pt?.col ?? pt?.c;
-      if (Number.isInteger(r) && Number.isInteger(c)) target.add(`${r},${c}`);
+    if (!rt) continue;
+    const isFly = !!(rt.fly || rt.motion === 'FLY' || rt.mode === 'AIR');
+    const target = isFly ? flyTiles : roadTiles;
+    const explicit = rt.waypoints || rt.tiles || rt.path;
+    if (Array.isArray(explicit) && explicit.length) {
+      for (const pt of explicit) {
+        const rc = pointRC(pt);
+        if (rc) target.add(`${rc[0]},${rc[1]}`);
+      }
+      continue;
+    }
+    const start = pointRC(rt.start);
+    const end = pointRC(rt.end);
+    if (!start || !end) continue;
+    const cps = Array.isArray(rt.checkpoints) ? rt.checkpoints.map(pointRC).filter(Boolean) : [];
+    let pts;
+    if (isFly) {
+      pts = traceLine([start, ...cps, end]);
+    } else {
+      const fullKey = `${start[0]},${start[1]}->${end[0]},${end[1]}`;
+      if (!cps.length && Array.isArray(gpaths[fullKey])) {
+        pts = gpaths[fullKey];
+      } else {
+        const legs = [start, ...cps, end];
+        pts = [];
+        for (let i = 0; i + 1 < legs.length; i++) {
+          const a = legs[i];
+          const b = legs[i + 1];
+          const legKey = `${a[0]},${a[1]}->${b[0]},${b[1]}`;
+          const seg = Array.isArray(gpaths[legKey]) ? gpaths[legKey] : traceLine([a, b]);
+          for (let j = i === 0 ? 0 : 1; j < seg.length; j++) pts.push(seg[j]);
+        }
+      }
+    }
+    const limit = pts.length > 1 ? pts.length - 1 : pts.length;
+    for (let i = 0; i < limit; i++) {
+      const pt = pts[i];
+      if (Array.isArray(pt) && Number.isInteger(pt[0]) && Number.isInteger(pt[1])) target.add(`${pt[0]},${pt[1]}`);
     }
   }
+
+  const bossLike = kind === 'boss' || kind === 'hidden';
+  const mirror = !!(pl?.mirror || (bossLike && pl?.side === 'R'));
+  const colOffset = Number(pl?.colOffset) || 0;
+  const rowOffset = pl?.rowOffset != null ? Number(pl.rowOffset) : null;
 
   const units = (pl?.units || []).filter((u) => !u.kind || u.kind === 'chess');
   const unitInfos = [];
@@ -101,12 +177,16 @@ export function extractBattleFeatures(spec, pl, gd) {
     if (isHeal) add('nHealer', 1);
     if (PROFESSIONS.includes(rec.profession)) add(`p_${rec.profession}`, 1);
 
-    const row = u.row ?? 0;
-    const col = u.col ?? 0;
-    const dir = u.dir || 'RIGHT';
-    sumRow += row;
-    sumCol += col;
-    if (dir === 'RIGHT') facingRight += 1;
+    const rawR = u.row ?? 0;
+    const rawC = u.col ?? 0;
+    const rawDir = u.dir || 'RIGHT';
+    sumRow += rawR;
+    sumCol += rawC;
+    if (rawDir === 'RIGHT') facingRight += 1;
+
+    const row = u.abs ? rawR : (rowOffset != null ? rawR + rowOffset : (bossLike && rawR >= 7 ? rawR + BOSS_ROW_OFFSET : rawR));
+    const col = u.abs ? rawC : (mirror ? (rawC <= 10 ? (COLS - 1) - rawC : rawC) : rawC + colOffset);
+    const fDir = mirror && !u.abs ? mirrorDir(rawDir) : rawDir;
 
     const tileKey = `${row},${col}`;
     const onRoad = roadTiles.has(tileKey);
@@ -115,15 +195,18 @@ export function extractBattleFeatures(spec, pl, gd) {
       add('roadBlockCap', s.blockCnt ?? 1);
     }
     if (isMelee && onRoad) add('meleeOnRoad', 1);
-    if (!isMelee && !onRoad) add('rangedHighGround', 1);
+    const glyph = stage?.rows?.[row]?.[col];
+    const tileMeta = glyph != null ? stage?.tiles?.[glyph] : null;
+    const isHigh = tileMeta ? tileMeta.height === 'HIGH' : !onRoad;
+    if (!isMelee && isHigh) add('rangedHighGround', 1);
 
     const grid = Array.isArray(rec.rangeGrid) && rec.rangeGrid.length ? rec.rangeGrid : [[0, 0], [0, 1]];
     const covered = new Set();
     for (const [dr, dc] of grid) {
-      const [rr, cc] = rotateOffset(dr, dc, dir);
+      const [rr, cc] = rotateOffset(dr, dc, fDir);
       covered.add(`${row + rr},${col + cc}`);
     }
-    unitInfos.push({ row, col, tileKey, dps, hitsFly, isHeal, isBlocker, covered });
+    unitInfos.push({ row: rawR, col: rawC, tileKey, dps, hitsFly, isHeal, isBlocker, covered });
   }
 
   const nU = f[idx.nUnits];
@@ -216,7 +299,8 @@ export function extractBattleFeatures(spec, pl, gd) {
     set('atkPerEHp', clamp((f[idx.sumAtkDps] / eHp) * 1000, 0, 100));
   }
   if (eCount > 0) set('eSpeed', f[idx.eSpeed] / eCount);
-  if (spec.sharedBoss?.maxHp > 0) set('bossPoolHpNorm', spec.sharedBoss.maxHp / 1e6);
+  const poolMax = spec.sharedBoss?.maxHp || spec.boss?.poolMax || 0;
+  if (poolMax > 0) set('bossPoolHpNorm', poolMax / 1e6);
 
   return f;
 }

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { getData } from '../../server/data.js';
-import { extractBattleFeatures, SURROGATE_FEATURE_NAMES } from '../../server/match/ml/surrogateFeatures.js';
+import { extractBattleFeatures, SURROGATE_FEATURE_NAMES, SURROGATE_FEATURE_VERSION } from '../../server/match/ml/surrogateFeatures.js';
 import { initMlp, createAdamState, fitNorm, mlpTrainBatch, mlpForward, roundMlpWeights } from '../../server/match/ml/mlp.js';
 
 function parseArgs(argv) {
@@ -88,6 +88,7 @@ if (inPath) {
     seed: Number(opt.seed) || 42,
   });
 }
+model.featureVersion = SURROGATE_FEATURE_VERSION;
 
 const cacheDir = opt.cache ? path.resolve(String(opt.cache)) : null;
 if (cacheDir) fs.mkdirSync(cacheDir, { recursive: true });
@@ -98,7 +99,7 @@ const valRows = [];
 let filesLoaded = 0;
 
 for (const file of files) {
-  const cacheKey = cacheDir ? path.join(cacheDir, `${path.basename(file, '.json.gz')}.json`) : null;
+  const cacheKey = cacheDir ? path.join(cacheDir, `${path.basename(file, '.json.gz')}.v${SURROGATE_FEATURE_VERSION}.json`) : null;
   let cached = null;
   if (cacheKey && fs.existsSync(cacheKey)) {
     try { cached = JSON.parse(fs.readFileSync(cacheKey, 'utf8')); } catch { cached = null; }
@@ -111,20 +112,34 @@ for (const file of files) {
     } else {
       const seed = Number(rec.seed) || 0;
       const rows = [];
+      const bossBattles = (rec.battles || []).filter((b) => !b.synthetic && (b.kind === 'boss' || b.kind === 'hidden'));
       for (const bt of rec.battles || []) {
-        if (bt.synthetic || !bt.out || !bt.spec?.players) continue;
+        if (bt.synthetic || !bt.spec?.players) continue;
         const bossLike = bt.kind === 'boss' || bt.kind === 'hidden';
-        const poolMax = bt.spec?.sharedBoss?.maxHp || 0;
+        if (!bossLike && !bt.out) continue;
+        const poolMax = bt.spec?.sharedBoss?.maxHp || bt.spec?.boss?.poolMax || 0;
         for (const pl of bt.spec.players) {
-          const o = bt.out[pl.playerId];
-          if (!o) continue;
+          const o = bt.out?.[pl.playerId] ?? null;
+          if (!bossLike && !o) continue;
           const x = extractBattleFeatures(bt.spec, pl, gd);
-          const clean01 = o.leaks === 0 ? 1 : 0;
-          const leakFrac = o.total > 0 ? Math.min(1, o.leaks / o.total) : 0;
-          const seatRow = rec.seats?.find((s) => s.seat === pl.playerId);
-          const bossDmgFrac = bossLike && poolMax > 0 && seatRow?.stats?.bossDamage != null
-            ? Math.min(1.5, Math.max(0, seatRow.stats.bossDamage / poolMax))
-            : null;
+          const clean01 = o ? (o.leaks === 0 ? 1 : 0) : null;
+          const leakFrac = o ? (o.total > 0 ? Math.min(1, o.leaks / o.total) : 0) : null;
+          let bossDmgFrac = null;
+          if (bossLike && poolMax > 0) {
+            const seatRow = rec.seats?.find((s) => s.seat === pl.playerId);
+            if (seatRow?.stats?.bossDamage != null) {
+              if (bossBattles.length === 1) {
+                bossDmgFrac = Math.min(1.5, Math.max(0, seatRow.stats.bossDamage / poolMax));
+              } else if (bossBattles.length === 2 && (rec.seats?.length ?? 0) === 1) {
+                if (bt.kind === 'boss') bossDmgFrac = 1.0;
+                else {
+                  const r14Max = bossBattles[0]?.spec?.boss?.poolMax || bossBattles[0]?.spec?.sharedBoss?.maxHp || 0;
+                  bossDmgFrac = Math.min(1.5, Math.max(0, Math.max(0, seatRow.stats.bossDamage - r14Max) / poolMax));
+                }
+              }
+            }
+          }
+          if (clean01 == null && leakFrac == null && bossDmgFrac == null) continue;
           rows.push({ x, y: [clean01, leakFrac, bossDmgFrac] });
         }
       }
@@ -175,19 +190,33 @@ roundMlpWeights(model);
 const evalRows = valRows.length ? valRows : trainRows.slice(0, Math.min(500, trainRows.length));
 let valLoss = 0;
 let leakMae = 0;
+let leakCount = 0;
 let cleanRight = 0;
+let cleanCount = 0;
+let bossMae = 0;
+let bossCount = 0;
 for (const r of evalRows) {
   const p = mlpForward(model, r.x);
-  const d0 = p[0] - r.y[0];
-  const d1 = p[1] - r.y[1];
-  valLoss += 0.5 * (d0 * d0 + d1 * d1);
-  if (r.y[2] != null) valLoss += 0.5 * (p[2] - r.y[2]) * (p[2] - r.y[2]);
-  leakMae += Math.abs(Math.max(0, Math.min(1, p[1])) - r.y[1]);
-  if ((p[0] >= 0.5 ? 1 : 0) === r.y[0]) cleanRight++;
+  if (r.y[0] != null) {
+    valLoss += 0.5 * (p[0] - r.y[0]) * (p[0] - r.y[0]);
+    cleanCount++;
+    if ((p[0] >= 0.5 ? 1 : 0) === r.y[0]) cleanRight++;
+  }
+  if (r.y[1] != null) {
+    valLoss += 0.5 * (p[1] - r.y[1]) * (p[1] - r.y[1]);
+    leakMae += Math.abs(Math.max(0, Math.min(1, p[1])) - r.y[1]);
+    leakCount++;
+  }
+  if (r.y[2] != null) {
+    valLoss += 0.5 * (p[2] - r.y[2]) * (p[2] - r.y[2]);
+    bossMae += Math.abs(Math.max(0, Math.min(1.5, p[2])) - r.y[2]);
+    bossCount++;
+  }
 }
 valLoss /= evalRows.length;
-leakMae /= evalRows.length;
-const valCleanAcc = cleanRight / evalRows.length;
+leakMae = leakCount ? leakMae / leakCount : 0;
+const valCleanAcc = cleanCount ? cleanRight / cleanCount : 0;
+const valBossMae = bossCount ? Math.round((bossMae / bossCount) * 1e5) / 1e5 : null;
 
 meta.steps += steps;
 meta.recordsSeen = filesLoaded;
@@ -195,6 +224,8 @@ meta.samplesSeen = trainRows.length + valRows.length;
 meta.valLoss = Math.round(valLoss * 1e5) / 1e5;
 meta.valCleanAcc = Math.round(valCleanAcc * 1e4) / 1e4;
 meta.valLeakMae = Math.round(leakMae * 1e5) / 1e5;
+meta.valBossMae = valBossMae;
+meta.valBossSamples = bossCount;
 model.modelId = `surrogate-${size}-${meta.steps}`;
 meta.history.push({
   step: meta.steps,
@@ -203,6 +234,8 @@ meta.history.push({
   valLoss: meta.valLoss,
   valCleanAcc: meta.valCleanAcc,
   valLeakMae: meta.valLeakMae,
+  valBossMae: meta.valBossMae,
+  valBossSamples: bossCount,
   trainSamples: trainRows.length,
   valSamples: valRows.length,
 });
@@ -232,14 +265,20 @@ if (opt['global-best']) {
   const gbPath = path.resolve(String(opt['global-best']));
   let prevGb = Infinity;
   let prevValSamples = 0;
+  let prevFeatVer = 1;
   if (fs.existsSync(gbPath)) {
     try {
       const gb = JSON.parse(fs.readFileSync(gbPath, 'utf8'));
       prevGb = gb.trainMeta?.valLoss ?? Infinity;
       prevValSamples = gb.trainMeta?.history?.at(-1)?.valSamples ?? 0;
+      prevFeatVer = gb.featureVersion ?? 1;
     } catch {}
   }
-  if (meta.valLoss <= prevGb || evalRows.length > prevValSamples * 1.25 || !fs.existsSync(gbPath)) {
+  const curFeatVer = model.featureVersion ?? 1;
+  const promote = !fs.existsSync(gbPath)
+    || (prevFeatVer < curFeatVer && meta.valCleanAcc >= 0.80)
+    || (prevFeatVer === curFeatVer && (meta.valLoss <= prevGb || evalRows.length > prevValSamples * 1.25));
+  if (promote) {
     writeAtomic(gbPath, model);
   }
 }
@@ -253,4 +292,4 @@ if (opt.snapshots) {
   }
 }
 
-console.log(`surrogate-train (${size} step=${meta.steps}): files=${filesLoaded} train=${trainRows.length} val=${valRows.length} trainLoss=${lastTrainLoss.toFixed(4)} valLoss=${valLoss.toFixed(4)} valCleanAcc=${(100 * valCleanAcc).toFixed(1)}%`);
+console.log(`surrogate-train (${size} step=${meta.steps}): files=${filesLoaded} train=${trainRows.length} val=${valRows.length} trainLoss=${lastTrainLoss.toFixed(4)} valLoss=${valLoss.toFixed(4)} valCleanAcc=${(100 * valCleanAcc).toFixed(1)}% valBossMae=${valBossMae != null ? valBossMae.toFixed(4) : 'n/a'} (bossVal=${bossCount})`);
