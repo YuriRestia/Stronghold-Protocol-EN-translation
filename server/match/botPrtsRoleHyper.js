@@ -6,6 +6,7 @@ import {
   CIVILIGHT_BASE,
   CIVILIGHT_TARGET_PRIORITY,
   deckCountingBonds,
+  hasActiveEngineBond,
   HYPER_PRINTER_ACTIVE_BONDS,
   HYPER_PRINTER_PRIORITY,
   INVESTOR_BOND,
@@ -523,6 +524,83 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       }
     }
     return 0;
+  }
+
+  /** @returns {boolean} */
+  relaxesPlanHoldForEngine(m, ps) {
+    return this.isDesignatedEngineSeat(m, ps)
+      && (ps?.lp ?? 0) >= 10
+      && hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
+  }
+
+  /** @returns {boolean} */
+  countsUnitSellInCashBack(_m, _ps) {
+    return true;
+  }
+
+  /** @returns {number} */
+  engineMultiplierBuyBonus(m, ps, gd, rec, info) {
+    if (!gd || !rec || !info?.roleTag) return 0;
+    const round = m?.round ?? 0;
+    const bossRound = gd.bossRound ?? 14;
+    if (round < 6 || round >= bossRound || (ps?.lp ?? 0) < 10) return 0;
+    if (info.owned && !info.merges) return 0;
+
+    const tag = info.roleTag;
+    const hasActiveEngine = hasActiveEngineBond(m, ps, gd);
+    let bonus = 0;
+
+    if (tag.isEnginePrinter && !tag.isConverter) {
+      const targets = Array.isArray(tag.targetEngineBonds) ? tag.targetEngineBonds : [];
+      for (const bondId of targets) {
+        if (isBondBlockedSimple(m, gd, bondId)) continue;
+        const bondRec = typeof gd.bond === 'function' ? gd.bond(bondId) : gd.bonds?.[bondId];
+        const milestones = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+        const topMs = milestones.reduce(
+          (mx, ms) => ((ms?.layer ?? 0) >= 100 ? Math.max(mx, ms.layer) : mx),
+          0,
+        ) || 150;
+        const curLayers = ps?.layers?.[bondId] ?? ps?.bonds?.[bondId]?.layers ?? 0;
+        if (curLayers < topMs) {
+          if (ps?.bonds?.[bondId]?.active) {
+            bonus = Math.max(bonus, 55);
+          } else {
+            bonus = Math.max(bonus, 45);
+          }
+        }
+      }
+    }
+
+    if (tag.isRetrigger && (hasActiveEngine || info.hasObtainEngine)) {
+      bonus = Math.max(bonus, 50);
+    }
+
+    if (
+      (tag.isCopyPrepFin || tag.isCopyPrepStart)
+      && (info.hasPrinter || info.hasPrepTrigger || info.hasPrepStartTrigger || (round >= 8 && hasActiveEngine))
+    ) {
+      bonus = Math.max(bonus, 44);
+    }
+
+    if (tag.isBattleStackDoubler && round >= 7 && (info.hasInBattleEngineStacker || hasActiveEngine)) {
+      bonus = Math.max(bonus, 42);
+    }
+
+    if (tag.isConverter && round >= 8 && hasActiveEngine) {
+      bonus = Math.max(bonus, 40);
+    }
+
+    return bonus;
+  }
+
+  /** @returns {boolean} */
+  usesRefreshDiscountInEngineRoll(_m, _ps) {
+    return true;
+  }
+
+  /** @returns {boolean} */
+  keepsMultipliersWhenTeamLow(m, ps) {
+    return (ps?.lp ?? 0) >= 12 && hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
   }
 
   /**

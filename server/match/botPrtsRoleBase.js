@@ -610,6 +610,59 @@ export class PrtsRoleBase {
   }
 
   /**
+   * True when this role relaxes spending-plan hold/refresh gates for active engine cycling.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  relaxesPlanHoldForEngine(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when shop cycle cash-back counts guaranteed unit sell value from `kind === 'unit'` grants.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  countsUnitSellInCashBack(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * Data-driven buy score bonus for engine printers, retriggers, copiers, stack doublers, and converters.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @param {any} _rec
+   * @param {any} _info
+   * @returns {number}
+   */
+  engineMultiplierBuyBonus(_m, _ps, _gd, _rec, _info) {
+    return 0;
+  }
+
+  /**
+   * True when the natural infinite loop factors `bond_refresh_shop_next_free` probability into paid rolls.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  usesRefreshDiscountInEngineRoll(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when lineup scoring keeps engine multipliers active even while team average LP is low.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  keepsMultipliersWhenTeamLow(_m, _ps) {
+    return false;
+  }
+
+  /**
    * Combat equipment purchase policy for this role.
    * All roles route loose gear through prtsSpendPlan and spend-down rather than Step 2 vacuuming.
    * @param {any} _m

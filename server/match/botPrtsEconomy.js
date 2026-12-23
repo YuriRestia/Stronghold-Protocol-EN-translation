@@ -130,6 +130,7 @@ import {
 import { prtsWaveRoutes } from './botPrtsWave.js';
 import {
   allianceDamageMul,
+  classifyEngineRole,
   COMBAT_ITEM_CATEGORIES,
   copyFrontOperators,
   enablerDeals,
@@ -1150,7 +1151,9 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     const avgLp = aliveMates.length
       ? aliveMates.reduce((s, p) => s + (p.lp ?? 0), 0) / aliveMates.length
       : (ps.lp ?? 0);
-    const safeToFarm = !duckLobby && (ps.lp ?? 0) >= 20 && (m.isSolo || avgLp >= 18);
+    const keepMulti = prtsDesignatedPolicy(m, ps).keepsMultipliersWhenTeamLow(m, ps);
+    const safeToFarm = !duckLobby
+      && (keepMulti ? (ps.lp ?? 0) >= 12 : ((ps.lp ?? 0) >= 20 && (m.isSolo || avgLp >= 18)));
     const visiPrimary = !visiBlocked && visiAct && visiL < 150;
     const invPrimary = !investBlocked && invAct && invL < 100;
     const miraPrimary = !isBondBlocked(m, gd, 'miraShip') && miraAct && (ps.layers?.miraShip || 0) < 100;
@@ -1968,8 +1971,10 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
     s += engineBuyValue(m, ps, ctx, id).points;
     if (econ.isRefreshEngine) s += 22;
     if (inFocus && isWantedMultiplierRec(gd, ps, rec, inFocus)) s += 12;
+    const sBeforeHyper = s;
+    const ownedPieces = ps.allChess();
     if (hyperFarm && m.round >= 7) {
-      const owned304 = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
+      const owned304 = ownedPieces.filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
       const wantSwireBank = m.round <= 11 && (!investBlocked || !isBondBlocked(m, gd, 'yanShip')) && owned304 < 4;
       if (wantSwireBank && base === SWIRE_ALTER_BASE) {
         s += (ownedCopies + 1 >= need) ? 58 : 42;
@@ -1992,7 +1997,7 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
         }
       }
       if (!visiBlocked && visiL < 150) {
-        const owned501 = ps.allChess().filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)).length;
+        const owned501 = ownedPieces.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)).length;
         if (base === EXECUTOR_ALTER_BASE && (owned501 < 2 || ownedCopies + 1 >= need)) s += 65;
         if (base === CIVILIGHT_BASE && !ctx.owned.bases.has(base) && owned501 >= 1) s += 48;
         if (base === INES_BASE && !ctx.owned.bases.has(base)) s += 42;
@@ -2003,6 +2008,36 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
       const neededEngines = m.round >= 4 && ps.lp >= 18 ? neededHandEngineBonds(m, ps, rec) : [];
       if (neededEngines.length) s += neededEngines.length >= 2 ? 38 : 26;
     }
+    const legacyHyperBonus = s - sBeforeHyper;
+    const roleTag = classifyEngineRole(gd, rec);
+    let hasObtainEngine = false;
+    let hasInBattleEngineStacker = false;
+    let hasOwnedPrinter = false;
+    let hasPrepStartTrigger = false;
+    const obtainEngineBases = new Set(retriggerTable(gd).obtain.map((oid) => gd.baseIdOf(oid)));
+    for (const q of ownedPieces) {
+      if (!q || q.kind !== 'chess') continue;
+      const qb = gd.baseIdOf(q.id);
+      if (obtainEngineBases.has(qb)) hasObtainEngine = true;
+      const qRec = gd.chess(q.id);
+      if (!qRec) continue;
+      const qTag = classifyEngineRole(gd, qRec);
+      if (qTag.isEnginePrinter) hasOwnedPrinter = true;
+      if (qTag.isInBattle && qTag.targetEngineBonds.length > 0) hasInBattleEngineStacker = true;
+      if (qTag.isPrepStart || traitsOf(gd, qRec).some((t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront')) {
+        hasPrepStartTrigger = true;
+      }
+    }
+    const multiBonus = prtsDesignatedPolicy(m, ps).engineMultiplierBuyBonus(m, ps, gd, rec, {
+      owned: ctx.owned.bases.has(base),
+      merges: ownedCopies + 1 >= need,
+      roleTag,
+      hasObtainEngine,
+      hasInBattleEngineStacker,
+      hasPrinter: hasOwnedPrinter,
+      hasPrepStartTrigger,
+    });
+    s = sBeforeHyper + Math.max(legacyHyperBonus, multiBonus);
     if (m.round <= 8) s += econ.gainGoldNext * 3 + econ.gainFreeRefresh * 3 + econ.gainEquip * 4;
   }
 
@@ -3990,13 +4025,14 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
         ? desigPolicy
         : prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }))
         .naturalInfiniteMaxActions('loop');
+      const relaxEngineHold = desigPolicy.relaxesPlanHoldForEngine(m, ps);
       yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
         maxActions: maxInfActions,
         reserve,
         takeOffers: () => prtsTakeOffers(m, ps),
         freeHandRoom: () => makePrtsHandRoom(m, ps),
-        floor: planHold ? planHold() : 0,
-        mayRefresh: planHold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
+        floor: (!relaxEngineHold && planHold) ? planHold() : 0,
+        mayRefresh: (!relaxEngineHold && planHold) ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
       }), { reserve, hold: planHold });
       memo = null;
       prtsTakeOffers(m, ps);

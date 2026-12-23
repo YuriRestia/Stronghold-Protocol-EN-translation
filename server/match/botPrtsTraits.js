@@ -18,7 +18,7 @@ import { allianceRow } from './botPrtsAllianceTable.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
-import { prtsLpDanger } from './botPrtsRoles.js';
+import { engineBondIds, prtsLpDanger } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 
@@ -1764,6 +1764,108 @@ export function copyFrontOperators(gd) {
   }
   const out = { prepStart, prepEnd, all: [...all] };
   copyFrontOperatorsCache.set(gd, out);
+  return out;
+}
+
+const engineRoleCache = new WeakMap();
+
+/**
+ * Pure P1 classifier for an operator's engine role, derived solely from `data/garrisons.json`
+ * and `data/bonds.json` engine buff keys (cached per `gd` object and `rec.id`).
+ * @param {any} gd
+ * @param {any} rec
+ */
+export function classifyEngineRole(gd, rec) {
+  const empty = Object.freeze({
+    isEnginePrinter: false,
+    targetEngineBonds: Object.freeze([]),
+    isConverter: false,
+    isRetrigger: false,
+    isCopyPrepStart: false,
+    isCopyPrepFin: false,
+    isBattleStackDoubler: false,
+    isPrepStart: false,
+    isPrepFin: false,
+    isInBattle: false,
+  });
+  if (!gd || !rec || typeof gd.garrison !== 'function') return empty;
+  let byId = engineRoleCache.get(gd);
+  if (!byId) {
+    byId = new Map();
+    engineRoleCache.set(gd, byId);
+  }
+  const cacheKey = rec.id || '';
+  if (cacheKey && byId.has(cacheKey)) return byId.get(cacheKey);
+
+  const engSet = new Set(engineBondIds(gd));
+  const targetSet = new Set();
+  let isConverter = false;
+  let isRetrigger = false;
+  let isCopyPrepStart = false;
+  let isCopyPrepFin = false;
+  let isBattleStackDoubler = false;
+  let isPrepStart = false;
+  let isPrepFin = false;
+  let isInBattle = false;
+
+  for (const gid of rec.garrisonIds || []) {
+    const g = gd.garrison(gid);
+    if (!g) continue;
+    const key = g.effectKey;
+    const bs = g.bbStr || {};
+
+    if (key === 'SERVER_TRIGGER_ANOTHER') isRetrigger = true;
+    if (key === 'SERVER_FRONT_SAME_EFFECT_PREP_START') isCopyPrepStart = true;
+    if (key === 'SERVER_FRONT_SAME_EFFECT_PREP_FIN') isCopyPrepFin = true;
+    if (g.eventType === 'IN_BATTLE' && bs.key === 'act1autochess_gar_event_addition_cnt') {
+      isBattleStackDoubler = true;
+    }
+
+    const isBondLayerEffect = key === 'SERVER_ADD_BOND_CHESS_ALL'
+      || key === 'SERVER_ADD_BOND_METHOD'
+      || key === 'SERVER_ADD_BOND_ROUND_COIN_COST'
+      || (typeof g.effectType === 'string' && (g.effectType.startsWith('SERVER_ADD_BOND') || g.effectType === 'ADD_BOND'))
+      || (typeof key === 'string' && key.startsWith('SERVER_ADD_BOND'));
+    if (!isBondLayerEffect) continue;
+
+    const namedBonds = key === 'SERVER_ADD_BOND_CHESS_ALL'
+      ? (Array.isArray(rec.bonds) ? rec.bonds : [])
+      : [...ids(bs.bond), ...ids(bs.bond_id)];
+
+    const engHits = namedBonds.filter((b) => engSet.has(b));
+    for (const b of engHits) targetSet.add(b);
+
+    let convertsHere = false;
+    if (key === 'SERVER_ADD_BOND_METHOD') {
+      const method = bs.add_method;
+      if ((method === 'round_gain_char' || method === 'spent') && engHits.length === 0) {
+        convertsHere = true;
+      }
+    } else if (key === 'SERVER_ADD_BOND_ROUND_COIN_COST' && engHits.length === 0) {
+      convertsHere = true;
+    }
+    if (convertsHere) isConverter = true;
+
+    if (engHits.length > 0 || convertsHere) {
+      if (g.eventType === 'SERVER_PREP_START') isPrepStart = true;
+      else if (g.eventType === 'SERVER_PREP_FIN') isPrepFin = true;
+      else if (g.eventType === 'IN_BATTLE') isInBattle = true;
+    }
+  }
+
+  const out = Object.freeze({
+    isEnginePrinter: targetSet.size > 0 || isConverter,
+    targetEngineBonds: Object.freeze([...targetSet]),
+    isConverter,
+    isRetrigger,
+    isCopyPrepStart,
+    isCopyPrepFin,
+    isBattleStackDoubler,
+    isPrepStart,
+    isPrepFin,
+    isInBattle,
+  });
+  if (cacheKey) byId.set(cacheKey, out);
   return out;
 }
 

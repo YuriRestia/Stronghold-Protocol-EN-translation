@@ -54,6 +54,12 @@ export const MIRA_BOND = 'miraShip';
 
 export const PRIMARY_ENGINE_BONDS = Object.freeze([INVESTOR_BOND, VISI_BOND]);
 
+export const ENGINE_BOND_BUFF_KEYS = Object.freeze(new Set([
+  'bond_layer_char_garrison_bonus',
+  'bond_refresh_shop_next_free',
+  'bond_multi_layer_char_goods_price_bond_discount',
+]));
+
 export const HYPER_PRINTER_ACTIVE_BONDS = Object.freeze({
   [MOUNTAIN_BASE]: Object.freeze([INVESTOR_BOND]),
   [SANTALLA_BASE]: Object.freeze([VISI_BOND]),
@@ -64,6 +70,67 @@ export const HYPER_PRINTER_ACTIVE_BONDS = Object.freeze({
 
 const PAGER_ITEM_ID = 'chess_item_4_01_e_a';
 const DECK_COUNTING_BONDS_CACHE = new WeakMap();
+const ENGINE_BOND_IDS_CACHE = new WeakMap();
+
+/**
+ * Frozen list of bond IDs whose buffs contain at least one key in `ENGINE_BOND_BUFF_KEYS`
+ * (cached per `gd` object). Derived purely from `data/bonds.json`.
+ */
+export function engineBondIds(gd) {
+  if (!gd || typeof gd !== 'object') return Object.freeze([]);
+  if (ENGINE_BOND_IDS_CACHE.has(gd)) return ENGINE_BOND_IDS_CACHE.get(gd);
+  const out = [];
+  const hasEngineBuff = (bondRec) => Array.isArray(bondRec?.buffs)
+    && bondRec.buffs.some((b) => ENGINE_BOND_BUFF_KEYS.has(b?.key));
+  if (Array.isArray(gd.bondIds) && typeof gd.bond === 'function') {
+    for (const id of gd.bondIds) {
+      if (hasEngineBuff(gd.bond(id))) out.push(id);
+    }
+  } else if (gd.bonds && typeof gd.bonds === 'object') {
+    for (const id of Object.keys(gd.bonds)) {
+      if (hasEngineBuff(gd.bonds[id])) out.push(id);
+    }
+  }
+  const frozen = Object.freeze(out);
+  ENGINE_BOND_IDS_CACHE.set(gd, frozen);
+  return frozen;
+}
+
+/**
+ * True when any unblocked active bond on `ps` has a buff key in `ENGINE_BOND_BUFF_KEYS`.
+ */
+export function hasActiveEngineBond(m, ps, gd = ps?.gd || m?.gd) {
+  if (!ps || !gd) return false;
+  for (const id of engineBondIds(gd)) {
+    if (ps.bonds?.[id]?.active && !isBondBlockedSimple(m, gd, id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Combined `bond_refresh_shop_next_free` probability across all active bonds on `ps`,
+ * computed as `1 - prod(1 - clamp01(baseprob + prob * max(0, layers)))`.
+ */
+export function activeRefreshDiscountProb(gd, ps) {
+  if (!gd || !ps) return 0;
+  let missProb = 1;
+  for (const id of engineBondIds(gd)) {
+    if (!ps.bonds?.[id]?.active) continue;
+    const bondRec = typeof gd.bond === 'function' ? gd.bond(id) : gd.bonds?.[id];
+    const buffs = Array.isArray(bondRec?.buffs) ? bondRec.buffs : [];
+    const layers = Math.max(0, Number(ps.layers?.[id] ?? ps.bonds?.[id]?.layers ?? 0) || 0);
+    for (const buff of buffs) {
+      if (buff?.key !== 'bond_refresh_shop_next_free') continue;
+      const baseProb = Number(buff.bb?.baseprob ?? 0) || 0;
+      const perLayer = Number(buff.bb?.prob ?? 0) || 0;
+      const p = Math.max(0, Math.min(1, baseProb + perLayer * layers));
+      missProb *= (1 - p);
+    }
+  }
+  return Math.max(0, Math.min(1, 1 - missProb));
+}
 
 /**
  * Frozen list of bond IDs whose `countMode` is `'BOARD_AND_DECK'` (cached per `gd` object).

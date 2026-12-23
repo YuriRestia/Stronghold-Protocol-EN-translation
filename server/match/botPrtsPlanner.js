@@ -357,7 +357,18 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
 // `hold(idx)` for the paths that buy a named slot, `held()` for those that take a number), and its refreshes outside
 // the plan throw away none of the plan's buys (prtsPlanAllowsRefresh). The branches stay alternatives the planner
 // compares; none of them spends before the plan has seen the shops.
-function branchHold(sm, sps, reserve, foresight = null) {
+function branchHold(sm, sps, reserve, foresight = null, { relaxForEngine = false } = {}) {
+  if (relaxForEngine) {
+    return {
+      hold: null,
+      held: () => reserve,
+      runLimits: () => ({
+        reserve,
+        floor: 0,
+        mayRefresh: null,
+      }),
+    };
+  }
   const hold = prtsPlanHoldFn(sm, sps, { foresight });
   return {
     hold,
@@ -372,7 +383,8 @@ function branchHold(sm, sps, reserve, foresight = null) {
 }
 
 function runEngineCycleBranch(sm, sps, { reserve, useForesight, isHyperBattery = false }) {
-  const { hold, held, runLimits } = branchHold(sm, sps, reserve, useForesight);
+  const relaxForEngine = isHyperBattery && prtsDesignatedPolicy(sm, sps).relaxesPlanHoldForEngine(sm, sps);
+  const { hold, held, runLimits } = branchHold(sm, sps, reserve, useForesight, { relaxForEngine });
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   buyNeededCoopHealer(sm, sps, { reserve, hold });
   for (let guard = 0; guard < 3; guard++) {
@@ -406,7 +418,8 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBat
   const gd = gdOf(sm, sps);
   const focus = prtsState(sps).focus ?? null;
   const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
-  const { hold, held, runLimits } = branchHold(sm, sps, reserve, useForesight);
+  const relaxForEngine = isHyperBattery && prtsDesignatedPolicy(sm, sps).relaxesPlanHoldForEngine(sm, sps);
+  const { hold, held, runLimits } = branchHold(sm, sps, reserve, useForesight, { relaxForEngine });
 
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   buyNeededCoopHealer(sm, sps, { reserve, hold });
@@ -465,7 +478,7 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBat
 
     buyInvestorMembersFirst(sm, sps, { reserve, hold });
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-    if (!prtsPlanAllowsRefresh(sm, sps, { foresight: useForesight })) break;
+    if (!relaxForEngine && !prtsPlanAllowsRefresh(sm, sps, { foresight: useForesight })) break;
     if (sps.funds < cost + reserve + 3 || !tryAction(() => sps.refresh())) break;
   }
 
@@ -527,7 +540,8 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
 
 function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper', isHyperBattery = true }) {
   const gd = gdOf(sm, sps);
-  const { hold, held, runLimits } = branchHold(sm, sps, reserve);
+  const relaxForEngine = isHyperBattery && prtsDesignatedPolicy(sm, sps).relaxesPlanHoldForEngine(sm, sps);
+  const { hold, held, runLimits } = branchHold(sm, sps, reserve, null, { relaxForEngine });
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   if (!sm.isSolo && !hasTeamMedic(sm, gd) && sm.round >= 5) {
     const ownsSustain = sps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
@@ -556,7 +570,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper', isHyperB
     if (!needInvest && (!needVisi || !needMira)) break;
     buyInvestorMembersFirst(sm, sps, { reserve, hold });
     const cost = sps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
-    if (!prtsPlanAllowsRefresh(sm, sps)) break;
+    if (!relaxForEngine && !prtsPlanAllowsRefresh(sm, sps)) break;
     if (sps.funds < cost + reserve + 2 || !tryAction(() => sps.refresh())) break;
   }
 
@@ -882,7 +896,13 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
     const r2OpeningFunds = (sps.funds || 0) + (sps.shop?.freeRefreshes || 0);
     const nextReserve = fundsReserveOf(sm, sps);
     // the next round's prep opens as a live one does: the preamble builds that round's plan and protection
-    prtsPrepPreamble(sm, sps, { stance: role, foresight: useForesight });
+    const prevSkipProbe = sm._prtsSkipRedeployProbe;
+    sm._prtsSkipRedeployProbe = true;
+    try {
+      prtsPrepPreamble(sm, sps, { stance: role, foresight: useForesight });
+    } finally {
+      sm._prtsSkipRedeployProbe = prevSkipProbe;
+    }
     if (shouldRunNaturalInfinite(sm, sps)) {
       drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
         maxActions: 80,

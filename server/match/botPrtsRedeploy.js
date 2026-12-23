@@ -139,6 +139,7 @@ export function prtsRedeployProbe(m, ps, { ids }) {
     cache.set(gd, memo);
   }
   if (memo.has(key)) return memo.get(key);
+  if (m._prtsSkipRedeployProbe) return null;
   if (!takeBattle(ps, m.round)) return PROBE_SKIPPED;
   const value = runProbe(m, built.opts, wave);
   if (memo.size >= PROBE_CACHE_MAX) memo.delete(memo.keys().next().value);

@@ -7,13 +7,21 @@ import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
-import { copyFrontOperators, prtsPriceToken, retriggerTable, traitBuyValues, traitsOf } from './botPrtsTraits.js';
+import {
+  classifyEngineRole,
+  copyFrontOperators,
+  prtsPriceToken,
+  retriggerTable,
+  traitBuyValues,
+  traitsOf,
+} from './botPrtsTraits.js';
 import {
   prtsDesignatedPolicy,
   prtsEffectivePolicy,
   prtsPolicyIds,
 } from './botPrtsPolicy.js';
 import {
+  activeRefreshDiscountProb,
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
   DUSK_BASE,
@@ -543,18 +551,32 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   // `profitOnly` takes only a cycle whose funds alone come back with profit. `invMul` is kept for the callers' order.
   // `floor`: funds the buy must leave whatever comes back (row 6o: the spending plan's, botPrtsEconomy.js prtsPlanHold;
   // a cycled unit may be kept, so its sale is not counted on).
-  if (floor > 0 && ps.funds - price < floor) return -1;
   // A once-per-round strategy price token is a scarce resource: if cycling this slot would burn it,
   // price the cycle at its undiscounted base price so the discount is never treated as free buy-and-sell profit.
+  const desigPolicy = prtsDesignatedPolicy(m, ps);
   const token = prtsPriceToken(m, ps, gd);
   const usesToken = !!token?.unused && token.qualifies(slot.id);
   const basePrice = usesToken ? Math.max(price, token.basePrice(slot)) : price;
   const tv = traitBuyValues(m, ps, { gd, owned: ownedBandSummary(m, ps) }, slot.id, basePrice);
+  const countUnitSell = desigPolicy.countsUnitSellInCashBack(m, ps);
+  const sellEntry = gd.economy?.chessSell?.[1];
+  const unitSellVal = typeof sellEntry === 'number'
+    ? sellEntry
+    : (Number.isFinite(sellEntry?.normal) ? sellEntry.normal : 1);
   let cashBack = 0;
   for (const r of tv.rewards) {
-    if (r.on !== 'hold' && (r.kind === 'funds' || r.kind === 'refresh')) cashBack += r.funds;
+    if (r.on === 'hold') continue;
+    if (r.kind === 'funds' || r.kind === 'refresh') {
+      cashBack += r.funds;
+    } else if (countUnitSell && r.kind === 'unit') {
+      cashBack += Math.min(Math.max(0, r.funds || 0), Math.max(0, r.amount || 1) * unitSellVal);
+    }
   }
-  const momentum = profitOnly ? 0 : prtsDesignatedPolicy(m, ps).cycleMomentumBonus(m, ps, gd);
+  const relaxHold = desigPolicy.relaxesPlanHoldForEngine(m, ps);
+  if (floor > 0 && ps.funds - price < floor && !(relaxHold && cashBack >= basePrice - 1e-9)) {
+    return -1;
+  }
+  const momentum = profitOnly ? 0 : desigPolicy.cycleMomentumBonus(m, ps, gd);
   const effVal = tv.buySell + momentum;
   if (!(tv.buySell > 1e-9) && !(momentum > 0 && cashBack >= basePrice - 1e-9 && effVal > 1e-9)) {
     return -1;
@@ -768,14 +790,18 @@ export function* naturalInfiniteSteps(m, ps, {
       let swire304Count = 0;
       let hasObtainOwned = false;
       let hasPrepStartTrigger = false;
+      let hasInBattleEngineStacker = false;
       for (const q of ps.allChess()) {
         const qb = gd.baseIdOf(q.id);
         const qRec = gd.chess(q.id);
+        const qTag = qRec ? classifyEngineRole(gd, qRec) : null;
         if (qb === EXECUTOR_ALTER_BASE && !gd.isGolden(q.id)) ex501Count++;
         if (qb === SWIRE_ALTER_BASE) swire304Count++;
         if (qb === MOUNTAIN_BASE || qb === INES_BASE || qb === DUSK_BASE || qb === ASTGENNE_BASE) {
           hasPrinter = true;
         }
+        if (qTag?.isEnginePrinter) hasPrinter = true;
+        if (qTag?.isInBattle && qTag.targetEngineBonds.length > 0) hasInBattleEngineStacker = true;
         if (qRec && traitsOf(gd, qRec).some((t) => t.kind === 'stacks' && t.event === 'prepEnd' && t.counter === 'obtained' && t.inBoard)) {
           hasPrinter = true;
         }
@@ -817,16 +843,27 @@ export function* naturalInfiniteSteps(m, ps, {
         if (!rec) return;
         const base = gd.baseIdOf(slot.id);
         const merges = !!ps.completesChessMerge?.(slot.id);
+        const roleTag = classifyEngineRole(gd, rec);
         const needVisiFarm = !isBondBlocked(m, gd, 'visiShip') && visiL < 150;
         const wantsEx501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && (ex501Count < 2 || merges);
-        const wantsCiv = base === CIVILIGHT_BASE && needVisiFarm && ex501Count >= 1 && !ownedBases.has(base);
-        const wantsSaria = base === SARIA_BASE && hasPrinter && !ownedBases.has(base);
+        const wantsCiv = base === CIVILIGHT_BASE
+          && needVisiFarm
+          && (ex501Count >= 1 || hasInBattleEngineStacker || (visiActive && visiL < 150))
+          && !ownedBases.has(base);
+        const wantsSaria = base === SARIA_BASE
+          && (hasPrinter || (m.round >= 8 && (investActive || visiActive || !!ps.bonds?.miraShip?.active)))
+          && !ownedBases.has(base);
         const wantsSwire = base === SWIRE_ALTER_BASE && wantSwireBank;
         const wantsConverter = (base === DUSK_BASE && wantDusk) || (base === ASTGENNE_BASE && wantAstgenne);
         const wantsRetrigger = huntExtras && !ownedBases.has(base) && retriggerBases.has(base) && (hasObtainOwned || investActive);
         const wantsCopyStart = huntExtras && !ownedBases.has(base) && copyPrepStartBases.has(base) && hasPrepStartTrigger;
         const wantsCopyEnd = huntExtras && !ownedBases.has(base) && copyPrepEndBases.has(base) && hasPrinter;
-        const isPrinter = (!ownedBases.has(base) && ENGINE_PRINTER_BASES.has(base))
+        const isRolePrinter = roleTag.isEnginePrinter
+          || roleTag.isBattleStackDoubler
+          || roleTag.isRetrigger
+          || roleTag.isCopyPrepStart
+          || roleTag.isCopyPrepFin;
+        const isPrinter = (!ownedBases.has(base) && (ENGINE_PRINTER_BASES.has(base) || isRolePrinter))
           || wantsEx501 || wantsCiv || wantsSaria || wantsSwire || wantsConverter
           || wantsRetrigger || wantsCopyStart || wantsCopyEnd;
         const inactiveMatches = (rec.bonds || []).filter(
@@ -885,10 +922,15 @@ export function* naturalInfiniteSteps(m, ps, {
       : 0;
     const investPairHuntRoll = !profitOnly && needInvestFill && ownedInvestCount >= 2
       && !!ps.bonds?.visiShip?.active && m.round >= 7 && ps.funds >= refreshCost + 4 + reserve;
+    const useRefreshDiscount = prtsDesignatedPolicy(m, ps).usesRefreshDiscountInEngineRoll(m, ps);
+    const miraP = useRefreshDiscount ? activeRefreshDiscountProb(gd, ps) : 0;
+    const discountRoll = !profitOnly && useRefreshDiscount
+      && (miraP >= 0.45 - 1e-9 || (invMul >= 2 && (hasPrinter || hasRetriggerOwned) && dry < 20))
+      && ps.funds >= refreshCost + reserve;
     const canPaidRoll = profitOnly
       ? ((miraHot || visiConfirmed) && ps.funds >= refreshCost + reserve)
       : (((miraHot || visiConfirmed) && ps.funds >= refreshCost + hotReserve)
-        || investHotRoll || investRoll || investPairHuntRoll);
+        || investHotRoll || investRoll || investPairHuntRoll || discountRoll);
 
     if (!free && !canPaidRoll) break;
     if (!free && ps.funds - refreshCost < floor) break;
