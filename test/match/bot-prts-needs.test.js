@@ -13,6 +13,7 @@ import {
 } from '../../server/match/botPrtsEconomy.js';
 import { basePositionClass } from '../../server/match/board.js';
 import { PRTS_DIY_POOL } from '../../server/match/botPrtsMacro.js';
+import { recRevealsStealth } from '../../server/match/botPrtsWave.js';
 import {
   PRTS_UNIT_PROFILE_VERSION,
   prtsDiyKey,
@@ -129,7 +130,7 @@ test('PRTS needs (Yuri\'s case): a shelter-flagged dealer beside an unhealable r
   h.m.dispose();
 });
 
-test('PRTS needs: a stealth wave with no revealer is a need a revealer fills; with one fielded it is not', () => {
+test('PRTS needs: a stealth wave needs a true official revealer; melee blockers no longer mask it (UV16)', () => {
   const h = prepMatch();
   const gd = h.m.gd;
   const round = 5;
@@ -138,17 +139,52 @@ test('PRTS needs: a stealth wave with no revealer is a need a revealer fills; wi
   assert.ok(key && h.m.wave?.routes?.length, 'a stealth enemy and a wave route exist');
   const ri = h.m.wave.routes.findIndex((r) => r.motion !== 'FLY');
   const wave = { ...h.m.wave, spawns: [{ enemyKey: key, count: 3, time: 0, interval: 2, routeIndex: ri }] };
-  const revealer = rowsWhere(gd, round, (c, r) => r.answers.stealth >= 1)[0];
-  const blind = rowsWhere(gd, round, (c, r) => r.answers.stealth < NEED_EQUAL && melee(c) && r.shelter === 0)[0];
-  assert.ok(revealer && blind);
-  const open = needsCtx(h, [blind.c.chessId], round, wave);
-  assert.equal(open.ctx.needs.traits.stealth?.grade, 'short', 'stealth is unanswered');
+  const revealer = rowsWhere(gd, round, (c) => recRevealsStealth(c))[0];
+  const blockerMasking = rowsWhere(gd, round, (c, r) => !recRevealsStealth(c) && melee(c) && r.answers.stealth >= 0.5)[0];
+  assert.ok(revealer && blockerMasking, 'expected both a true revealer and a melee blocker with raw v11 stealth >= 0.5');
+  const open = needsCtx(h, [blockerMasking.c.chessId], round, wave);
+  assert.equal(open.ctx.needs.traits.stealth?.grade, 'short', 'melee blocker alone must leave stealth unanswered');
+  assert.equal(open.ctx.needs.traits.stealth?.answered, 0);
+  const gBlocker = prtsNeedGain(open.m, open.ps, { ...open.ctx, owned: { bases: new Set() } }, blockerMasking.c.chessId);
+  assert.equal(gBlocker.fills.includes('stealth'), false, 'non-revealer melee blocker must not fill stealth need');
   const g = prtsNeedGain(open.m, open.ps, open.ctx, revealer.c.chessId);
   assert.ok(g.fills.includes('stealth') && g.points > 0 && g.role);
-  const answered = needsCtx(h, [blind.c.chessId, revealer.c.chessId], round, wave);
+  const answered = needsCtx(h, [blockerMasking.c.chessId, revealer.c.chessId], round, wave);
   assert.notEqual(answered.ctx.needs.traits.stealth.grade, 'short');
   answered.ctx.owned.bases = new Set();
   assert.ok(!prtsNeedGain(answered.m, answered.ps, answered.ctx, revealer.c.chessId).fills.includes('stealth'));
+  h.m.dispose();
+});
+
+test('PRTS needs: heavy flying waves (4+ air enemies) raise the fly answer target to 1.5x ANSWERED_AT (UV16)', () => {
+  const h = prepMatch();
+  const gd = h.m.gd;
+  const round = 6;
+  const flyKey = Object.keys(DATA.enemies).sort().find((k) => DATA.enemies[k].stats?.motion === 'FLY');
+  const flyRoute = h.m.wave.routes.findIndex((r) => r.motion === 'FLY');
+  const ri = flyRoute >= 0 ? flyRoute : 0;
+  assert.ok(flyKey && h.m.wave?.routes?.length, 'a flying enemy and a wave route exist');
+  // Find an anti-air unit with 0.5 <= answers.fly < 0.75, or pair two smaller ones.
+  const singleMid = rowsWhere(gd, round, (c, r) => r.answers.fly >= 0.5 && r.answers.fly < 0.75)[0];
+  let boardIds = [];
+  if (singleMid) {
+    boardIds = [singleMid.c.chessId];
+  } else {
+    const smalls = rowsWhere(gd, round, (c, r) => r.answers.fly >= 0.25 && r.answers.fly < 0.45);
+    assert.ok(smalls.length >= 2, 'expected anti-air operators to compose 0.5 <= sum < 0.75');
+    boardIds = [smalls[0].c.chessId, smalls[1].c.chessId];
+  }
+  const lightWave = { ...h.m.wave, spawns: [{ enemyKey: flyKey, count: 2, time: 0, interval: 2, routeIndex: ri }] };
+  const heavyWave = { ...h.m.wave, spawns: [{ enemyKey: flyKey, count: 4, time: 0, interval: 2, routeIndex: ri }] };
+  const light = needsCtx(h, boardIds, round, lightWave);
+  const heavy = needsCtx(h, boardIds, round, heavyWave);
+  assert.equal(light.ctx.needs.traits.fly?.target, 0.5);
+  assert.equal(heavy.ctx.needs.traits.fly?.target, 0.75);
+  assert.equal(heavy.ctx.needs.traits.fly?.grade, 'short', '0.5..0.74 fly supply should still be short on 4+ flyers');
+  assert.ok(heavy.ctx.needs.traits.fly?.deficit > 0);
+  const extraAa = rowsWhere(gd, round, (c, r) => !boardIds.includes(c.chessId) && r.answers.fly >= 0.2)[0];
+  assert.ok(extraAa);
+  assert.ok(prtsNeedGain(heavy.m, heavy.ps, heavy.ctx, extraAa.c.chessId).fills.includes('fly'));
   h.m.dispose();
 });
 

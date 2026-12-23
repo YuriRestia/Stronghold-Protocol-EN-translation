@@ -38,7 +38,9 @@ const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
  * not a game value: long enough for the slowest "every Nth attack" skill of the wave enemies measured (粉碎攻坚手's
  * third-attack stun landed at 17.2 s, I:/ClaudeCrew/work/lead-prts/wave2/probe2.log), short enough to stay cheap.
  */
-const PROBE_SECONDS = 20;
+const PROBE_SECONDS = 24;
+/** Second inside the probe at which the enemy's HP drops to 45% to trigger HP-threshold skills (RD1). */
+const PROBE_HP_STEP_SECONDS = 18;
 /** Ticks the probe waits for its enemy to appear (spawn time 0, the gate's appear delay; bot tuning). */
 const PROBE_SPAWN_TICKS = 300;
 /** Knock-outs at most (a revival — 重生, a husk — is knocked out again; bot tuning). */
@@ -180,6 +182,61 @@ function probeAllyId(gd) {
   return id;
 }
 
+const revealRecMemo = new WeakMap();
+
+/**
+ * True when an operator record's official text (trait, talents, skills, module) states it lifts 隐匿
+ * ("隐匿效果失效" / "隐匿失效"). Pure data check (P1), cached per record object.
+ */
+export function recRevealsStealth(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  const hit = revealRecMemo.get(rec);
+  if (hit !== undefined) return hit;
+  let text = '';
+  try {
+    text = JSON.stringify([rec.trait, rec.talents, rec.skills, rec.module]);
+  } catch { /* no text */ }
+  const v = /隐匿(?:效果)?失效/.test(text);
+  revealRecMemo.set(rec, v);
+  return v;
+}
+
+/** First positive radius from `rec.talents.bb` matching any suffix, else `rec.stats.rawRangeRadius`, else 0. */
+function bbRadius(rec, suffixes) {
+  const bb = rec?.talents?.bb || {};
+  for (const sfx of suffixes) {
+    for (const [k, val] of Object.entries(bb)) {
+      if (k.endsWith(`.${sfx}`) && num(val) > 0) return num(val);
+    }
+  }
+  const raw = num(rec?.stats?.rawRangeRadius);
+  return raw > 0 ? raw : 0;
+}
+
+/** True when an enemy record explicitly targets multiple allies at once (not splash). */
+function isMultiTargetRec(rec) {
+  return num(rec?.stats?.maxTarget) > 1
+    || (rec?.abilities || []).some((a) => /同时攻击/.test(String(a?.text || '')));
+}
+
+/**
+ * Orthogonal neighbor of `[ar, ac]` inside the own board that is NOT on the enemy's route and sits
+ * farthest from the gate (`tiles[0]`), so single-target enemies lock onto the route defender first.
+ */
+function pickAdjAllyTile(ar, ac, tiles) {
+  const routeSet = new Set(tiles);
+  const [gr, gc] = tiles[0].split(',').map(Number);
+  let best = null;
+  for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+    const nr = ar + dr;
+    const nc = ac + dc;
+    if (!inRect(nr, nc) || routeSet.has(tileKey(nr, nc))) continue;
+    const d2 = (nr - gr) * (nr - gr) + (nc - gc) * (nc - gc);
+    if (!best || d2 > best.d2) best = { r: nr, c: nc, d2 };
+  }
+  return best ? [best.r, best.c] : null;
+}
+
 /**
  * Fight `key` once on route `ri` of the match's wave (see the header). Returns null when no probe can be built (no
  * `newBattle`, no ally record, a battle that fails to build): the traits then come from the data alone.
@@ -187,18 +244,23 @@ function probeAllyId(gd) {
 function probeEnemy(m, key, ri) {
   const gd = m.gd;
   const allyId = probeAllyId(gd);
+  const rec = gd?.enemy?.(key) || null;
   const rt = m.wave.routes[ri];
   const tiles = routeTiles(m, rt);
   if (typeof m.newBattle !== 'function' || !allyId || !tiles.length) return null;
   const [ar, ac] = tiles[Math.min(PROBE_ALLY_INDEX, tiles.length - 1)].split(',').map(Number);
+  const adjTile = pickAdjAllyTile(ar, ac, tiles);
+  const units = [{ uid: 1, kind: 'chess', chessId: allyId, row: ar, col: ac, dir: 'RIGHT', items: [] }];
+  if (adjTile) {
+    units.push({ uid: 2, kind: 'chess', chessId: allyId, row: adjTile[0], col: adjTile[1], dir: 'RIGHT', items: [] });
+  }
   const pid = 'probe';
   let b;
   try {
     b = m.newBattle({
       seed: PROBE_SEED, kind: 'normal', modeId: m.modeId, round: m.round, stageId: m.stageId, rect: { ...GEO.NORMAL_RECT },
       timeLimit: PROBE_SECONDS + 30,
-      players: [{ playerId: pid, seat: 0, side: 'L', colOffset: 0, bonds: {},
-        units: [{ uid: 1, kind: 'chess', chessId: allyId, row: ar, col: ac, dir: 'RIGHT', items: [] }] }],
+      players: [{ playerId: pid, seat: 0, side: 'L', colOffset: 0, bonds: {}, units }],
       spawns: [{ time: 0, enemyKey: key, routeIndex: ri, count: 1, mods: {}, ownerPlayerId: pid }],
       routes: m.wave.routes, flags: { ...(gd.dp || {}) }, fieldId: 'probe', enemyOverrides: m.wave.overrides || {},
       waveId: m.wave.templateId ?? null, recordEvents: false,
@@ -210,37 +272,100 @@ function probeEnemy(m, key, ri) {
   const out = { alive: [], death: [], spawn: [], control: [], stealth: false, unblockable: false, flying: false, rebirth: 0, fx: [] };
   let phase = 'alive';
   let ally = null;
+  let adjAlly = null;
+  let e = null;
+  let allyHit = false;
+  let adjHit = false;
+  let sawAuraDebuff = null;
   const fx0 = b.fx;
   b.fx = function probeFx(kind, p = {}) {
     try {
-      if (!ally || p?.id !== ally.id) noteFx(out, phase, kind, p);
+      const skip = (ally && p?.id === ally.id) || (adjAlly && p?.id === adjAlly.id);
+      if (!skip) noteFx(out, phase, kind, p);
     } catch { /* a probe never breaks */ }
     return fx0.call(this, kind, p);
   };
+  const addBuff0 = typeof b.addBuff === 'function' ? b.addBuff : null;
+  if (addBuff0) {
+    b.addBuff = function probeAddBuff(unit, buff) {
+      try {
+        if (
+          phase === 'alive'
+          && (unit === ally || unit === adjAlly)
+          && typeof buff?.key === 'string'
+          && buff.key.startsWith('ab:')
+        ) {
+          const mods = buff.mods || {};
+          const harmful = num(mods.aspd) < 0
+            || num(mods.atkPct) < 0
+            || num(mods.defFlat) < 0
+            || num(mods.resFlat) < 0
+            || typeof buff.onTick === 'function';
+          if (harmful) {
+            const distR = e ? Math.hypot((e.x ?? ac) - (unit.x ?? ac), (e.y ?? ar) - (unit.y ?? ar)) : 1;
+            const r = Math.max(1, bbRadius(rec, ['range_radius', 'projectile_range']) || Math.round(distR * 100) / 100);
+            const seconds = Math.max(num(buff.duration), 0.5);
+            if (!sawAuraDebuff || r > sawAuraDebuff.r) {
+              sawAuraDebuff = { key: buff.key, r, seconds };
+            }
+          }
+        }
+      } catch { /* a probe never breaks */ }
+      return addBuff0.call(this, unit, buff);
+    };
+  }
   try {
     b.on('statusApplied', (c) => {
       if (c?.target === ally && c.source?.side === 'enemy') noteStatus(out, c.status, num(c.duration));
     }, { priority: -9000, owner: 'prts-wave-probe' });
     b.start();
-    ally = (b.allyUnits || []).find((u) => u && u.kind === 'op') || null;
-    let e = null;
+    const ops = (b.allyUnits || []).filter((u) => u && u.kind === 'op');
+    ally = ops.find((u) => u.tileR === ar && u.tileC === ac) || ops[0] || null;
+    adjAlly = adjTile ? (ops.find((u) => u !== ally && u.tileR === adjTile[0] && u.tileC === adjTile[1]) || null) : null;
     for (let i = 0; i < PROBE_SPAWN_TICKS && !e; i++) { // loop-cap: PROBE_SPAWN_TICKS
       b.step();
       e = (b.enemies || []).find((x) => x && x.defId === key) || null;
     }
     if (!e) return null;
     b.addBuff(e, { key: 'probe:hold', flags: { invulnerable: true }, persist: true });
-    if (ally) {
-      b.applyStatus(ally, 'disarm', { duration: PROBE_SECONDS + 5, source: ally });
-      b.applyStatus(ally, 'silence', { duration: PROBE_SECONDS + 5, source: ally });
+    for (const u of [ally, adjAlly]) {
+      if (!u) continue;
+      b.applyStatus(u, 'disarm', { duration: PROBE_SECONDS + 5, source: u });
+      b.applyStatus(u, 'silence', { duration: PROBE_SECONDS + 5, source: u });
     }
     const ticks = Math.ceil(PROBE_SECONDS / TICK);
+    const hpStepTick = Math.ceil(PROBE_HP_STEP_SECONDS / TICK);
     for (let i = 0; i < ticks && e.alive; i++) { // loop-cap: PROBE_SECONDS of ticks
+      if (i === hpStepTick && e.s?.maxHp > 1) {
+        e.hp = Math.max(1, Math.floor(e.s.maxHp * 0.45));
+      }
       b.step();
+      if (ally && ally.hp < ally.s.maxHp) {
+        allyHit = true;
+        ally.hp = ally.s.maxHp;
+      }
+      if (adjAlly && adjAlly.hp < adjAlly.s.maxHp) {
+        adjHit = true;
+        adjAlly.hp = adjAlly.s.maxHp;
+      }
       const f = e.s?.flags || {};
       if (f.stealth) out.stealth = true;
       if (f.unblockable) out.unblockable = true;
       if (e.isFlying) out.flying = true;
+    }
+    if (out.alive.length === 0) {
+      if (sawAuraDebuff) {
+        out.alive.push({
+          id: `aura:${sawAuraDebuff.key}`,
+          fx: 'aura',
+          kind: sawAuraDebuff.key,
+          r: sawAuraDebuff.r,
+          seconds: sawAuraDebuff.seconds,
+        });
+      } else if (allyHit && adjHit && !isMultiTargetRec(rec)) {
+        const r = Math.max(1, bbRadius(rec, ['projectile_range', 'range_radius']) || 1);
+        out.alive.push({ id: 'explode:splash', fx: 'explode', kind: 'splash', r, seconds: 0 });
+      }
     }
     b.removeBuff(e, 'probe:hold');
     phase = 'death';

@@ -107,6 +107,34 @@ test('PRTS enemy traits: each class is read from the sim on a real enemy, with t
   h.m.dispose();
 });
 
+test('PRTS enemy traits (RD1): adjacent ally, buff observer, and HP step detect splash, auras, delayed boss skills, and HP triggers', () => {
+  const { h, m } = seat();
+  setWave(m, [['enemy_1010_demon', 0]]);
+  const t = (key, ri = 0) => prtsEnemyTraits(m, key, ri);
+
+  const tidmag = t('enemy_1161_tidmag', 0);
+  assert.ok(tidmag.alive.some((a) => a.r >= 1), `tidmag should report splash alive hazard, got ${JSON.stringify(tidmag.alive)}`);
+  assert.equal(tidmag.noGeometry.some((x) => x.cls === 'area'), false, `tidmag area should be confirmed, got ${JSON.stringify(tidmag.noGeometry)}`);
+
+  const frostd = t('enemy_1042_frostd', 2);
+  assert.ok(frostd.alive.some((a) => a.r === 2.5), `frostd should report r=2.5 aura hazard, got ${JSON.stringify(frostd.alive)}`);
+  assert.equal(frostd.noGeometry.some((x) => x.cls === 'area'), false, `frostd area should be confirmed, got ${JSON.stringify(frostd.noGeometry)}`);
+
+  const mousek = t('enemy_1509_mousek', 0);
+  assert.ok(mousek.alive.some((a) => a.kind === 'driftSand' && a.r >= 1), `mousek should trigger delayed DriftSand cross, got ${JSON.stringify(mousek.alive)}`);
+  assert.equal(mousek.noGeometry.some((x) => x.cls === 'area'), false, `mousek area should be confirmed, got ${JSON.stringify(mousek.noGeometry)}`);
+
+  const trslim = t('enemy_10001_trslim', 0);
+  assert.equal(trslim.unblockable, true, 'trslim should trigger unblockable after 45% HP step');
+  assert.equal(trslim.noGeometry.some((x) => x.cls === 'unblockable'), false, `trslim unblockable should be confirmed, got ${JSON.stringify(trslim.noGeometry)}`);
+
+  // Multi-target centurion must NOT be misclassified as splash.
+  const demonk = t('enemy_1501_demonk', 0);
+  assert.equal(demonk.alive.length, 0, `demonk should stay non-splash, got ${JSON.stringify(demonk.alive)}`);
+  assert.deepEqual(demonk.noGeometry.map((x) => x.cls), ['targeting']);
+  h.m.dispose();
+});
+
 test('PRTS candidates: ranged enemies on one lane move the frail medic only when she stands in that lane\'s reach (row 6l2 a)', () => {
   const { h, m, ps } = seat();
   const [lisk, tex, ven] = [chessBy('Liskarm'), chessBy('Texas'), chessBy('Vendela')];

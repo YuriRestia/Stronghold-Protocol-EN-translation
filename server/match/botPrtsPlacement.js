@@ -77,7 +77,7 @@ import {
 import { allianceRow, fieldControlSuppressorThreshold } from './botPrtsAllianceTable.js';
 import { activeExitAlliance, defeatGains } from './botPrtsKnockouts.js';
 import { neighbourStackTraits } from './botPrtsTraits.js';
-import { prtsWaveRoutes, prtsWaveSummary, tracePrtsWave } from './botPrtsWave.js';
+import { prtsWaveRoutes, prtsWaveSummary, recRevealsStealth, tracePrtsWave } from './botPrtsWave.js';
 import { devourOfLayout, devourSetup, devourUnits, devourWorth } from './botPrtsDevour.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 import { MOVE_SCALE } from '../sim/constants.js';
@@ -1880,19 +1880,9 @@ function refineEarly(ctx, plan) {
  * "隐匿失效" (Ines 影哨, SilverAsh 鹰眼视觉, Horn, SilverAsh the Reignfrost); the sim's kits implement them (status
  * `reveal`, targeting.js enemyStealthed). Cached per chess id.
  */
-const revealMemo = new Map();
 function revealsStealth(ctx, uid) {
   const p = ctx.byUid.get(uid);
-  if (!p || p.kind !== 'chess') return false;
-  if (revealMemo.has(p.id)) return revealMemo.get(p.id);
-  const c = ctx.gd.chess(p.id);
-  let text = '';
-  try {
-    text = JSON.stringify([c?.trait, c?.talents, c?.skills, c?.module]);
-  } catch { /* no text */ }
-  const v = /隐匿(?:效果)?失效/.test(text);
-  if (revealMemo.size < 1024) revealMemo.set(p.id, v);
-  return v;
+  return !!p && p.kind === 'chess' && recRevealsStealth(ctx.gd.chess(p.id));
 }
 
 /**

@@ -128,7 +128,7 @@ import {
   prtsUnitTable,
   prtsWaveTraits,
 } from './botPrtsUnitProfile.js';
-import { prtsWaveRoutes } from './botPrtsWave.js';
+import { prtsWaveRoutes, recRevealsStealth } from './botPrtsWave.js';
 import {
   allianceDamageMul,
   classifyEngineRole,
@@ -165,12 +165,6 @@ const SPLASH_NEXT_HIT_SCALE = 0.25; // dampened nextHits bonus for unchosen spla
 const SPLASH_LINEUP_TIER_SCALE = 0.5; // dampened active splash bond tier points in lineupScore from R5+
 const SPLASH_INVESTED_LAYERS = 60; // layers floor for unchosen core bond T2/T3 spike in lineupScore
 const HOVER_SET = new Set(HOVER_KEYS);
-const STEALTH_REVEAL_BASES = Object.freeze(new Set([
-  'chess_char_1_04_a',
-  'chess_char_1_20_a',
-  'chess_char_4_04_a',
-  'chess_char_5_14_a',
-]));
 
 export function isBlockerRec(rec) {
   return !!rec && basePositionClass(rec) === 'melee' && (rec.stats?.blockCnt ?? 1) > 0 && rec.attackKind !== 'none';
@@ -600,6 +594,11 @@ function needUnitOf(gd, id, round, diy = null, dealsMul = 1) {
   const canHold = !shelter && !!rec && basePositionClass(rec) === 'melee' && (rec.stats?.blockCnt ?? 1) > 0;
   const jobs = row.jobs || {};
   const binary = prtsProfileBand(round) === HOLD_BINARY_BAND;
+  const rawAnswers = row.answers || {};
+  const answers = {
+    ...rawAnswers,
+    stealth: recRevealsStealth(rec) ? 1 : 0,
+  };
   return {
     shelter,
     canHold,
@@ -607,7 +606,7 @@ function needUnitOf(gd, id, round, diy = null, dealsMul = 1) {
     deals: (Number(jobs.deals) || 0) * (dealsMul > 0 ? dealsMul : 1),
     reaches: Number(jobs.reaches) || 0,
     heals: Number(jobs.heals) || 0,
-    answers: row.answers || {},
+    answers,
   };
 }
 
@@ -683,9 +682,16 @@ export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
   const traits = {};
   for (const k of NEED_TRAITS) {
     if (!(present[k] > 0)) continue;
+    const target = k === 'fly' && present[k] >= 4 ? ANSWERED_AT * 1.5 : ANSWERED_AT;
     const answered = supply.answered[k];
-    const g = prtsNeedGrade(answered, ANSWERED_AT);
-    traits[k] = { enemies: present[k], answered, grade: g, deficit: g === 'short' ? ANSWERED_AT - answered : 0 };
+    const g = prtsNeedGrade(answered, target);
+    traits[k] = {
+      enemies: present[k],
+      answered,
+      target,
+      grade: g,
+      deficit: g === 'short' ? target - answered : 0,
+    };
   }
   return { round, band, lanes, need, supply, grade, deficit, traits, bleed: bleed ? { ...bleed, base: baseHeals } : null };
 }
@@ -872,7 +878,8 @@ export function prtsNeedGain(m, ps, ctx, id) {
   for (const [k, t] of Object.entries(nd.traits)) {
     const c = Number(u.answers[k]) || 0;
     if (!(t.deficit > 0) || c < NEED_EQUAL) continue;
-    points += TRAIT_ANSWER_WORTH * Math.min(c, t.deficit) / ANSWERED_AT;
+    const target = t.target || ANSWERED_AT;
+    points += TRAIT_ANSWER_WORTH * Math.min(c, t.deficit) / target;
     fills.push(k);
   }
   return {
@@ -900,7 +907,10 @@ function needLineupPoints(ps, ctx, set) {
   const s = needSupplyOf(ctx.gd, ps, set, nd.round);
   let v = 0;
   for (const k of shortJobs) v += NEED_JOB_WORTH * Math.min(s[k], nd.need[k]);
-  for (const k of shortTraits) v += TRAIT_ANSWER_WORTH * Math.min(s.answered[k], ANSWERED_AT) / ANSWERED_AT;
+  for (const k of shortTraits) {
+    const target = nd.traits[k].target || ANSWERED_AT;
+    v += TRAIT_ANSWER_WORTH * Math.min(s.answered[k], target) / target;
+  }
   // UV4: while the first rehearsal bled, the set's healing above the base need up to the grown need (prtsBleedNeed)
   if (bleeding) v += NEED_JOB_WORTH * Math.max(0, Math.min(s.heals, nd.need.heals) - nd.bleed.base);
   return v;
@@ -1204,13 +1214,14 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     if (duckLobby) {
       let revealers = 0;
       for (const p of set) {
-        if (STEALTH_REVEAL_BASES.has(gd.baseIdOf(p.id))) revealers++;
+        if (recRevealsStealth(gd.chess(p.id))) revealers++;
       }
       v += Math.min(2, revealers) * 14;
     }
     if (ctx.fly > 0 && ctx.roles.antiAir > 0) {
       if (air === 0) v -= 22;
       else if (air < 2 && ctx.roles.antiAir >= 2) v -= 10;
+      else if (ctx.fly >= 4 && air < 3 && ctx.roles.antiAir >= 3) v -= 6;
     }
   }
 
