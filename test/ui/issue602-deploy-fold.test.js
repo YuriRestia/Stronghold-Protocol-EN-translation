@@ -301,6 +301,6 @@ describe('0.3.0 port of PR #646', () => {
   });
 
   test('a drag under a still pointer follows a camera flight (the pickup zoom): the view judges it again every flying frame', () => {
-    assert.match(app, /const flying = !!camTo;\n\s+stepCamera\(now\);\n[\s\S]{0,300}?if \(flying && mode === 'prep' && drag\.dragging\) drag\.refresh\(\);/);
+    assert.match(app, /const flying = !!camTo;\n\s+(?:if \(!seekSkipDraw\) )?stepCamera\(now\);\n[\s\S]{0,300}?if \(flying && mode === 'prep' && drag\.dragging\) drag\.refresh\(\);/);
   });
 });
