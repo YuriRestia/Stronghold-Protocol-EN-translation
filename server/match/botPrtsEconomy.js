@@ -5245,9 +5245,11 @@ function* foresightSnipePass(m, ps, { role, reserve, hold = null }) {
  */
 function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, hold = null }) {
   if (!shouldRunNaturalInfinite(m, ps)) return;
+  const relaxForEngine = prtsDesignatedPolicy(m, ps).relaxesPlanHoldForEngine(m, ps);
+  const effectiveHold = relaxForEngine ? null : hold;
   // row 6o: the run's buys, level-up and rolls leave the funds the spending plan holds when it starts, and its
-  // refreshes throw away none of the plan's buys
-  const floor = hold ? hold() : 0;
+  // refreshes throw away none of the plan's buys (relaxed when the designated engine policy owns an active engine)
+  const floor = effectiveHold ? effectiveHold() : 0;
   const checkPaidRoll = useForesight
     ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
       fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve: Math.max(reserve, floor) }),
@@ -5261,8 +5263,8 @@ function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, 
     freeHandRoom: () => makePrtsHandRoom(m, ps),
     checkPaidRoll,
     floor,
-    mayRefresh: hold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
-  }), { reserve, hold });
+    mayRefresh: effectiveHold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
+  }), { reserve, hold: effectiveHold });
 }
 
 /**

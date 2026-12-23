@@ -663,6 +663,38 @@ export class PrtsRoleBase {
   }
 
   /**
+   * True when natural cycle leftovers are sold back without holding random focus fodder or bench-clogging engine singles.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  resellsCycleFodderAggressively(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * Maximum net gold cost allowed per cheap shop cycle buy-sell when stacking toward an active engine milestone.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @returns {number}
+   */
+  maxCycleNetSpend(_m, _ps, _gd) {
+    return 0;
+  }
+
+  /**
+   * Bonus added only when a cheap net-negative stack cycle is allowed and generates active engine stacks.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @returns {number}
+   */
+  cheapStackCycleBonus(_m, _ps, _gd) {
+    return 0;
+  }
+
+  /**
    * Combat equipment purchase policy for this role.
    * All roles route loose gear through prtsSpendPlan and spend-down rather than Step 2 vacuuming.
    * @param {any} _m

@@ -7,6 +7,9 @@ import {
   CIVILIGHT_TARGET_PRIORITY,
   deckCountingBonds,
   hasActiveEngineBond,
+  hasRetriggerOwned,
+  hasRoundGainPrinter,
+  hasWarmEngineMilestone,
   HYPER_PRINTER_ACTIVE_BONDS,
   HYPER_PRINTER_PRIORITY,
   INVESTOR_BOND,
@@ -18,6 +21,7 @@ import {
   isInfiniteViableSeed,
   ROLE_POLICY,
   SARIA_BASE,
+  VISI_BOND,
 } from './botPrtsRoles.js';
 
 const LEFTOVER_BANK_HYPER_CURVE = Object.freeze([
@@ -117,6 +121,37 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     return true;
   }
 
+  /**
+   * True once this Hyper seat has assembled enough active engine synergy to spin / cash out:
+   * 2+ active deck-counting engine bonds, a warm engine milestone, or an active obtain-repeat
+   * bond backed by a round_gain_char printer or retrigger unit.
+   * @returns {boolean}
+   */
+  hasInfinityStonesOnline(m, ps, gd = ps?.gd || m?.gd) {
+    if (!ps || !m || !gd) return false;
+    const round = m.round ?? 0;
+    const bossRound = gd.bossRound ?? 14;
+    if (round < 8 || round >= bossRound) return false;
+
+    const deckBonds = deckCountingBonds(gd);
+    let activeCount = 0;
+    for (const id of deckBonds) {
+      if (ps.bonds?.[id]?.active && !isBondBlockedSimple(m, gd, id)) activeCount++;
+    }
+    if (activeCount >= 2) return true;
+    if (hasWarmEngineMilestone(gd, ps)) return true;
+
+    const hasRetrig = hasRetriggerOwned(gd, ps);
+    for (const id of deckBonds) {
+      if (!ps.bonds?.[id]?.active || isBondBlockedSimple(m, gd, id)) continue;
+      const bondRec = typeof gd.bond === 'function' ? gd.bond(id) : gd.bonds?.[id];
+      const hasRepeat = Array.isArray(bondRec?.buffs)
+        && bondRec.buffs.some((b) => b?.key === 'bond_layer_char_garrison_bonus');
+      if (hasRepeat && (hasRoundGainPrinter(gd, ps, id) || hasRetrig)) return true;
+    }
+    return false;
+  }
+
   /** @returns {number} */
   fundsReserve(m, ps, gd, baseReserve) {
     if (gd?.leftoverKeptBands?.includes(ps?.bandId)) {
@@ -125,6 +160,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       if (r === 4) return Math.max(baseReserve, 10);
       if (r === 5) return Math.max(baseReserve, 15);
       if (r === 7 && (ps?.shop?.level ?? 1) < 4) return 0;
+      if (this.hasInfinityStonesOnline(m, ps, gd)) return 0;
     }
     return baseReserve;
   }
@@ -139,12 +175,51 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   /** @returns {boolean} */
   isLevelUpAllowed(m, ps, ctx) {
     if (!ps?.shop) return false;
-    if (Math.max(0, ps.shop.upgradePrice ?? 0) === 0) return true;
-    return (ps.shop.level ?? 1) + 1 <= this.hyperLevelCap(m, ps, ctx);
+    const upCost = Math.max(0, ps.shop.upgradePrice ?? 0);
+    if (upCost === 0) return true;
+    const nextLv = (ps.shop.level ?? 1) + 1;
+    if (nextLv <= this.hyperLevelCap(m, ps, ctx)) return true;
+
+    const gd = ps.gd || m?.gd;
+    const r = m?.round ?? 0;
+    const bossRound = gd?.bossRound ?? 14;
+    if (r >= bossRound) return false;
+
+    const bandCap = gd?.leftoverKeptBands?.includes(ps?.bandId) ? 5 : 0;
+    const reserve = ctx?.reserve ?? this.fundsReserve(m, ps, gd, bandCap);
+
+    if (nextLv === 5 && r >= 8) {
+      if (ctx?.forPlannerBranch) return true;
+      if (gd && hasActiveEngineBond(m, ps, gd) && (ps.funds ?? 0) >= upCost + 5 + reserve) {
+        return true;
+      }
+      return false;
+    }
+
+    if (nextLv === 6 && r >= 10 && gd) {
+      const investBlocked = isBondBlockedSimple(m, gd, INVESTOR_BOND);
+      const investActive = !!ps.bonds?.[INVESTOR_BOND]?.active;
+      const ownedN = typeof ps.allChess === 'function' ? ps.allChess().length : 0;
+      const l6 = this.allowLevelSix(m, ps, {
+        r,
+        bossRound,
+        price: upCost,
+        reserve,
+        ownedN,
+        visiL: ps.layers?.[VISI_BOND] || 0,
+        invL: ps.layers?.[INVESTOR_BOND] || 0,
+        investActive,
+        investMissing: !investBlocked && !investActive,
+      });
+      return !!l6.allowFastL6;
+    }
+
+    return false;
   }
 
   /**
-   * Hyper fast-L6 evaluation matching `botPrtsMacro.js` `prtsLevelWant`.
+   * Hyper fast-L6 evaluation matching `botPrtsMacro.js` `prtsLevelWant`,
+   * unlocked by warm engine milestones or sufficient funds to actually roll L6.
    * Without `ctx`, reports capability `{ allowed: true, allowFastL6: true, earlyReturn: null }`.
    */
   allowLevelSix(m, ps, ctx) {
@@ -161,14 +236,18 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const invL = ctx.invL ?? 0;
     const investActive = !!ctx.investActive;
     const investMissing = !!ctx.investMissing;
+    const warmEngine = !!gd && hasWarmEngineMilestone(gd, ps);
+    const anyEngineActive = !!gd && hasActiveEngineBond(m, ps, gd);
 
     let allowFastL6 = false;
     if (r >= 9 && r < bossRound) {
-      if (investMissing && r <= 11) {
+      if (investMissing && r <= 11 && !warmEngine) {
         allowFastL6 = false;
       } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
         allowFastL6 = true;
-      } else if ((visiL >= 80 || invL >= 100) && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
+      } else if ((visiL >= 80 || invL >= 100 || warmEngine) && ps.lp >= 14 && ps.funds >= price + 4 + reserve) {
+        allowFastL6 = true;
+      } else if (r >= 10 && anyEngineActive && ps.funds >= price + 6 + reserve && ps.lp >= 14) {
         allowFastL6 = true;
       } else if (r >= 11 && investActive && ownedN >= 7 && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
         allowFastL6 = true;
@@ -490,27 +569,6 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (!this.isDesignatedEngineSeat(m, ps)) return 0;
     const g = gd || ps?.gd || m?.gd;
     if (!g) return 0;
-    const owned = typeof ps?.allChess === 'function' ? ps.allChess() : [];
-    const hasRoundGainPrinterFor = (bondId) => {
-      if (typeof g.chess !== 'function' || typeof g.garrison !== 'function') return false;
-      for (const p of owned) {
-        if (!p || p.kind !== 'chess') continue;
-        const gids = g.chess(p.id)?.garrisonIds;
-        if (!Array.isArray(gids)) continue;
-        for (const gid of gids) {
-          const gar = g.garrison(gid);
-          if (
-            gar?.eventType === 'SERVER_PREP_FIN'
-            && gar?.effectType === 'SERVER_ADD_BOND_METHOD'
-            && gar?.bbStr?.add_method === 'round_gain_char'
-          ) {
-            const targetBonds = String(gar.bbStr.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-            if (targetBonds.includes(bondId)) return true;
-          }
-        }
-      }
-      return false;
-    };
 
     for (const b of deckCountingBonds(g)) {
       if (!ps?.bonds?.[b]?.active) continue;
@@ -519,11 +577,47 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       const curLayers = ps?.layers?.[b] || 0;
       const hasUnreached = milestones.some((ms) => curLayers < (ms?.layer ?? Infinity));
       if (!hasUnreached) continue;
-      if (b !== INVESTOR_BOND || hasRoundGainPrinterFor(b)) {
+      if (b !== INVESTOR_BOND || hasRoundGainPrinter(g, ps, b)) {
         return 0.15;
       }
     }
     return 0;
+  }
+
+  /** @returns {boolean} */
+  resellsCycleFodderAggressively(m, ps) {
+    return this.isDesignatedEngineSeat(m, ps)
+      && hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
+  }
+
+  /** @returns {number} */
+  maxCycleNetSpend(m, ps, gd) {
+    const g = gd || ps?.gd || m?.gd;
+    if (!g || !this.isDesignatedEngineSeat(m, ps)) return 0;
+    const round = m?.round ?? 0;
+    const bossRound = g.bossRound ?? 14;
+    if (round < 8 || round >= bossRound || (ps?.lp ?? 0) < 12) return 0;
+
+    for (const b of deckCountingBonds(g)) {
+      if (!ps?.bonds?.[b]?.active) continue;
+      const rec = typeof g.bond === 'function' ? g.bond(b) : g.bonds?.[b];
+      const milestones = Array.isArray(rec?.layerMilestones) ? rec.layerMilestones : [];
+      const curLayers = ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0;
+      const hasUnreached = milestones.some((ms) => curLayers < (ms?.layer ?? Infinity));
+      if (!hasUnreached) continue;
+
+      if (hasRoundGainPrinter(g, ps, b)) return 1;
+      const topMs = milestones.reduce((mx, ms) => Math.max(mx, Number(ms?.layer ?? 0) || 0), 0);
+      if (topMs >= 100 && curLayers >= 40) return 1;
+      const buffs = Array.isArray(rec?.buffs) ? rec.buffs : [];
+      if (buffs.some((bf) => bf?.key === 'bond_refresh_shop_next_free') && curLayers >= 30) return 1;
+    }
+    return 0;
+  }
+
+  /** @returns {number} */
+  cheapStackCycleBonus(_m, _ps, _gd) {
+    return 1.1;
   }
 
   /** @returns {boolean} */
@@ -571,23 +665,19 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       }
     }
 
-    if (tag.isRetrigger && (hasActiveEngine || info.hasObtainEngine)) {
-      bonus = Math.max(bonus, 50);
-    }
-
-    if (
-      (tag.isCopyPrepFin || tag.isCopyPrepStart)
-      && (info.hasPrinter || info.hasPrepTrigger || info.hasPrepStartTrigger || (round >= 8 && hasActiveEngine))
-    ) {
-      bonus = Math.max(bonus, 44);
-    }
-
-    if (tag.isBattleStackDoubler && round >= 7 && (info.hasInBattleEngineStacker || hasActiveEngine)) {
-      bonus = Math.max(bonus, 42);
-    }
-
-    if (tag.isConverter && round >= 8 && hasActiveEngine) {
-      bonus = Math.max(bonus, 40);
+    if (hasActiveEngine) {
+      if (tag.isRetrigger) {
+        bonus = Math.max(bonus, 50);
+      }
+      if (tag.isCopyPrepFin || tag.isCopyPrepStart) {
+        bonus = Math.max(bonus, 44);
+      }
+      if (tag.isBattleStackDoubler && round >= 7) {
+        bonus = Math.max(bonus, 42);
+      }
+      if (tag.isConverter && round >= 8) {
+        bonus = Math.max(bonus, 40);
+      }
     }
 
     return bonus;

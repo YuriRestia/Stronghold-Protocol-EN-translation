@@ -76,6 +76,7 @@ import {
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
+  hasActiveEngineBond,
   HYPER_PRINTER_PRIORITY,
   INES_BASE,
   INVESTOR_BOND,
@@ -486,22 +487,23 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBat
 }
 
 function runLevelFirstBranch(sm, sps, { reserve, role, isHyperBattery = false }) {
-  const { hold, runLimits } = branchHold(sm, sps, reserve);
+  const relaxForEngine = isHyperBattery && prtsDesignatedPolicy(sm, sps).relaxesPlanHoldForEngine(sm, sps);
+  const { hold, runLimits } = branchHold(sm, sps, reserve, null, { relaxForEngine });
   useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
   // the branch's level-up comes first, from the funds the plan does not hold (the plan does not model level-ups)
   const upgrade = Math.max(0, sps.shop?.upgradePrice || 0);
-  if (prtsPolicyForRole(role).isLevelUpAllowed(sm, sps)
+  if (prtsPolicyForRole(role).isLevelUpAllowed(sm, sps, { forPlannerBranch: true, reserve })
     && (upgrade === 0 || !hold || sps.funds - upgrade >= prtsPlanHold(sm, sps, { foresight: true, levelUp: true }))) {
     tryAction(() => sps.levelUp());
   }
   if (shouldRunNaturalInfinite(sm, sps)) {
     drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
-      maxActions: 180,
+      maxActions: isHyperBattery ? 420 : 180,
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
       freeHandRoom: () => makePrtsHandRoom(sm, sps),
       checkPaidRoll: null,
-    }), 260, { isHyperBattery });
+    }), isHyperBattery ? 520 : 260, { isHyperBattery });
   }
   drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 400, { isHyperBattery });
   buyPriorityMorphOrProjection(sm, sps, { spareOnly: false, hold });
@@ -758,6 +760,8 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     if (sariaPairsPrinter) farmRigBonus += 35;
     if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 35;
     const roundScale = sm.round <= 6 ? 0.35 : sm.round === 7 ? 0.60 : 1.0;
+    const hasAnyLitEngine = invTier >= 1 || !!visiActive || !!miraActive;
+    const scaledFarmRig = hasAnyLitEngine ? farmRigBonus : Math.round(farmRigBonus * 0.5);
     let swireBankBonus = 0;
     if (sm.round <= 11 && (!isBondBlockedSimple(sm, gd, INVESTOR_BOND) || !isBondBlockedSimple(sm, gd, 'yanShip'))
       && swireTotal > 0) {
@@ -766,10 +770,11 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
       const rawSwire = Math.min(95, cappedGolden * 36 + cappedNormal * 14);
       swireBankBonus = Math.round(rawSwire * ((invTier >= 1 || sps.bonds?.yanShip?.active) ? 1.15 : 1.0));
     }
-    const velBonus = (invTier >= 1 || visiActive || miraActive)
-      ? Math.min(45, (sps.stats?.refreshes || 0) * 1.0)
-      : 0;
-    engineEdgeScore = Math.round((invProg + visiProg + miraProg + farmRigBonus) * roundScale)
+    const hotSpin = invTier >= 1 || visiL >= 80 || miraL >= 50;
+    const velBonus = hotSpin
+      ? Math.min(140, (sps.stats?.refreshes || 0) * 1.5 + (sps.stats?.buys || 0) * 1.0)
+      : (hasAnyLitEngine ? Math.min(45, (sps.stats?.refreshes || 0) * 1.0) : 0);
+    engineEdgeScore = Math.round((invProg + visiProg + miraProg + scaledFarmRig) * roundScale)
       + swireBankBonus
       + velBonus;
   }
@@ -1030,11 +1035,14 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     effRole,
   });
   const investReadyOrR12 = investActive || isBondBlockedSimple(m, gd, INVESTOR_BOND) || m.round >= 12;
+  const miraL = ps.layers?.[MIRA_BOND] || 0;
+  const anyEngineActive = hasActiveEngineBond(m, ps, gd);
   const canLevelBranch = isHyperBattery
     ? ((!stabilizeHoldLv && lv < 5 && m.round >= 6 && ps.funds >= upCost + reserve + 2)
-      || (lv === 5 && m.round >= 9 && investReadyOrR12 && (
+      || (lv === 5 && m.round >= 9 && (investReadyOrR12 || visiL >= 80 || miraL >= 50) && (
         (upCost <= 4 && ps.funds >= upCost + reserve + 3)
-        || ((visiL >= 80 || invL >= 100) && ps.funds >= upCost + reserve + 4)
+        || ((visiL >= 80 || invL >= 100 || miraL >= 50) && ps.funds >= upCost + reserve + 4)
+        || (m.round >= 10 && anyEngineActive && ps.funds >= upCost + reserve + 6)
         || (m.round >= 11 && investActive && ps.funds >= upCost + reserve + 4)
         || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )))
@@ -1044,7 +1052,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         || (useForesight && m.round >= 11 && ps.lp >= 20 && ps.funds >= upCost + reserve + 4)
         || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )));
-  if (canLevelBranch && effPolicy.isLevelUpAllowed(m, ps)) {
+  if (canLevelBranch && effPolicy.isLevelUpAllowed(m, ps, { forPlannerBranch: true, reserve })) {
     branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve, role: effRole, isHyperBattery }) });
   }
   branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
@@ -1200,6 +1208,10 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     total: base.total,
   });
 
+  const totalLayersOf = (cand) => (cand.activeLayers || 0) + (cand.simLayers || 0);
+  const moreHyperLayers = (cand) => (cand.simLayers > base.simLayers)
+    || (totalLayersOf(cand) >= totalLayersOf(base) + 6);
+
   const survivingAlts = [];
   for (const alt of uniqueAlts) {
     if (!alt.tape.length) continue;
@@ -1207,7 +1219,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     // short would hide the layers it was leaking for)
     const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: hyperOrder ? Infinity : base.leaks + r1AllowExtra });
     const fatalAlt = sim.leaks >= ps.lp && !(base.leaks >= ps.lp && sim.leaks < base.leaks);
-    const overLeakR1 = sim.leaks > base.leaks + r1AllowExtra && !(hyperOrder && sim.simLayers > base.simLayers);
+    const altTotalLayers = (alt.activeLayers || 0) + (sim.simLayers || 0);
+    const altMoreLayers = (sim.simLayers > base.simLayers) || (altTotalLayers >= totalLayersOf(base) + 6);
+    const overLeakR1 = sim.leaks > base.leaks + r1AllowExtra && !(hyperOrder && altMoreLayers);
     const r2 = (!fatalAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
       ? advanceOneRoundAndEvaluate(alt.sm, alt.sps, sim, {
         role: effRole,
@@ -1262,15 +1276,15 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       maxExtraLeaks = 1;
     }
     // RH2 gates, the first criterion of her order strict against the base branch: a hyper's alternative that gains more
-    // layers in this round's rehearsal passes the leak gates (stacks before leaks, no LP floor; elimination above still
-    // stops it); an anchor's alternative never leaks more than the base this round (no leaks first), its lookahead may
+    // layers (in-battle simLayers or >= +6 total prep+battle layers) passes the leak gates (stacks before leaks, no LP
+    // floor; elimination above still stops it); an anchor's alternative never leaks more than the base this round.
     if (alt.leaks > base.leaks + (leaksFirstOrder ? 0 : maxExtraLeaks)) {
-      if (!(hyperOrder && alt.simLayers > base.simLayers)) continue;
+      if (!(hyperOrder && moreHyperLayers(alt))) continue;
     }
     // RH5, the unite order (own losses right after the leaks): at the base's leaks, an alternative that loses more own
     // operators this round does not take its place
     if (order === 'unite' && alt.leaks === base.leaks && (alt.deaths || 0) > (base.deaths || 0)) continue;
-    if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks && !(hyperOrder && alt.simLayers > base.simLayers)) continue;
+    if (altTwoRdLeaks > baseTwoRdLeaks + maxExtraLeaks && !(hyperOrder && moreHyperLayers(alt))) continue;
 
     const beatMargin = (isHyperBattery && alt.engineProgress > base.engineProgress) ? 15 : 25;
     const beatsTotal = alt.total >= base.total + beatMargin;
@@ -1280,9 +1294,8 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       && (savedLeaks >= 2 || (savedLeaks >= 1 && (ps.lp <= 18 || base.leaks >= ps.lp)))
       && !(hyperOrder && alt.simLayers < base.simLayers)
       && alt.total >= base.total + 5;
-    // RH2 for a hyper: more layers in this round's rehearsal take the base's place on the margin saferClear uses (the
-    // base no longer wins every tie of a perfect clear)
-    const greedier = hyperOrder && alt.simLayers > base.simLayers && alt.total >= base.total + 5;
+    // RH2 for a hyper: more layers (in-battle or >= +6 total) take the base's place on the margin saferClear uses
+    const greedier = hyperOrder && moreHyperLayers(alt) && alt.total >= base.total + 5;
     if ((beatsTotal || saferClear || greedier) && alt.total > winner.total) {
       winner = alt;
     }

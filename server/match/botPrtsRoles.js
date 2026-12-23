@@ -133,6 +133,82 @@ export function activeRefreshDiscountProb(gd, ps) {
 }
 
 /**
+ * True when `ps` owns a unit whose prep-end garrison adds stacks per operator gained (`round_gain_char`)
+ * targeting `bondId`. Pure data-driven query (no hardcoded operator IDs).
+ */
+export function hasRoundGainPrinter(gd, ps, bondId) {
+  if (!gd || !ps || !bondId) return false;
+  if (typeof gd.chess !== 'function' || typeof gd.garrison !== 'function') return false;
+  const owned = typeof ps.allChess === 'function' ? ps.allChess() : [];
+  for (const p of owned) {
+    if (!p || p.kind !== 'chess') continue;
+    const gids = gd.chess(p.id)?.garrisonIds;
+    if (!Array.isArray(gids)) continue;
+    for (const gid of gids) {
+      const gar = gd.garrison(gid);
+      if (
+        gar?.eventType === 'SERVER_PREP_FIN'
+        && gar?.effectType === 'SERVER_ADD_BOND_METHOD'
+        && gar?.bbStr?.add_method === 'round_gain_char'
+      ) {
+        const targetBonds = String(gar.bbStr.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (targetBonds.includes(bondId)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when `ps` owns a unit whose garrison re-triggers another operator (`SERVER_TRIGGER_ANOTHER`).
+ */
+export function hasRetriggerOwned(gd, ps) {
+  if (!gd || !ps) return false;
+  if (typeof gd.chess !== 'function' || typeof gd.garrison !== 'function') return false;
+  const owned = typeof ps.allChess === 'function' ? ps.allChess() : [];
+  for (const p of owned) {
+    if (!p || p.kind !== 'chess') continue;
+    const gids = gd.chess(p.id)?.garrisonIds;
+    if (!Array.isArray(gids)) continue;
+    for (const gid of gids) {
+      const gar = gd.garrison(gid);
+      if (gar?.effectKey === 'SERVER_TRIGGER_ANOTHER') return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when any active deck-counting engine bond on `ps` has reached a warm breakpoint derived from `data/bonds.json`:
+ * - obtain-repeat (`bond_layer_char_garrison_bonus`): `layers >= buff.bb.layer` (when `> 0`)
+ * - shop discount (`bond_multi_layer_char_goods_price_bond_discount`): `layers >= buff.bb.layer1`
+ * - refresh discount (`bond_refresh_shop_next_free`): `baseprob + prob * layers >= 0.33`
+ */
+export function hasWarmEngineMilestone(gd, ps) {
+  if (!gd || !ps) return false;
+  for (const id of deckCountingBonds(gd)) {
+    if (!ps.bonds?.[id]?.active) continue;
+    const bondRec = typeof gd.bond === 'function' ? gd.bond(id) : gd.bonds?.[id];
+    const buffs = Array.isArray(bondRec?.buffs) ? bondRec.buffs : [];
+    const layers = Math.max(0, Number(ps.layers?.[id] ?? ps.bonds?.[id]?.layers ?? 0) || 0);
+    for (const buff of buffs) {
+      if (buff?.key === 'bond_layer_char_garrison_bonus') {
+        const at = Number(buff.bb?.layer ?? 0) || 0;
+        if (at > 0 && layers >= at) return true;
+      } else if (buff?.key === 'bond_multi_layer_char_goods_price_bond_discount') {
+        const at = Number(buff.bb?.layer1 ?? 0) || 0;
+        if (at > 0 && layers >= at) return true;
+      } else if (buff?.key === 'bond_refresh_shop_next_free') {
+        const baseProb = Number(buff.bb?.baseprob ?? 0) || 0;
+        const perLayer = Number(buff.bb?.prob ?? 0) || 0;
+        if (baseProb + perLayer * layers >= 0.33 - 1e-9) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Frozen list of bond IDs whose `countMode` is `'BOARD_AND_DECK'` (cached per `gd` object).
  * Reads `gd.bondIds` + `gd.bond(id)` on real `GameData`, falling back to plain `gd.bonds` objects.
  */

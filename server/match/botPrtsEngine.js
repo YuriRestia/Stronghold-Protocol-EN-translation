@@ -24,6 +24,7 @@ import {
   activeRefreshDiscountProb,
   ASTGENNE_BASE,
   CIVILIGHT_BASE,
+  deckCountingBonds,
   DUSK_BASE,
   EXECUTOR_ALTER_BASE,
   INES_BASE,
@@ -572,17 +573,28 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
       cashBack += Math.min(Math.max(0, r.funds || 0), Math.max(0, r.amount || 1) * unitSellVal);
     }
   }
+  const withinCashBack = cashBack >= basePrice - 1e-9;
+  const maxNetSpend = profitOnly ? 0 : desigPolicy.maxCycleNetSpend(m, ps, gd);
+  const deckBonds = maxNetSpend > 0 ? deckCountingBonds(gd) : [];
+  const hasActiveEngineStackReward = maxNetSpend > 0
+    && tv.rewards.some((r) => r.on !== 'hold' && r.kind === 'stacks' && deckBonds.includes(r.bond));
+  const cheapNetSpendOk = hasActiveEngineStackReward
+    && price <= 2
+    && basePrice - cashBack <= maxNetSpend + 1e-9
+    && ps.funds - price >= reserve + 1;
   const relaxHold = desigPolicy.relaxesPlanHoldForEngine(m, ps);
-  if (floor > 0 && ps.funds - price < floor && !(relaxHold && cashBack >= basePrice - 1e-9)) {
+  if (floor > 0 && ps.funds - price < floor && !(relaxHold && (withinCashBack || cheapNetSpendOk))) {
     return -1;
   }
   const momentum = profitOnly ? 0 : desigPolicy.cycleMomentumBonus(m, ps, gd);
-  const effVal = tv.buySell + momentum;
-  if (!(tv.buySell > 1e-9) && !(momentum > 0 && cashBack >= basePrice - 1e-9 && effVal > 1e-9)) {
+  const cheapBonus = cheapNetSpendOk ? desigPolicy.cheapStackCycleBonus(m, ps, gd) : 0;
+  const effVal = tv.buySell + momentum + cheapBonus;
+  if (!(tv.buySell > 1e-9) && !((momentum > 0 || cheapBonus > 0) && (withinCashBack || cheapNetSpendOk) && effVal > 1e-9)) {
     return -1;
   }
   if (profitOnly && !(cashBack > basePrice + 1e-9)) return -1;
-  if (price > ps.funds - (cashBack >= basePrice - 1e-9 ? 0 : reserve)) return -1;
+  const requiredReserve = withinCashBack ? 0 : (cheapNetSpendOk ? reserve + 1 : reserve);
+  if (price > ps.funds - requiredReserve) return -1;
   return 640 + Math.min(610, effVal * 60);
 }
 
@@ -595,15 +607,18 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
   // the hyper seat's Investor members and the seat's custom tier 6 operators (the cycle never buys one as fodder:
   // scoreCycleShopSlot)
   const saleLocked = saleLockedUids(m, ps);
+  const aggressiveResell = !profitOnly
+    && prtsDesignatedPolicy(m, ps).resellsCycleFodderAggressively(m, ps);
   for (const q of ps.allChess()) {
     if (keepUids.has(q.uid) || saleLocked.has(q.uid) || gd.isGolden(q.id)) continue;
     const rec = gd.chess(q.id);
     const b = gd.baseIdOf(q.id);
-    const needEngine = !profitOnly && (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
+    const clogBench = aggressiveResell && countFree(ps.hand) <= 2;
+    const needEngine = !profitOnly && !clogBench && (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
       && !isBondBlocked(m, gd, id)
       && !ps.bonds?.[id]?.active
       && (counts.get(b) || 0) <= 1);
-    const needFocus = !profitOnly && focusIncomplete && !!focus && (rec?.bonds || []).includes(focus)
+    const needFocus = !profitOnly && !aggressiveResell && focusIncomplete && !!focus && (rec?.bonds || []).includes(focus)
       && (counts.get(b) || 0) <= 1 && b !== WILDMANE_BASE;
     if (needEngine || needFocus) continue;
     if (tryAction(() => ps.sell(q.uid))) {
