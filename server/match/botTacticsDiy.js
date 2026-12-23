@@ -5,6 +5,9 @@
 // stub, neither of which exist on this branch. Mod Z / W picks (9fe7ba9b9) are not ported yet.
 import { defineTactic, defineProfile } from './botTactics.js';
 import { parseKey, inField, pieceDir, basePositionClass } from './board.js';
+import { pieceBonds } from './bondsMeta.js';
+import { morphSlotPolicy, ruleOption } from '../../shared/plugins/rules.js';
+import { planLayoutSteps, LAYOUT_PARAMS } from './bot.js';
 
 const ok = (fn) => { try { const r = fn(); return !!(r && r.ok); } catch { return false; } };
 const gdOf = (m, ps) => ps.gd || m.gd;
@@ -65,7 +68,20 @@ export const DIY_PICKS = defineTactic({
         const gd = gdOf(m, ps);
         const slots = new Set(ps.diyStock.entries.keys());
         const owned = ps.allChess().filter((q) => slots.has(gd.baseIdOf(q.id)));
-        const buy = p.buy ? [...ps.diyStock.entries].filter(([id, e]) => e.left > 0 && !owned.some((q) => gd.isGolden(q.id) && gd.baseIdOf(q.id) === id)).map(([id]) => id) : [];
+        const hasMorph = [...ps.hand, ...(ps.temp || [])].some((it) => it && it.kind === 'item' && !!gd.item(it.id)?.canGiveBond);
+        const seatBondCounts = new Map();
+        for (const q of ps.allChess()) {
+          for (const b of pieceBonds(gd, q, m.rules)) {
+            if (b && b !== 'emptyShip') seatBondCounts.set(b, (seatBondCounts.get(b) || 0) + 1);
+          }
+        }
+        const planBonds = new Set((own?.plan?.bonds || []).map((b) => b?.id).filter(Boolean));
+        const buy = p.buy ? [...ps.diyStock.entries].filter(([id, e]) => {
+          if (e.left <= 0 || owned.some((q) => gd.isGolden(q.id) && gd.baseIdOf(q.id) === id)) return false;
+          if (hasMorph || owned.some((q) => gd.baseIdOf(q.id) === id)) return true;
+          const coreBonds = (gd.chess(id)?.bonds || []).filter((b) => b && b !== 'emptyShip');
+          return coreBonds.some((b) => (seatBondCounts.get(b) || 0) >= 2 || planBonds.has(b));
+        }).map(([id]) => id) : [];
         const keep = p.keep ? owned.map((q) => q.id) : [];
         if (buy.length || keep.length) {
           const plan = own?.plan || {};
@@ -93,28 +109,129 @@ export const DIY_PICKS = defineTactic({
   },
 });
 
+const isHealerRec = (c) => !!c && (c.dmgType === 'heal' || c.attackKind === 'heal');
+const isBlockerRec = (c) => !!c && basePositionClass(c) === 'melee' && (c.stats?.blockCnt ?? 1) > 0 && c.attackKind !== 'none';
+const isMorphItem = (gd, p) => !!p && p.kind === 'item' && !!gd.item(p.id)?.canGiveBond;
+const isBondItem = (gd, p) => !!p && p.kind === 'item' && !!gd.item(p.id)?.giveBondId && !gd.item(p.id)?.canGiveBond;
+
 /**
- * diy-picks buys the custom pieces, but legacy's lineup seldom fields them: they have no Alliance, and the lineup is
- * scored on Alliances (research finding, 2026-11-17, #128: a custom piece on the board in about 1 round of 50).
- * After the rehearsed layout is committed (finishLayout, botPrep.js), this swaps each owned custom piece that is off
- * the board onto the tile of the weakest ordinary operator it can legally take (PlayerState.move swaps the two):
- * never another custom piece, an elite (merged) one, or the board's only blocker or healer.
+ * Pairs held 变形同构体 + bond items onto owned custom operators (board or bench) when beneficial:
+ * Ascalon strongly prefers 谢拉格 (kjeragShip), emptyShip picks (e.g. Sakiko) join the highest-value
+ * active alliance, and core-alliance picks only take a 2nd alliance when the seat already invests in it.
+ */
+export function isomorphCustomOps(m, ps) {
+  if (!ps?.isBot || ps.autoplay || !ps.diy) return 0;
+  const gd = gdOf(m, ps);
+  const slots = new Set(Object.keys(ps.diy || {}));
+  if (!slots.size) return 0;
+  const isPick = (q) => q?.kind === 'chess' && slots.has(gd.baseIdOf(q.id));
+  const policy = morphSlotPolicy(ruleOption(m?.rules, 'morphPairing'), (it) => !!gd.item(it?.id)?.canGiveBond);
+
+  const bondScore = (bondId) => {
+    if (!bondId || bondId === 'emptyShip' || gd.modeInactiveBonds?.has(bondId)) return 0;
+    const b = ps.bonds?.[bondId];
+    return b ? (b.layers || 0) + (b.count || 0) * 10 + (b.active ? 50 : 0) : 0;
+  };
+
+  let paired = 0;
+  for (const morph of [...ps.hand, ...(ps.temp || [])].filter((p) => isMorphItem(gd, p))) {
+    const morphRec = gd.item(morph.id);
+    if (!morphRec) continue;
+    const picks = ps.allChess().filter((q) => isPick(q) && !(q.items || []).some((it) => gd.item(it.id)?.canGiveBond));
+    const loose = [...ps.hand, ...(ps.temp || [])].filter((p) => isBondItem(gd, p));
+    let best = null;
+
+    for (const q of picks) {
+      const items = q.items || [];
+      if (!policy.accepts(items, morphRec)) continue;
+      const free = policy.slotCap(gd.equipPerChess) - policy.slotsUsed(items) - (policy.occupies(morphRec) ? 1 : 0);
+      const options = [];
+      if (free >= 0 && items.some((it) => gd.item(it.id)?.giveBondId)) options.push(null);
+      if (free >= 1) for (const X of loose) options.push(X);
+      if (!options.length) continue;
+
+      const ownBonds = pieceBonds(gd, q, m.rules);
+      const isEmpty = ownBonds.every((b) => !b || b === 'emptyShip');
+      const charId = gd.chess(q.id)?.charId;
+
+      for (const X of options) {
+        const targetBond = X ? gd.item(X.id)?.giveBondId : items.map((it) => gd.item(it.id)?.giveBondId).find(Boolean);
+        if (!targetBond || targetBond === 'emptyShip' || gd.modeInactiveBonds?.has(targetBond) || ownBonds.includes(targetBond)) continue;
+        const bSc = bondScore(targetBond);
+        if (!isEmpty && bSc <= 0) continue;
+        let sc = bSc + (gd.isGolden(q.id) ? 30 : 0);
+        if (charId === 'char_4132_ascln' && targetBond === 'kjeragShip') sc += 500;
+        if (isEmpty) sc += 200;
+        if (!best || sc > best.sc) best = { q, X, sc };
+      }
+    }
+
+    if (!best) continue;
+    if (best.X && !ok(() => ps.equip(best.X.uid, best.q.uid))) continue;
+    if (ok(() => ps.equip(morph.uid, best.q.uid))) paired++;
+  }
+  return paired;
+}
+
+/**
+ * Equips Isomorph pairings onto custom ops and injects rehearsal-tested custom-op lineup candidates
+ * inside `arrangeSteps` (never blindly overwriting the rehearsed board post-hoc).
  */
 export const FIELD_PICKS = defineTactic({
   id: 'field-picks',
-  describe: 'after the rehearsed layout, swaps owned custom pieces onto the board in place of the weakest operators',
+  describe: 'isomorphs custom ops and injects rehearsal-tested custom-op lineup candidates into arrangeSteps',
   params: { fromRound: int(1, 14, 6), max: int(1, 4, 2) },
   at: {
-    finishLayout(ctx) {
-      const { match: m, player: ps, params: p } = ctx;
-      if (ps.isBot && !ps.autoplay && m.round >= p.fromRound && ps.diy) fieldPicks(m, ps, p.max);
+    equipItems(ctx) {
+      const { match: m, player: ps } = ctx;
+      if (ps.isBot && !ps.autoplay && ps.diy) isomorphCustomOps(m, ps);
       return ctx.next();
+    },
+    *arrangeSteps(ctx) {
+      const { match: m, player: ps, params: p, args: [opts = {}] } = ctx;
+      if (!opts.final || !ps.isBot || ps.autoplay || m.round < p.fromRound || !ps.diy || !(m.botRehearsal > 1)) {
+        return yield* ctx.next();
+      }
+      const gd = gdOf(m, ps);
+      const slots = new Set(Object.keys(ps.diy || {}));
+      const isPick = (q) => q?.kind === 'chess' && slots.has(gd.baseIdOf(q.id));
+      const candidatePlans = function* (_m, _ps, chosen, plans) {
+        const chosenUids = new Set(chosen.map((q) => q.uid));
+        const chosenBonds = new Set();
+        for (const q of chosen) {
+          for (const b of pieceBonds(gd, q, _m.rules)) if (b && b !== 'emptyShip') chosenBonds.add(b);
+        }
+        const eligible = _ps.allChess().filter((q) => {
+          if (!isPick(q) || chosenUids.has(q.uid)) return false;
+          if (gd.isGolden(q.id)) return true;
+          return pieceBonds(gd, q, _m.rules).some((b) => b && b !== 'emptyShip' && chosenBonds.has(b));
+        });
+        if (!eligible.length) return plans;
+
+        const added = [];
+        for (const q of eligible.slice(0, p.max)) {
+          const blockers = chosen.filter((o) => isBlockerRec(gd.chess(o.id))).length;
+          const healers = chosen.filter((o) => isHealerRec(gd.chess(o.id))).length;
+          const qRec = gd.chess(q.id);
+          const victim = chosen
+            .filter((o) => !isPick(o) && !gd.isGolden(o.id)
+              && !(isBlockerRec(gd.chess(o.id)) && blockers <= 1 && !isBlockerRec(qRec))
+              && !(isHealerRec(gd.chess(o.id)) && healers <= 1 && !isHealerRec(qRec)))
+            .sort((a, b) => (gd.chess(a.id)?.tier || 0) - (gd.chess(b.id)?.tier || 0) || a.uid - b.uid)[0];
+          if (!victim) continue;
+          const altChosen = chosen.map((o) => (o.uid === victim.uid ? q : o));
+          const altPlan = yield* planLayoutSteps(_m, _ps, altChosen, LAYOUT_PARAMS);
+          if (altPlan && altPlan.size) {
+            altPlan.lineup = new Set(altChosen.map((o) => o.uid));
+            added.push(altPlan);
+          }
+        }
+        return added.length ? [...plans, ...added] : plans;
+      };
+      return yield* ctx.next(m, ps, { ...opts, candidatePlans });
     },
   },
 });
-
-const isHealerRec = (c) => !!c && (c.dmgType === 'heal' || c.attackKind === 'heal');
-const isBlockerRec = (c) => !!c && basePositionClass(c) === 'melee' && (c.stats?.blockCnt ?? 1) > 0 && c.attackKind !== 'none';
 
 /** The move, for a direct call (tests) or from the tactic above. Returns the number of pieces swapped onto the board. */
 export function fieldPicks(m, ps, max = 2) {

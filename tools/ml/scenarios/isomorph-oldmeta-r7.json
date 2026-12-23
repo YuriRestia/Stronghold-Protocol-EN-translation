@@ -1,0 +1,13 @@
+{
+  "id": "isomorph-oldmeta-r7",
+  "diy": [
+    { "tier": 5, "index": 0, "charId": "char_4182_oblvns", "skillIndex": 2, "uniEquipId": "uniequip_002_oblvns" },
+    { "tier": 5, "index": 1, "charId": "char_1050_chen3", "skillIndex": 2, "uniEquipId": "uniequip_002_chen3" }
+  ],
+  "gifts": [
+    { "round": 7, "diy": 0 },
+    { "round": 7, "item": "chess_item_6_09_e_a" },
+    { "round": 7, "item": "chess_item_3_04_e_a" },
+    { "round": 7, "item": "chess_item_1_01_e_a" }
+  ]
+}
