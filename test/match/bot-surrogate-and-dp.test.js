@@ -11,6 +11,9 @@ import { GameData } from '../../server/match/gamedata.js';
 import { DP_HEAD_SPECS, DP_STATE_DIM, extractDpRowsFromRecord } from '../../server/match/ml/dpFeatures.js';
 import { DP_BUY, dpProfileTactics } from '../../server/match/botTacticsDp.js';
 import { registerModel, clearModels } from '../../server/match/ml/modelRegistry.js';
+import { RECIPES_MODEL_KEY } from '../../server/match/botTacticsRecipes.js';
+import { COMP_GOALS_MODEL_KEY } from '../../server/match/botCompRouter.js';
+import { getModel } from '../../server/match/ml/modelRegistry.js';
 import { SURROGATE_FEATURE_NAMES } from '../../server/match/ml/surrogateFeatures.js';
 import { createSurrogateBattleClass } from '../../server/match/ml/SurrogateBattle.js';
 import { makeMatch, checkInvariants } from './harness.js';
@@ -184,6 +187,27 @@ test('DP_BUY grouped selection: buys when total buy probability mass beats pass,
     assert.equal(ps.stats.buys, 0, 'dominant pass logit must pass strictly');
   } finally {
     h2.m.dispose();
+    clearModels();
+  }
+});
+
+test('profileFromData binds models.recipes and models.compGoals cleanly', () => {
+  const recipes = { version: 1, buckets: { 'act2autochess_m04|boss|boss_7': [] } };
+  const compGoals = { version: 1, goals: [{ id: 'test_goal', coreBond: 'kjeragShip' }] };
+  const strat = profileFromData({
+    id: 'test-bind-recipes-goals',
+    models: { recipes, compGoals },
+    tactics: [
+      { tactic: 'comp-router', params: { mode: 'adaptive' } },
+      { tactic: 'recipe-arrange', params: { maxRecipes: 2 } },
+    ],
+  });
+  try {
+    assert.ok(strat);
+    assert.deepEqual(getModel('test-bind-recipes-goals:recipes'), recipes);
+    assert.deepEqual(getModel(COMP_GOALS_MODEL_KEY), compGoals);
+    assert.equal(getModel(RECIPES_MODEL_KEY), null, 'recipe-arrange uses profile-scoped key, not global default');
+  } finally {
     clearModels();
   }
 });

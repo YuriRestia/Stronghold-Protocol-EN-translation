@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { getData } from '../server/data.js';
+import { GameData } from '../server/match/gamedata.js';
 import { ruleLabels } from '../shared/rules.js';
 import { classifyPieceRole } from '../server/match/botTacticsRecipes.js';
 
@@ -17,7 +18,8 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--out') opt.out = argv[++i];
     else if (a === '--max-per-bucket') opt.maxPerBucket = Number(argv[++i]) || 3;
-    else dirs.push(a);
+    else if (a === '--records') dirs.push(...String(argv[++i]).split(',').map((s) => s.trim()).filter(Boolean));
+    else dirs.push(...String(a).split(',').map((s) => s.trim()).filter(Boolean));
   }
   return { opt, dirs };
 }
@@ -40,7 +42,7 @@ function collectGz(dirs) {
 
 const { opt, dirs } = parseArgs(process.argv.slice(2));
 const QUIET = { warn() {}, error() {}, info() {} };
-const gd = getData({ log: QUIET });
+const gd = new GameData(getData({ log: QUIET }));
 
 const buckets = new Map();
 let scanned = 0;
@@ -60,7 +62,10 @@ for (const file of collectGz(dirs)) {
     if (bt.kind !== 'boss' && bt.kind !== 'hidden') continue;
     const key = `${bt.spec.stageId}|${bt.kind}|${bt.spec.bossId || ''}`;
     for (const pl of bt.spec.players) {
-      const units = (pl.units || []).filter((u) => !u.kind || u.kind === 'chess');
+      const colOff = pl.colOffset || 0;
+      const units = (pl.units || [])
+        .filter((u) => !u.kind || u.kind === 'chess')
+        .map((u) => ({ ...u, col: (u.col ?? 0) - colOff }));
       if (!units.length) continue;
       keptBoards++;
       const sig = units.map((u) => `${classifyPieceRole(gd, u)}@${u.row},${u.col}:${u.dir || 'RIGHT'}`).sort().join('|');
@@ -94,6 +99,6 @@ for (const [key, bMap] of buckets) {
 const outObj = { version: 1, generatedAt: new Date().toISOString(), buckets: outBuckets };
 const outPath = path.resolve(opt.out);
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
-fs.writeFileSync(`${outPath}.tmp`, JSON.stringify(outObj, null, 2));
+fs.writeFileSync(`${outPath}.tmp`, JSON.stringify(outObj));
 fs.renameSync(`${outPath}.tmp`, outPath);
 console.log(`extract-placement-recipes: scanned=${scanned} boards=${keptBoards} buckets=${Object.keys(outBuckets).length} -> ${outPath}`);

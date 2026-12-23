@@ -37,7 +37,7 @@ export const TACTICS = Object.freeze(Object.fromEntries([
 export function profileFromData(def) {
   if (!def || typeof def !== 'object' || !Array.isArray(def.tactics)) throw new TypeError('Profile data: { tactics: [...] } required');
   const id = def.id ?? 'data-profile';
-  const keys = def.models ? bindProfileModels(id, def.models) : { surrogate: null, dp: null };
+  const keys = def.models ? bindProfileModels(id, def.models) : { surrogate: null, dp: null, recipes: null, compGoals: null };
   const tactics = def.tactics.map((e, i) => {
     const tid = typeof e === 'string' ? e : e?.tactic;
     if (!Object.hasOwn(TACTICS, tid)) throw new TypeError(`Profile data: entry ${i}: unknown tactic ${JSON.stringify(tid)}; known: ${Object.keys(TACTICS).join(', ')}`);
@@ -46,6 +46,8 @@ export function profileFromData(def) {
       params = { ...(params || {}), modelKey: keys.surrogate };
     } else if (tid.startsWith('dp-') && tid !== 'dp-plan-spend' && keys.dp && (!params || !params.modelKey || params.modelKey === 'dp')) {
       params = { ...(params || {}), modelKey: keys.dp };
+    } else if (tid === 'recipe-arrange' && keys.recipes && (!params || !params.modelKey || params.modelKey === 'bot-placement-recipes')) {
+      params = { ...(params || {}), modelKey: keys.recipes };
     }
     return { tactic: TACTICS[tid], params };
   });

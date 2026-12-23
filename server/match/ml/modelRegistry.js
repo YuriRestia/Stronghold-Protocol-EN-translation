@@ -32,7 +32,7 @@ export function clearModels() {
  * @param {{ surrogate?: object|null, dp?: object|null }} models
  */
 export function bindProfileModels(profileId, models) {
-  const keys = { surrogate: null, dp: null };
+  const keys = { surrogate: null, dp: null, recipes: null, compGoals: null };
   if (!models || typeof models !== 'object') return keys;
   if (models.surrogate && typeof models.surrogate === 'object') {
     const key = `${profileId}:surrogate`;
@@ -43,6 +43,16 @@ export function bindProfileModels(profileId, models) {
     const key = `${profileId}:dp`;
     registerModel(key, models.dp);
     keys.dp = key;
+  }
+  if (models.recipes && typeof models.recipes === 'object') {
+    const key = `${profileId}:recipes`;
+    registerModel(key, models.recipes);
+    keys.recipes = key;
+  }
+  if (models.compGoals && typeof models.compGoals === 'object') {
+    const key = 'bot-comp-goals';
+    registerModel(key, models.compGoals);
+    keys.compGoals = key;
   }
   return keys;
 }
