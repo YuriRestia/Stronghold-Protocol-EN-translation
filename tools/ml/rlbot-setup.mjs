@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+// (fork) rlbot #197: idempotent bootstrap script for our unattended 0-token local ML compute loop.
+// Generates `compute/local/rlbot-config.json`, `compute/local/jobs/*.json`, initial v2/DP checkpoints,
+// an initial `rlbot-0` snapshot, and `compute/out/rlbot-dashboard.html` without overwriting existing files.
+//   node tools/ml/rlbot-setup.mjs [--force] [--dry-run] [--jobs-only]
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const args = new Set(process.argv.slice(2));
+const force = args.has('--force');
+const dryRun = args.has('--dry-run');
+const jobsOnly = args.has('--jobs-only');
+
+const LOCAL_DIR = 'compute/local';
+const JOBS_DIR = path.join(LOCAL_DIR, 'jobs');
+const MANIFEST_PATH = 'tools/ml/scenarios/curated/manifest.json';
+
+function writeIfNeeded(filePath, obj) {
+  const exists = fs.existsSync(filePath);
+  if (exists && !force) {
+    console.log(`skip (exists): ${filePath}`);
+    return false;
+  }
+  console.log(`${dryRun ? 'would write' : exists ? 'overwrite' : 'write'}: ${filePath}`);
+  if (dryRun) return true;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(obj, null, 2)}\n`);
+  return true;
+}
+
+function runIfMissing(targetPath, label, script, scriptArgs) {
+  if (fs.existsSync(targetPath) && !force) {
+    console.log(`skip (exists): ${targetPath}`);
+    return;
+  }
+  console.log(`${dryRun ? 'would run' : 'run'}: ${label}`);
+  if (dryRun) return;
+  execFileSync(process.execPath, [script, ...scriptArgs], { stdio: 'inherit' });
+}
+
+const config = {
+  dpIncludeFastForward: false,
+  surrogateTopM: 3,
+  surrogateGenerateN: 20,
+  enableRecipes: false,
+  enableCompRouter: false,
+};
+
+const manifest = fs.existsSync(MANIFEST_PATH) ? JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) : { scenarios: [] };
+const giftVariants = [];
+for (const entry of manifest.scenarios || []) {
+  const scenPath = entry.path || `tools/ml/scenarios/curated/${entry.id}.json`;
+  const scenName = entry.id || path.basename(scenPath, '.json');
+  giftVariants.push({
+    name: `teacher-${scenName}`,
+    args: [
+      '--profile', 'tools/ml/profiles/teacher-combo-iso.json',
+      '--scenario', scenPath,
+      '--records', `compute/out/rlbot-records/gift/teacher-${scenName}`,
+    ],
+  });
+  giftVariants.push({
+    name: `rlbot-${scenName}`,
+    args: [
+      '--profile', 'compute/out/rlbot-snapshots/rlbot-latest.json',
+      '--scenario', scenPath,
+      '--records', `compute/out/rlbot-records/gift/rlbot-${scenName}`,
+    ],
+  });
+}
+
+const surrogateTrainJob = (sz) => ({
+  id: `rlbot-train-surrogate-${sz}-v2`,
+  argv: [
+    'tools/ml/surrogate-train.mjs',
+    '--size', sz,
+    '--in', '{prev}',
+    '--init', `compute/out/rlbot-models/surrogate/${sz}-v2-init.json`,
+    '--records', 'compute/out/rlbot-records/diverse,compute/out/rlbot-records/diy,compute/out/rlbot-records/eval,logs/records,compute/out/rlbot-records/gift',
+    '--cache', 'compute/out/rlbot-cache/surrogate',
+    '--out', '{out}',
+    '--latest', `compute/out/rlbot-models/surrogate/${sz}-v2-latest.json`,
+    '--best', `compute/out/rlbot-models/surrogate/${sz}-v2-best.json`,
+    '--global-best', 'compute/out/rlbot-models/surrogate/best.json',
+    '--snapshots', 'compute/out/rlbot-models/surrogate/snapshots',
+    '--steps', '200',
+    '--snap-every', '5',
+  ],
+  seed: 1,
+  size: 1,
+  sequential: true,
+  minIntervalMs: 120000,
+});
+
+const dpTrainJob = (sz) => ({
+  id: `rlbot-train-dp-${sz}`,
+  argv: [
+    'tools/ml/dp-train.mjs',
+    '--size', sz,
+    '--in', '{prev}',
+    '--init', `compute/out/rlbot-models/dp/${sz}-init.json`,
+    '--config', 'compute/local/rlbot-config.json',
+    '--records', 'compute/out/rlbot-records/diverse,compute/out/rlbot-records/diy,compute/out/rlbot-records/eval,compute/out/rlbot-records/ff,logs/records',
+    '--cache', 'compute/out/rlbot-cache/dp',
+    '--out', '{out}',
+    '--latest', `compute/out/rlbot-models/dp/${sz}-latest.json`,
+    '--best', `compute/out/rlbot-models/dp/${sz}-best.json`,
+    '--global-best', 'compute/out/rlbot-models/dp/best.json',
+    '--snapshots', 'compute/out/rlbot-models/dp/snapshots',
+    '--steps', '200',
+    '--snap-every', '5',
+  ],
+  seed: 1,
+  size: 1,
+  sequential: true,
+  minIntervalMs: 120000,
+});
+
+const jobs = [
+  ['disable-evobot-solo.json', { id: 'evobot-solo', disabled: true }],
+  ['disable-legacy-solo.json', { id: 'legacy-solo', disabled: true }],
+  ['rlbot-data-diverse.json', {
+    id: 'rlbot-data-diverse',
+    argv: [
+      'tools/botbench.mjs', '--configs', 'solo:ABYSS', '--sampler', 'diverse-v1',
+      '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1',
+      '--records', 'compute/out/rlbot-records/diverse', '--json', '{out}', '--quiet',
+    ],
+    seed: 810001,
+    size: 4,
+    maxConcurrent: 2,
+  }],
+  ['rlbot-data-diy.json', {
+    id: 'rlbot-data-diy',
+    argv: [
+      'tools/botbench.mjs', '--configs', 'solo:ABYSS', '--seeds', '{size}', '--seed', '{seed}',
+      '--jobs', '1', '--records', 'compute/out/rlbot-records/diy', '--json', '{out}', '--quiet',
+    ],
+    seed: 850001,
+    size: 2,
+    maxConcurrent: 2,
+    variants: [
+      { name: 'nothing', args: ['--profile', 'tools/ml/profiles/diy-nothing.json'] },
+      { name: 'classic', args: ['--profile', 'tools/ml/profiles/diy-classic.json'] },
+      { name: 'oldmeta', args: ['--profile', 'tools/ml/profiles/diy-oldmeta.json'] },
+      { name: 'newmeta', args: ['--profile', 'tools/ml/profiles/diy-newmeta.json'] },
+    ],
+  }],
+  ['rlbot-data-ff.json', {
+    id: 'rlbot-data-ff',
+    argv: [
+      'tools/botbench.mjs', '--configs', 'solo:ABYSS',
+      '--surrogate-battle', 'compute/out/rlbot-models/surrogate/best.json',
+      '--sampler', 'diverse-v1', '--seeds', '{size}', '--seed', '{seed}',
+      '--jobs', '1', '--records', 'compute/out/rlbot-records/ff', '--json', '{out}', '--quiet',
+    ],
+    seed: 910001,
+    size: 8,
+    maxConcurrent: 1,
+    minIntervalMs: 60000,
+  }],
+  ['rlbot-data-isomorph-gift.json', {
+    id: 'rlbot-data-isomorph-gift',
+    argv: [
+      'tools/botbench.mjs', '--configs', 'solo:ABYSS',
+      '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1', '--json', '{out}', '--quiet',
+    ],
+    seed: 880001,
+    size: 2,
+    maxConcurrent: 2,
+    maxCpuShare: 0.15,
+    variants: giftVariants,
+  }],
+  ['rlbot-train-surrogate-large-v2.json', surrogateTrainJob('large')],
+  ['rlbot-train-surrogate-xlarge-v2.json', surrogateTrainJob('xlarge')],
+  ['rlbot-train-dp-large.json', dpTrainJob('large')],
+  ['rlbot-train-dp-xlarge.json', dpTrainJob('xlarge')],
+  ['rlbot-eval-latest.json', {
+    id: 'rlbot-eval-latest',
+    argv: [
+      'tools/botbench.mjs', '--configs', 'solo:ABYSS',
+      '--profile', 'compute/out/rlbot-snapshots/rlbot-latest.json',
+      '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1',
+      '--records', 'compute/out/rlbot-records/eval', '--json', '{out}', '--quiet',
+    ],
+    seed: 950001,
+    size: 4,
+    maxConcurrent: 1,
+    maxCpuShare: 0.15,
+    minIntervalMs: 300000,
+  }],
+  ['rlbot-snapshot.json', {
+    id: 'rlbot-snapshot',
+    argv: ['tools/ml/rlbot-snapshot.mjs', '--out', '{out}'],
+    seed: 1,
+    size: 1,
+    sequential: true,
+    minIntervalMs: 1800000,
+  }],
+  ['rlbot-dashboard.json', {
+    id: 'rlbot-dashboard',
+    argv: ['tools/ml/rlbot-dashboard.mjs', '--stamp', '{out}'],
+    seed: 1,
+    size: 1,
+    sequential: true,
+    minIntervalMs: 60000,
+  }],
+];
+
+writeIfNeeded(path.join(LOCAL_DIR, 'rlbot-config.json'), config);
+for (const [file, job] of jobs) writeIfNeeded(path.join(JOBS_DIR, file), job);
+
+if (!jobsOnly) {
+  runIfMissing('compute/out/rlbot-models/surrogate/large-v2-init.json', 'surrogate-init large', 'tools/ml/surrogate-init.mjs', ['--size', 'large', '--seed', '142', '--out', 'compute/out/rlbot-models/surrogate/large-v2-init.json']);
+  runIfMissing('compute/out/rlbot-models/surrogate/xlarge-v2-init.json', 'surrogate-init xlarge', 'tools/ml/surrogate-init.mjs', ['--size', 'xlarge', '--seed', '242', '--out', 'compute/out/rlbot-models/surrogate/xlarge-v2-init.json']);
+  runIfMissing('compute/out/rlbot-models/dp/large-init.json', 'dp-init large', 'tools/ml/dp-init.mjs', ['--size', 'large', '--seed', '42', '--out', 'compute/out/rlbot-models/dp/large-init.json']);
+  runIfMissing('compute/out/rlbot-models/dp/xlarge-init.json', 'dp-init xlarge', 'tools/ml/dp-init.mjs', ['--size', 'xlarge', '--seed', '242', '--out', 'compute/out/rlbot-models/dp/xlarge-init.json']);
+  runIfMissing('compute/out/rlbot-snapshots/rlbot-latest.json', 'initial rlbot snapshot', 'tools/ml/rlbot-snapshot.mjs', []);
+  runIfMissing('compute/out/rlbot-dashboard.html', 'initial rlbot dashboard', 'tools/ml/rlbot-dashboard.mjs', []);
+}
+
+console.log('rlbot-setup complete. Run `node tools/compute.mjs --detach` to start the loop.');

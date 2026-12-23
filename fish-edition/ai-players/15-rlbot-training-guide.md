@@ -4,16 +4,19 @@ This guide explains how to run, monitor, and adjust the 1-week unattended `0`-to
 
 ## 1. Starting, Stopping, and Monitoring
 
+On a fresh checkout, initialize the local job definitions, starting checkpoints, snapshot, and dashboard once:
+
 ```bash
+node tools/ml/rlbot-setup.mjs      # idempotent; skips existing local files (--force to overwrite)
 node tools/compute.mjs --detach    # starts in background (logs to compute/run.log)
 node tools/compute.mjs status      # shows progress of every active job
 node tools/compute.mjs stop        # stops cleanly after in-flight chunks finish (<= 10 min)
 ```
 
-Open `compute/out/rlbot-dashboard.html` in a browser at any time to view:
-- Battle Surrogate & Decision-Point **train vs. val loss** curves per model size (`small`, `medium`, `large`)
-- Custom operator preset winrates (`nothing`, `classic`, `oldmeta`, `newmeta`)
-- Current `rlbot-latest` snapshot and eval winrate
+Open `compute/out/rlbot-dashboard.html` in a browser at any time (auto-refreshed every ~60s by `rlbot-dashboard`) to view:
+- Live compute queue activity, recent completed chunks, and daemon/error status
+- Battle Surrogate (`large-v2`, `xlarge-v2`) & Decision-Point (`large`, `xlarge`) **train vs. val loss** curves and model leaderboard
+- `evobot` vs `sampled` vs `DIY` vs `rlbot` snapshots on Natural Solo ABYSS and Curated Gift Scenarios (`teacher-combo-iso` vs `rlbot`)
 
 ## 2. Enabling / Disabling Fast-Forward Games in Decision-Point Training
 
