@@ -1784,6 +1784,8 @@ export function classifyEngineRole(gd, rec) {
     isCopyPrepStart: false,
     isCopyPrepFin: false,
     isBattleStackDoubler: false,
+    isPositionStacker: false,
+    isBattleStackGrant: false,
     isPrepStart: false,
     isPrepFin: false,
     isInBattle: false,
@@ -1804,6 +1806,8 @@ export function classifyEngineRole(gd, rec) {
   let isCopyPrepStart = false;
   let isCopyPrepFin = false;
   let isBattleStackDoubler = false;
+  let isPositionStacker = false;
+  let isBattleStackGrant = false;
   let isPrepStart = false;
   let isPrepFin = false;
   let isInBattle = false;
@@ -1817,8 +1821,18 @@ export function classifyEngineRole(gd, rec) {
     if (key === 'SERVER_TRIGGER_ANOTHER') isRetrigger = true;
     if (key === 'SERVER_FRONT_SAME_EFFECT_PREP_START') isCopyPrepStart = true;
     if (key === 'SERVER_FRONT_SAME_EFFECT_PREP_FIN') isCopyPrepFin = true;
+    if (key === 'SERVER_ADD_BOND_POSITION') isPositionStacker = true;
     if (g.eventType === 'IN_BATTLE' && bs.key === 'act1autochess_gar_event_addition_cnt') {
       isBattleStackDoubler = true;
+    }
+    const giveId = bs.give_garrison_id ?? bs.give_garrion_id;
+    if (g.eventType === 'IN_BATTLE' && giveId) {
+      const g2 = gd.garrison(giveId);
+      const bs2 = g2?.bbStr || {};
+      if (g2 && g2 !== g && g2.eventType === 'IN_BATTLE'
+        && (g2.effectKey === 'ADD_BOND' || Boolean(bs2.bond_add_type) || /gar_event_/.test(g2.effectKey || ''))) {
+        isBattleStackGrant = true;
+      }
     }
 
     const isBondLayerEffect = key === 'SERVER_ADD_BOND_CHESS_ALL'
@@ -1861,6 +1875,8 @@ export function classifyEngineRole(gd, rec) {
     isCopyPrepStart,
     isCopyPrepFin,
     isBattleStackDoubler,
+    isPositionStacker,
+    isBattleStackGrant,
     isPrepStart,
     isPrepFin,
     isInBattle,

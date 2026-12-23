@@ -752,7 +752,86 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       }
     }
 
+    const focusBond = ps?.botStrategyState?.prts?.focus;
+    const hasActiveCore = !!focusBond && !!ps?.bonds?.[focusBond]?.active;
+    if ((hasActiveEngine || hasActiveCore) && round >= 7) {
+      if (tag.isPositionStacker) {
+        bonus = Math.max(bonus, 36);
+      }
+      if (tag.isBattleStackGrant) {
+        bonus = Math.max(bonus, 36);
+      }
+    }
+
     return bonus;
+  }
+
+  /**
+   * Pure data-driven Hyper core suitability delta: penalizes item-gated combat cores and cores
+   * without per-stack offensive scaling; rewards cores with meta converters, obtain stackers,
+   * unit printers, position stackers, battle stackers, and unbanned `BOARD_AND_DECK` bridges.
+   * @returns {number}
+   */
+  scoreCoreFocusAdjustment(_m, _ps, _gd, ctx) {
+    const p = ctx?.profile;
+    if (!p) return 0;
+    if (p.allCombatItemGated) return -16;
+    if (!p.hasPerStackDamage) return -14;
+
+    const raw = Math.min(8, (p.obtainStackers || 0) * 2)
+      + Math.min(6, (p.metaConverters || 0) * 3)
+      + ((p.obtainUnitPrinters || 0) > 0 ? 4 : 0)
+      + ((p.posStackers || 0) > 0 ? 4 : 0)
+      + ((p.battleStackers || 0) >= 3 ? 6 : 0)
+      + Math.min(6, (p.unbannedDeckEngineBridges || 0) * 2);
+    let delta = Math.min(18, raw);
+    if (ctx.ownsKeyScaler) delta += 8;
+    return delta;
+  }
+
+  /**
+   * Flexible Hyper core locking: avoids hard-locking early bodies before R7 so Hyper can pivot
+   * into scaling cores, then hard-locks at R7+ once meaningfully stacked or committed.
+   * @returns {{ lockedPrev: boolean, lockBonus: number }}
+   */
+  focusLockBonus(_m, _ps, ctx) {
+    if (!ctx?.isPrevFocus) {
+      return { lockedPrev: false, lockBonus: 0 };
+    }
+    const round = ctx.round ?? 0;
+    const ownedCount = ctx.ownedCount ?? 0;
+    const layers = ctx.layers ?? 0;
+    const hyperDelta = ctx.hyperFocusDelta ?? 0;
+
+    if (round <= 6) {
+      if (layers >= 40) {
+        return { lockedPrev: false, lockBonus: 40 };
+      }
+      return { lockedPrev: false, lockBonus: hyperDelta > 0 ? 12 : 4 };
+    }
+
+    const hardLock = layers >= 50
+      || (ownedCount >= 4 && hyperDelta > 0)
+      || (round >= 10 && (ownedCount >= 3 || layers >= 35));
+    if (hardLock) {
+      return { lockedPrev: true, lockBonus: 120 };
+    }
+    if ((ownedCount >= 3 || layers >= 25) && hyperDelta > 0) {
+      return { lockedPrev: false, lockBonus: 60 };
+    }
+    return { lockedPrev: false, lockBonus: 12 };
+  }
+
+  /** @returns {boolean} */
+  deckCountingBondUsesZeroBoardSlots(_m, _ps) {
+    return true;
+  }
+
+  /** @returns {boolean} */
+  includeAllDeckEnginesInPlan(m, ps) {
+    const round = m?.round ?? 0;
+    const bossRound = (ps?.gd || m?.gd)?.bossRound ?? 14;
+    return round >= 5 && round < bossRound;
   }
 
   /** @returns {boolean} */

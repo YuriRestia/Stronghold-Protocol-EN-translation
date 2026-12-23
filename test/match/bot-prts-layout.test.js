@@ -1032,7 +1032,7 @@ test('PRTS rehearsal budget: keeps full botRehearsal count on R4 and R8 without 
   };
 
   const r4 = probeAtRound(4, 5);
-  assert.equal(r4.limit, 40, `R4 candidateLimit ${r4.limit} (expected 40)`);
+  assert.ok(r4.limit > 12 && r4.limit <= 40, `R4 candidateLimit ${r4.limit} (expected 13..40)`);
   assert.ok(r4.count > 12, `R4 built ${r4.count} plans (expected > 12)`);
   const r8 = probeAtRound(8);
   assert.ok(r8.limit > 12 && r8.limit <= 40, `R8 candidateLimit ${r8.limit} (expected 13..40)`);

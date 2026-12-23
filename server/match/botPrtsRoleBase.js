@@ -740,6 +740,72 @@ export class PrtsRoleBase {
   }
 
   /**
+   * Role adjustment applied to core focus scoring (0 on non-hyper roles).
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {any} _gd
+   * @param {any} _ctx
+   * @returns {number}
+   */
+  scoreCoreFocusAdjustment(_m, _ps, _gd, _ctx) {
+    return 0;
+  }
+
+  /**
+   * Role-specific previous-focus lock evaluation preserving default Anchor lock semantics.
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {{
+   *   isPrevFocus?: boolean,
+   *   round?: number,
+   *   ownedCount?: number,
+   *   layers?: number,
+   *   itemGatedEarly?: boolean,
+   *   equippedItems?: number,
+   *   hyperFocusDelta?: number,
+   * }} ctx
+   * @returns {{ lockedPrev: boolean, lockBonus: number }}
+   */
+  focusLockBonus(_m, _ps, ctx) {
+    if (!ctx?.isPrevFocus) {
+      return { lockedPrev: false, lockBonus: 0 };
+    }
+    const round = ctx.round ?? 0;
+    const ownedCount = ctx.ownedCount ?? 0;
+    const layers = ctx.layers ?? 0;
+    const lockedPrev = round >= 7 && (ownedCount >= 3 || layers >= 35);
+    if (lockedPrev) {
+      return { lockedPrev: true, lockBonus: 120 };
+    }
+    if (ownedCount >= 3 || layers >= 25) {
+      const lockBonus = (ctx.itemGatedEarly && (ctx.equippedItems ?? 0) === 0 && layers < 20) ? 12 : 60;
+      return { lockedPrev: false, lockBonus };
+    }
+    return { lockedPrev: false, lockBonus: 12 };
+  }
+
+  /**
+   * True when `BOARD_AND_DECK` alliances consume zero board slots during second-alliance selection.
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  deckCountingBondUsesZeroBoardSlots(_m, _ps) {
+    return false;
+  }
+
+  /**
+   * True when `buildPrtsRoundPlan` includes all picked `BOARD_AND_DECK` alliances in `plan.bonds`
+   * during early core assembly (`focusOwned < 3`).
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {boolean}
+   */
+  includeAllDeckEnginesInPlan(_m, _ps) {
+    return false;
+  }
+
+  /**
    * Combat equipment purchase policy for this role.
    * All roles route loose gear through prtsSpendPlan and spend-down rather than Step 2 vacuuming.
    * @param {any} _m

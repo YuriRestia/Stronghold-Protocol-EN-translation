@@ -36,7 +36,7 @@ import {
   VISI_BOND,
 } from './botPrtsRoles.js';
 import { prtsSecondAlliances, secondAllianceTraceLine } from './botPrtsSecondAlliance.js';
-import { engineLevelTarget } from './botPrtsTraits.js';
+import { engineLevelTarget, traitsOf } from './botPrtsTraits.js';
 import { PRTS_PROFILE_BANDS, prtsUnitRow } from './botPrtsUnitProfile.js';
 
 export { HYPER_BAND_ORDER };
@@ -1298,6 +1298,124 @@ function secondDetailOf(round, read) {
 }
 
 const ANCHOR_CORE_PROFILE_CACHE = new WeakMap();
+const HYPER_CORE_PROFILE_CACHE = new WeakMap();
+
+/**
+ * Cached per-`gd` structural Hyper scaling profile for a core alliance (`Pillar 1f`, strictly P1-pure):
+ * reads `allianceRow(bondId)`, `data/bonds.json`, and `traitsOf(gd, rec)` over unique visible non-golden,
+ * non-DIY, non-hidden members so Hyper focus scoring ranks cores purely by data-backed scaling channels.
+ */
+export function hyperCoreProfile(gd, bondId) {
+  if (!gd || !bondId) {
+    return {
+      hasPerStackDamage: false,
+      allCombatItemGated: false,
+      obtainStackers: 0,
+      metaConverters: 0,
+      obtainUnitPrinters: 0,
+      posStackers: 0,
+      battleStackers: 0,
+      deckBridgeEntries: Object.freeze([]),
+      keyScalerEntries: Object.freeze([]),
+    };
+  }
+  let byBond = HYPER_CORE_PROFILE_CACHE.get(gd);
+  if (!byBond) {
+    byBond = new Map();
+    HYPER_CORE_PROFILE_CACHE.set(gd, byBond);
+  }
+  const cached = byBond.get(bondId);
+  if (cached) return cached;
+
+  const row = allianceRow(bondId);
+  const t1Combat = (row?.effects || []).filter(
+    (e) => e.tier === 1 && e.reach !== 'economy',
+  );
+  const allCombatItemGated = t1Combat.length > 0
+    && t1Combat.every((e) => e.condition?.type === 'carriesItem');
+  const hasPerStackDamage = (row?.effects || []).some(
+    (e) => e.reach !== 'economy'
+      && (e.perStack || e.params?.capPerStack)
+      && ['atk', 'aspd', 'dmgMul', 'ammo', 'trueDamage'].includes(e.kind),
+  );
+
+  const bond = gd.bond?.(bondId);
+  const seenBases = new Set();
+  let obtainStackers = 0;
+  let metaConverters = 0;
+  let obtainUnitPrinters = 0;
+  let posStackers = 0;
+  let battleStackers = 0;
+  const deckBridgeEntries = [];
+  const keyScalerEntries = [];
+
+  for (const id of bond?.members || []) {
+    const rec = gd.chess?.(id);
+    if (!rec || !rec.visible || gd.isGolden(id) || rec.isGolden || rec.isDiy || rec.isHidden || rec.diyFor) {
+      continue;
+    }
+    const base = gd.baseIdOf(id);
+    if (seenBases.has(base)) continue;
+    seenBases.add(base);
+
+    const tier = gd.tierOf(id) || 1;
+    const deckBondIds = (rec.bonds || []).filter(
+      (b) => b !== bondId && gd.bond?.(b)?.countMode === 'BOARD_AND_DECK',
+    );
+    if (deckBondIds.length > 0) {
+      deckBridgeEntries.push(Object.freeze({ base, deckBondIds: Object.freeze(deckBondIds) }));
+    }
+
+    let hasObtainStack = false;
+    let hasMetaConverter = false;
+    let hasObtainUnit = false;
+    let hasPosStack = false;
+    let hasBattleStack = false;
+    let hasGrantBattleStack = false;
+
+    for (const t of traitsOf(gd, rec)) {
+      if (t.kind === 'stacks' && t.event === 'obtain') hasObtainStack = true;
+      if (t.kind === 'stacks' && t.event === 'prepEnd' && (t.counter === 'obtained' || t.counter === 'spent')) {
+        hasMetaConverter = true;
+      }
+      if (t.event === 'obtain' && t.kind === 'unit') hasObtainUnit = true;
+      if (t.kind === 'stacks' && t.target === 'ownAndNeighbour') hasPosStack = true;
+      if (t.kind === 'battleStacks') hasBattleStack = true;
+      if (t.kind === 'grant' && t.grants?.kind === 'battleStacks') hasGrantBattleStack = true;
+    }
+
+    if (hasObtainStack) obtainStackers++;
+    if (hasMetaConverter) metaConverters++;
+    if (hasObtainUnit) obtainUnitPrinters++;
+    if (hasPosStack) posStackers++;
+    if (hasBattleStack || hasGrantBattleStack) battleStackers++;
+
+    const nonDeckKey = (tier >= 4 && (hasMetaConverter || hasObtainUnit || hasPosStack || hasGrantBattleStack))
+      || (tier >= 3 && hasPosStack);
+    const deckKey = tier >= 4 && deckBondIds.length > 0;
+    if (nonDeckKey || deckKey) {
+      keyScalerEntries.push(Object.freeze({
+        base,
+        nonDeckKey,
+        deckBondIds: Object.freeze(deckBondIds),
+      }));
+    }
+  }
+
+  const prof = Object.freeze({
+    hasPerStackDamage,
+    allCombatItemGated,
+    obtainStackers,
+    metaConverters,
+    obtainUnitPrinters,
+    posStackers,
+    battleStackers,
+    deckBridgeEntries: Object.freeze(deckBridgeEntries),
+    keyScalerEntries: Object.freeze(keyScalerEntries),
+  });
+  byBond.set(bondId, prof);
+  return prof;
+}
 
 /**
  * Cached per-`gd` structural profile for an alliance's early anchor suitability (`AN2`, `AN5`, Slice 3b-v2):
@@ -1415,9 +1533,10 @@ export function buildPrtsRoundPlan(m, ps) {
     && ((owned.counts.get(KJERAG_BOND) || 0) + poolReachCount(m, gd, KJERAG_BOND, owned.bases, 6)) >= topBondThreshold(gd, KJERAG_BOND);
 
   let focus = bandCore ?? (soloKjerag ? KJERAG_BOND : null);
+  const desPolicy = prtsDesignatedPolicy(m, ps);
   if (!focus) {
     const prevFocus = st.focus ?? null;
-    const isEarlyAnchor = prtsDesignatedPolicy(m, ps).focusIsEarlyAnchor(m);
+    const isEarlyAnchor = desPolicy.focusIsEarlyAnchor(m);
     const equippedItems = isEarlyAnchor
       ? ps.allChess().reduce((sum, p) => sum + (p?.items?.length || 0), 0)
       : 0;
@@ -1429,27 +1548,42 @@ export function buildPrtsRoundPlan(m, ps) {
       const ownedCount = owned.counts.get(id) || 0;
       const reach = poolReachCount(m, gd, id, owned.bases, Math.min(6, ps.shop.level + 2));
       const layers = ps.layers?.[id] || 0;
-      const lockedPrev = id === prevFocus && (m.round >= 7 && (ownedCount >= 3 || layers >= 35));
-      const prof = isEarlyAnchor && !lockedPrev ? anchorCoreProfile(gd, id) : null;
+      const hProf = hyperCoreProfile(gd, id);
+      const unbannedDeckEngineBridges = hProf.deckBridgeEntries.filter(
+        (entry) => entry.deckBondIds.some((b) => !isBondBlocked(m, gd, b)),
+      ).length;
+      const ownsKeyScaler = hProf.keyScalerEntries.some(
+        (entry) => owned.bases.has(entry.base)
+          && (entry.nonDeckKey || entry.deckBondIds.some((b) => !isBondBlocked(m, gd, b))),
+      );
+      const hyperFocusDelta = desPolicy.scoreCoreFocusAdjustment(m, ps, gd, {
+        bondId: id,
+        profile: { ...hProf, unbannedDeckEngineBridges },
+        ownedCount,
+        layers,
+        round: m.round,
+        ownsKeyScaler,
+      });
+      const prof = isEarlyAnchor ? anchorCoreProfile(gd, id) : null;
       const itemGatedEarly = !!(prof?.allCombatItemGated && !hasMorph && equippedItems < 2 && ownedCount < 3);
-      let lockBonus = 0;
-      if (lockedPrev) {
-        lockBonus = 120;
-      } else if (id === prevFocus) {
-        if (ownedCount >= 3 || layers >= 25) {
-          lockBonus = (itemGatedEarly && equippedItems === 0 && layers < 20) ? 12 : 60;
-        } else {
-          lockBonus = 12;
-        }
-      }
-      const anchorFrontlineBonus = prof ? prof.frontlineBonus : 0;
-      const anchorItemPenalty = itemGatedEarly ? 6 : 0;
+      const { lockedPrev, lockBonus } = desPolicy.focusLockBonus(m, ps, {
+        isPrevFocus: id === prevFocus,
+        round: m.round,
+        ownedCount,
+        layers,
+        itemGatedEarly,
+        equippedItems,
+        hyperFocusDelta,
+      });
+      const anchorFrontlineBonus = (prof && !lockedPrev) ? prof.frontlineBonus : 0;
+      const anchorItemPenalty = (itemGatedEarly && !lockedPrev) ? 6 : 0;
+      const hyperAdjust = lockedPrev ? 0 : hyperFocusDelta;
       const diySynergy = diyBonds.has(id) ? 5 : 0;
       const conflictPenalty = mateClaims.has(id) && !lockedPrev
         ? (m.round <= 4 ? 14 : 38)
         : 0;
       const score = ownedCount * 12 + Math.min(6, reach) * 1.5 + Math.min(90, layers * 0.6)
-        + lockBonus + diySynergy + anchorFrontlineBonus - conflictPenalty - anchorItemPenalty;
+        + lockBonus + diySynergy + anchorFrontlineBonus + hyperAdjust - conflictPenalty - anchorItemPenalty;
       if (score > bestFocusScore) {
         bestFocusScore = score;
         focus = id;
@@ -1511,8 +1645,14 @@ export function buildPrtsRoundPlan(m, ps) {
   const focusOwned = focus ? (owned.counts.get(focus) || 0) : 0;
   if (m.round >= 5 && focusOwned >= 3) {
     for (const id of seconds) bonds.push(Object.freeze({ id, priority: 2 }));
+  } else if (desPolicy.includeAllDeckEnginesInPlan(m, ps)) {
+    for (const id of seconds) {
+      if (gd.bond(id)?.countMode === 'BOARD_AND_DECK') {
+        bonds.push(Object.freeze({ id, priority: 2 }));
+      }
+    }
   } else if (
-    prtsDesignatedPolicy(m, ps).includePinnedEngineInPlan(m, ps)
+    desPolicy.includePinnedEngineInPlan(m, ps)
     && engineBond
     && seconds[0] === engineBond
   ) {

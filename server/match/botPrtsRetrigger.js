@@ -105,11 +105,19 @@ export function prtsEngineSync(m, ps, ctx = null) {
         (t) => t.kind === 'stacks' && t.event === 'prepEnd' && t.counter === 'obtained' && t.inBoard,
       );
     });
+    const focusBond = prtsState(ps).focus ?? null;
+    const focusActive = !!focusBond && !!ps.bonds?.[focusBond]?.active;
     const hasInBattleStacker = owned.some((p) => {
       const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
       if (!rec) return false;
       const tag = classifyEngineRole(gd, rec);
-      return tag.isInBattle && tag.targetEngineBonds.some((b) => !!ps.bonds?.[b]?.active);
+      if (tag.isInBattle && tag.targetEngineBonds.some((b) => !!ps.bonds?.[b]?.active)) {
+        return true;
+      }
+      if (focusActive && traitsOf(gd, rec).some((t) => t.kind === 'battleStacks' && t.bonds.includes(focusBond))) {
+        return true;
+      }
+      return false;
     });
     const needsEnginePrinterKeep = (rec) => {
       const tag = classifyEngineRole(gd, rec);

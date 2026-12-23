@@ -469,6 +469,7 @@ function readingEnv(m, ps, ctx) {
     // cap is all the income the seat still earns before the boss round, botPrtsTraits.js enginePointsCap), so its
     // payout counts over the preps left
     horizon: prtsPolicyForRole(role).secondAllianceHorizon(preps),
+    deckZeroSlots: prtsPolicyForRole(role).deckCountingBondUsesZeroBoardSlots(m, ps),
     deployCap: num(gd.deployCap, 8) + num(ps.deployCapBonus),
     armour: null,
     // UV23: the redeploy probe's reading per candidate, once a reading (measureRedeploys), and the lineup it fields
@@ -1394,8 +1395,11 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
   // outsider's full slot, its own deals not set against it. A core member swapped in for a carrier costs the deals
   // it gives up
   const outsiderOnly = !cp.coreBonds.has(bondId);
-  for (const u of off) {
-    parts.cost += outsiderOnly ? cp.slotWorth : Math.max(0, cp.slotWorth - u.deals * (1 + ownGain.get(u.id)));
+  const isDeckZero = !!env.deckZeroSlots && bond?.countMode === 'BOARD_AND_DECK';
+  if (!isDeckZero) {
+    for (const u of off) {
+      parts.cost += outsiderOnly ? cp.slotWorth : Math.max(0, cp.slotWorth - u.deals * (1 + ownGain.get(u.id)));
+    }
   }
   parts.cost += swapCost;
   const benefit = Object.values(kinds).reduce((s, p) => s + p, 0);
@@ -1415,7 +1419,8 @@ function tierWorth(m, ps, env, cp, bondId, tier, bridges, off, { carriers = cp.c
     bridges: bridges.map((u) => u.id),
     members: off.map((u) => u.id),
     swaps,
-    slots: off.length,
+    slots: isDeckZero ? 0 : off.length,
+    ...(isDeckZero ? { deckSlots: off.length } : {}),
     economy,
     late,
     kinds,
@@ -1819,12 +1824,14 @@ export function secondAllianceWorth(m, ps, cp, bondId, { ctx = null, env = null,
       } else {
         need = Math.max(0, n - br.length - rawBonus - (useHarmony ? 1 : 0));
       }
-      if (need > slots || need > pool.length) continue;
+      const isDeckZero = !!e.deckZeroSlots && bond?.countMode === 'BOARD_AND_DECK';
+      const slotLimit = isDeckZero ? Math.max(slots, 3) : slots;
+      if (need > slotLimit || need > pool.length) continue;
       reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, pool.slice(0, need), swap));
       if (need) reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, bySupply.slice(0, need), swap));
       if (need && byCheapest) reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, byCheapest.slice(0, need), swap));
       // one more outsider: the next stack source, for a milestone the members alone do not reach (its slot counts)
-      if (need + 1 <= slots && need + 1 <= bySupply.length && supplyOf(bySupply[need]) > 0) {
+      if (need + 1 <= slotLimit && need + 1 <= bySupply.length && supplyOf(bySupply[need]) > 0) {
         reads.push(tierWorth(m, ps, e, cp, bondId, i + 1, br, bySupply.slice(0, need + 1), swap));
       }
       // no more swaps once the tier needs no outsider
