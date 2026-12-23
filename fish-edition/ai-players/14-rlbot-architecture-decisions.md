@@ -127,7 +127,7 @@ Answering Fish (`2026-12-22`) directly: **Should we pursue `V(state)` at all?** 
 #### Prerequisite `P0` (must land before any `blindfold` ML training)
 1. **Per-tactic decision-attribution logger** in `botTactics.js` (`actionSource` counter per tactic layer vs `legacy` fallback) to catch silent legacy overrides.
 2. **Optional no-op bottom** in `defineProfile` (`legacyFallback: false` option) so tactics can opt out of `LEGACY_PREP_ACTIONS`.
-3. **Heterogeneous interleaved prep action loop** replacing rigid phase lockstep when opted in, enforcing a hard per-prep action cap (`<= 64` validated `PlayerState` intents) + per-prep CPU guard so interleaving cannot infinite-loop.
+3. **Heterogeneous interleaved prep action loop** replacing rigid phase lockstep when opted in, separating tight anti-loop cycle/failure guards (`>= 3` fails, `stateFingerprint` reversible-cycle check) from a sourced runaway safety ceiling (`MAX_BATCH_MOVES = 200` in [botTasks.js](../../server/match/match/botTasks.js#L28-L30), `BOT_UID_BLOCK = 4096`, raiseable later for Investor APM or go-infinite testing) so interleaving cannot infinite-loop without throttling Investor cycling.
 
 #### Optimizations if `P0` lands for `blindfold`
 - **General ML optimizations:**
