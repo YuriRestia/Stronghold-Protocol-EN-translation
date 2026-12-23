@@ -795,6 +795,17 @@ export class PrtsRoleBase {
   }
 
   /**
+   * Maximum number of unactivated `BOARD_AND_DECK` alliances allowed in `seconds` at once.
+   * Default is Infinity (non-hyper roles already pay full board slots for deck-counting bonds).
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {number}
+   */
+  maxUnactivatedDeckSecondAlliances(_m, _ps) {
+    return Infinity;
+  }
+
+  /**
    * True when `buildPrtsRoundPlan` includes all picked `BOARD_AND_DECK` alliances in `plan.bonds`
    * during early core assembly (`focusOwned < 3`).
    * @param {any} _m

@@ -1947,13 +1947,19 @@ export function prtsSecondAlliances(m, ps, focus, { ctx = null, prev = [] } = {}
   const keep = (r) => (prev.includes(r.id) ? pivotMargin(env, ps, r.best) : 0);
   reads.sort((a, b) => (late(a) - late(b)) || ((b.best.worth + keep(b)) - (a.best.worth + keep(a)))
     || (gd.bondIds.indexOf(a.id) - gd.bondIds.indexOf(b.id)));
+  const maxUnactivatedDeck = prtsPolicyForRole(env.role).maxUnactivatedDeckSecondAlliances(m, ps);
+  let unactivatedDeckPicked = 0;
   const picked = [];
   const chosen = [];
   for (const r of reads) {
     const opt = r.options.find((o) => o.worth > 0 && o.slots <= free);
     if (!opt) continue;
+    const isUnactivatedDeck = gd.bond(r.id)?.countMode === 'BOARD_AND_DECK'
+      && !ps.bonds?.[r.id]?.active;
+    if (isUnactivatedDeck && unactivatedDeckPicked >= maxUnactivatedDeck) continue;
     picked.push(r.id);
     chosen.push(opt);
+    if (isUnactivatedDeck) unactivatedDeckPicked++;
     free -= opt.slots;
   }
   const lateIds = reads.filter((r) => r.best?.late).map((r) => r.id);

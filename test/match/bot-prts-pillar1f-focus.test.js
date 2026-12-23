@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { PrtsRoleBase } from '../../server/match/botPrtsRoleBase.js';
 import { PrtsAnchorPolicy, PrtsSupportPolicy } from '../../server/match/botPrtsRoleAnchor.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
-import { buildPrtsRoundPlan, hyperCoreProfile, prtsState } from '../../server/match/botPrtsMacro.js';
+import { anchorCoreProfile, buildPrtsRoundPlan, hyperCoreProfile, prtsState } from '../../server/match/botPrtsMacro.js';
 import { prtsSecondAlliances } from '../../server/match/botPrtsSecondAlliance.js';
 import { classifyEngineRole } from '../../server/match/botPrtsTraits.js';
 import { prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
@@ -72,15 +72,24 @@ test('Pillar 1f: base/anchor/support keep safe defaults while hyper enables Pill
   for (const pol of [base, anchor, support]) {
     assert.equal(pol.scoreCoreFocusAdjustment(m, p0, gd, { bondId: 'yanShip', profile: { hasPerStackDamage: true } }), 0);
     assert.equal(pol.deckCountingBondUsesZeroBoardSlots(m, p0), false);
+    assert.equal(pol.maxUnactivatedDeckSecondAlliances(m, p0), Infinity);
     assert.equal(pol.includeAllDeckEnginesInPlan(m, p0), false);
     const lock = pol.focusLockBonus(m, p0, { isPrevFocus: true, round: 7, ownedCount: 3, layers: 10 });
     assert.deepEqual(lock, { lockedPrev: true, lockBonus: 120 });
   }
 
+  assert.equal(hyper.maxUnactivatedDeckSecondAlliances(m, p0), 1);
   assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), true);
   assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), true);
   m.round = 4;
+  assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), false);
   assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), false);
+  m.round = 6;
+  p0.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 10 };
+  assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), true);
+  p0.bonds.visiShip = { count: 0, active: false, tier: 0, layers: 0 };
+  m.round = 7;
+  assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), true);
   m.round = gd.bossRound;
   assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), false);
 });
@@ -101,6 +110,7 @@ test('Pillar 1f: hyperCoreProfile ranks cores strictly from data without hardcod
       layers: 0,
       round: 1,
       ownsKeyScaler: false,
+      frontlineBonus: anchorCoreProfile(gd, bondId).frontlineBonus,
     });
   };
 
@@ -113,15 +123,15 @@ test('Pillar 1f: hyperCoreProfile ranks cores strictly from data without hardcod
   const egir = scoreOf('egirShip');
   const victoria = scoreOf('victoriaShip');
 
+  assert.equal(kjerag, 21);
   assert.equal(yan, 18);
-  assert.equal(kjerag, 18);
-  assert.equal(kazimierz, 16);
+  assert.equal(kazimierz, 17.5);
   assert.equal(laterano, 14);
   assert.equal(siracusa, 6);
   assert.equal(sargon, -14);
   assert.equal(egir, -14);
   assert.equal(victoria, -16);
-  assert.ok(yan >= kjerag && kjerag >= kazimierz && kazimierz >= laterano);
+  assert.ok(kjerag > yan && yan > kazimierz && kazimierz > laterano);
   assert.ok(laterano > siracusa && siracusa > 0);
   assert.ok(0 > sargon && sargon >= egir && egir > victoria);
 });
@@ -183,7 +193,7 @@ test('Pillar 1f: Anchor retains Victoria core draft and non-zero deck bond slot 
   }
 });
 
-test('Pillar 1f: Hyper treats BOARD_AND_DECK engine bonds as 0 board slots so combat second alliances are kept', () => {
+test('Pillar 1f/1g: Hyper treats BOARD_AND_DECK engine bonds as 0 board slots and caps unactivated deck engines to 1', () => {
   for (const focus of ['yanShip', 'kjeragShip', 'lateranoShip']) {
     const { m, p0 } = setupCoop(42, { round: 8, role: 'hyper', bandId: 'band_jesica', disabled: [] });
     p0.funds = 15;
@@ -194,6 +204,7 @@ test('Pillar 1f: Hyper treats BOARD_AND_DECK engine bonds as 0 board slots so co
     assert.equal(visi.slots, 0, `${focus}: visiShip should consume 0 board slots on Hyper`);
     assert.ok(visi.deckSlots > 0, `${focus}: visiShip should record deckSlots > 0`);
     assert.ok(read.picked.includes('visiShip'), `${focus}: visiShip should be picked`);
+    assert.equal(read.picked.includes('miraShip'), false, `${focus}: miraShip should wait while visiShip is unactivated`);
 
     const nonDeckPicked = read.picked.filter((id) => !['investShip', 'visiShip', 'miraShip'].includes(id));
     assert.ok(
@@ -201,6 +212,32 @@ test('Pillar 1f: Hyper treats BOARD_AND_DECK engine bonds as 0 board slots so co
       `${focus}: expected at least one non-deck second alliance alongside visiShip, got ${JSON.stringify(read.picked)}`,
     );
   }
+});
+
+test('Pillar 1g: Hyper ramps deck engines sequentially and caps unactivated deck seconds after Investor pin', () => {
+  const { m, gd, p0, st } = setupCoop(42, { round: 8, role: 'hyper', bandId: 'band_jesica', disabled: [] });
+  p0.funds = 15;
+  p0.shop.level = 4;
+  // Once visiShip is active, it no longer consumes the single unactivated deck slot so miraShip can join.
+  p0.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 20 };
+  const readActive = prtsSecondAlliances(m, p0, 'yanShip');
+  assert.ok(readActive.picked.includes('visiShip'), 'Active visiShip should remain picked');
+  assert.ok(readActive.picked.includes('miraShip'), 'miraShip should be eligible once visiShip is active');
+
+  // With nothing active at R7, buildPrtsRoundPlan pins investShip and keeps at most 1 unactivated BOARD_AND_DECK bond.
+  const r7 = setupCoop(42, { round: 7, role: 'hyper', bandId: 'band_jesica', disabled: [] });
+  r7.p0.funds = 15;
+  r7.p0.shop.level = 4;
+  buildPrtsRoundPlan(r7.m, r7.p0);
+  const secs = r7.st.seconds || [];
+  const unactivatedDeck = secs.filter(
+    (id) => r7.gd.bond(id)?.countMode === 'BOARD_AND_DECK' && !r7.p0.bonds?.[id]?.active,
+  );
+  assert.deepEqual(unactivatedDeck, ['investShip'], `Expected only pinned investShip unactivated, got ${JSON.stringify(secs)}`);
+  const combatSecs = secs.filter((id) => r7.gd.bond(id)?.countMode !== 'BOARD_AND_DECK');
+  assert.ok(combatSecs.length >= 1, `Expected combat second alliance alongside pinned investShip, got ${JSON.stringify(secs)}`);
+  assert.equal(st.role, 'hyper');
+  assert.ok(gd.bond('visiShip')?.countMode === 'BOARD_AND_DECK');
 });
 
 test('Pillar 1f: Hyper includes all picked BOARD_AND_DECK bonds in plan.bonds during early assembly', () => {

@@ -785,6 +785,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       + ((p.battleStackers || 0) >= 3 ? 6 : 0)
       + Math.min(6, (p.unbannedDeckEngineBridges || 0) * 2);
     let delta = Math.min(18, raw);
+    if (delta > 0 && (ctx.frontlineBonus || 0) > 0) {
+      delta += ctx.frontlineBonus * 0.5;
+    }
     if (ctx.ownsKeyScaler) delta += 8;
     return delta;
   }
@@ -823,8 +826,15 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   }
 
   /** @returns {boolean} */
-  deckCountingBondUsesZeroBoardSlots(_m, _ps) {
-    return true;
+  deckCountingBondUsesZeroBoardSlots(m, ps) {
+    const round = m?.round ?? 0;
+    if (round >= 7) return true;
+    return hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
+  }
+
+  /** @returns {number} */
+  maxUnactivatedDeckSecondAlliances(_m, _ps) {
+    return 1;
   }
 
   /** @returns {boolean} */

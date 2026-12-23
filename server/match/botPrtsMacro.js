@@ -1549,6 +1549,7 @@ export function buildPrtsRoundPlan(m, ps) {
       const reach = poolReachCount(m, gd, id, owned.bases, Math.min(6, ps.shop.level + 2));
       const layers = ps.layers?.[id] || 0;
       const hProf = hyperCoreProfile(gd, id);
+      const aProf = anchorCoreProfile(gd, id);
       const unbannedDeckEngineBridges = hProf.deckBridgeEntries.filter(
         (entry) => entry.deckBondIds.some((b) => !isBondBlocked(m, gd, b)),
       ).length;
@@ -1563,8 +1564,9 @@ export function buildPrtsRoundPlan(m, ps) {
         layers,
         round: m.round,
         ownsKeyScaler,
+        frontlineBonus: aProf.frontlineBonus,
       });
-      const prof = isEarlyAnchor ? anchorCoreProfile(gd, id) : null;
+      const prof = isEarlyAnchor ? aProf : null;
       const itemGatedEarly = !!(prof?.allCombatItemGated && !hasMorph && equippedItems < 2 && ownedCount < 3);
       const { lockedPrev, lockBonus } = desPolicy.focusLockBonus(m, ps, {
         isPrevFocus: id === prevFocus,
@@ -1610,6 +1612,18 @@ export function buildPrtsRoundPlan(m, ps) {
       paybackPreps: read.paybackPreps?.[engineBond] ?? Math.max(0, (gd.bossRound - m.round) - 1),
     })) {
     seconds = [engineBond, ...seconds.filter((id) => id !== engineBond)];
+  }
+  const maxUnactivatedDeck = desPolicy.maxUnactivatedDeckSecondAlliances(m, ps);
+  if (Number.isFinite(maxUnactivatedDeck)) {
+    let unactivatedDeckCount = 0;
+    seconds = seconds.filter((id) => {
+      const isUnactivatedDeck = gd.bond(id)?.countMode === 'BOARD_AND_DECK'
+        && !ps.bonds?.[id]?.active;
+      if (!isUnactivatedDeck) return true;
+      if (unactivatedDeckCount >= maxUnactivatedDeck) return false;
+      unactivatedDeckCount++;
+      return true;
+    });
   }
 
   st.focus = focus;
