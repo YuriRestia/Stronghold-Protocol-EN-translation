@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { getData } from '../../server/data.js';
 import { GameData } from '../../server/match/gamedata.js';
 import { diyRecord, diySlot } from '../../shared/diy.js';
-import { TACTICS, BOT_STRATEGIES } from '../../server/match/botStrategies.js';
+import { TACTICS, BOT_STRATEGIES, profileFromData } from '../../server/match/botStrategies.js';
 import { profileOf, resolveParams } from '../../server/match/botTactics.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -165,4 +165,39 @@ test('equipComboItems equips Raid Grenade + Isomorph onto Degenbrecher and cloni
     assert.ok(!ps.hand.some((x) => x && x.uid === comm.uid), 'Muelsyse must consume/equip Simple Communicator');
     void muel;
   } finally { h.m.dispose(); }
+});
+
+test('FIELD_PICKS and COMBO_ISOMORPH preserve final rehearsal and evaluate bench custom ops', () => {
+  const strategy = profileFromData({
+    id: 'test-teacher-rehearsal',
+    tactics: [
+      { tactic: 'combo-isomorph' },
+      { tactic: 'field-picks', params: { fromRound: 6, max: 2 } },
+    ],
+  });
+  const h = makeMatch({
+    mode: 'solo', difficulty: 'NORMAL', fake: true, botStrategy: strategy, seed: 73, botRehearsal: 4,
+    seats: [{ seat: 0, playerId: 'ai_0', name: 'AI', isBot: true, connected: true }],
+  });
+  let previewBattles = 0;
+  const origNewBattle = h.m.newBattle.bind(h.m);
+  h.m.newBattle = (o, opts) => {
+    if (opts?.preview) previewBattles++;
+    return origNewBattle(o, opts);
+  };
+  try {
+    h.start();
+    h.toPrep(7);
+    const ps = h.m.order[0];
+    // Gift Ascalon (diy slot) + Raid Degenbrecher on bench
+    give(h.m, ps, 'chess_char_5_diy1_a', 'hand');
+    give(h.m, ps, 'chess_char_6_19_a', 'hand');
+    giveItem(h.m, ps, 'chess_item_3_11_e_a', 'hand');
+    giveItem(h.m, ps, 'chess_item_6_09_e_a', 'hand');
+    previewBattles = 0;
+    assert.ok(h.drive(() => h.m.round > 7 || h.m.phase !== 'PREP'), 'must finish R7 prep');
+    assert.ok(previewBattles > 0, `expected final rehearsal preview battles > 0 with DIY + combo-isomorph, got ${previewBattles}`);
+  } finally {
+    h.m.dispose();
+  }
 });

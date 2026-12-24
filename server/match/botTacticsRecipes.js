@@ -99,15 +99,17 @@ export const RECIPE_ARRANGE = defineTactic({
       const recipes = (lib.buckets[key] || []).slice(0, p.maxRecipes);
       if (!recipes.length) return yield* ctx.next();
 
+      const prevCand = opts.candidatePlans;
       const candidatePlans = function* (_m, _ps, chosen, plans) {
+        const basePlans = prevCand ? (yield* prevCand(_m, _ps, chosen, plans)) : plans;
         const added = [];
         for (const rec of recipes) {
           const pl = yield* applyRecipeSteps(_m, _ps, chosen, rec);
           if (pl && pl.size) added.push(pl);
         }
-        return added.length ? [...added, ...plans] : plans;
+        return added.length ? [...added, ...basePlans] : basePlans;
       };
-      return yield* ctx.next(m, ps, { ...opts, candidatePlans });
+      return yield* ctx.next({ ...opts, candidatePlans });
     },
   },
 });

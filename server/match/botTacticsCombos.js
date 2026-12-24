@@ -157,8 +157,10 @@ export const COMBO_ISOMORPH = defineTactic({
       const degen = ps.allChess().find((q) => DEGEN_IDS.has(q.id) && pieceBonds(gd, q, m.rules).includes('raidShip'));
       if (!degen) return yield* ctx.next();
 
+      const prevCand = opts.candidatePlans;
       const candidatePlans = function* (_m, _ps, chosen, plans) {
-        if (chosen.some((q) => q.uid === degen.uid)) return plans;
+        const basePlans = prevCand ? (yield* prevCand(_m, _ps, chosen, plans)) : plans;
+        if (chosen.some((q) => q.uid === degen.uid)) return basePlans;
         const blockers = chosen.filter((o) => isBlockerRec(gd.chess(o.id))).length;
         const healers = chosen.filter((o) => isHealerRec(gd.chess(o.id))).length;
         const dRec = gd.chess(degen.id);
@@ -167,16 +169,17 @@ export const COMBO_ISOMORPH = defineTactic({
             && !(isBlockerRec(gd.chess(o.id)) && blockers <= 1 && !isBlockerRec(dRec))
             && !(isHealerRec(gd.chess(o.id)) && healers <= 1 && !isHealerRec(dRec)))
           .sort((a, b) => (gd.chess(a.id)?.tier || 0) - (gd.chess(b.id)?.tier || 0) || a.uid - b.uid)[0];
-        if (!victim) return plans;
+        if (!victim) return basePlans;
         const altChosen = chosen.map((o) => (o.uid === victim.uid ? degen : o));
         const altPlan = yield* planLayoutSteps(_m, _ps, altChosen, LAYOUT_PARAMS);
         if (altPlan && altPlan.size) {
           altPlan.lineup = new Set(altChosen.map((o) => o.uid));
-          return [...plans, altPlan];
+          altPlan.swaps = [[victim.uid, degen.uid]];
+          return [...basePlans, altPlan];
         }
-        return plans;
+        return basePlans;
       };
-      return yield* ctx.next(m, ps, { ...opts, candidatePlans });
+      return yield* ctx.next({ ...opts, candidatePlans });
     },
   },
 });

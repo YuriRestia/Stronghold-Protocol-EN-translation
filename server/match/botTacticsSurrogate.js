@@ -68,7 +68,7 @@ export const SURROGATE_ARRANGE = defineTactic({
   at: {
     *arrangeSteps(ctx) {
       const { match: m, player: ps, params: p, args: [opts = {}] } = ctx;
-      const { final = false, defer = false, delegate = false, pooled = false } = opts;
+      const { final = false, defer = false, delegate = false, pooled = false, candidatePlans = null } = opts;
       const gd = ps.gd || m.gd;
       const c = context(m, ps);
       const chosen = chooseLineup(m, ps, c).set;
@@ -111,6 +111,24 @@ export const SURROGATE_ARRANGE = defineTactic({
               pl.swaps = d.swaps;
               plans.push(pl);
               for (const q of d.ins) if (!known.has(q.uid)) { known.add(q.uid); rehChosen = [...rehChosen, q]; }
+            }
+          }
+        }
+        if (candidatePlans && m.botRehearsal > 1) {
+          plans = yield* candidatePlans(m, ps, chosen, plans);
+          if (plans.some((pl) => pl && pl.lineup)) {
+            const own = new Set(chosen.map((q) => q.uid));
+            const known = new Set(rehChosen.map((q) => q.uid));
+            const byUid = new Map(ps.allChess().map((q) => [q.uid, q]));
+            for (const pl of plans) {
+              if (!pl) continue;
+              if (!pl.lineup) pl.lineup = own;
+              for (const uid of pl.lineup) {
+                if (!known.has(uid) && byUid.has(uid)) {
+                  known.add(uid);
+                  rehChosen = [...rehChosen, byUid.get(uid)];
+                }
+              }
             }
           }
         }

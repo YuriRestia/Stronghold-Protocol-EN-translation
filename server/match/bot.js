@@ -3125,7 +3125,24 @@ export function* arrangeSteps(m, ps, { final = false, defer = false, delegate = 
     }
   }
   if (candidatePlans && final && (m.wave || bossWaveOf(m, ps)) && m.botRehearsal > 1) {
+    const before = plans.length;
     plans = yield* candidatePlans(m, ps, chosen, plans);
+    if (plans.some((pl) => pl && pl.lineup)) {
+      const own = new Set(chosen.map((p) => p.uid));
+      const known = new Set(rehChosen.map((p) => p.uid));
+      const byUid = new Map(ps.allChess().map((p) => [p.uid, p]));
+      for (const pl of plans) {
+        if (!pl) continue;
+        if (!pl.lineup) pl.lineup = own;
+        for (const uid of pl.lineup) {
+          if (!known.has(uid) && byUid.has(uid)) {
+            known.add(uid);
+            rehChosen = [...rehChosen, byUid.get(uid)];
+          }
+        }
+      }
+    }
+    extra += Math.max(0, plans.length - before);
   }
   // §37.37 the positional traits' arrangement goes first (the rehearsal still prefers one that leaks less or kills more)
   if (final && plans.length) {

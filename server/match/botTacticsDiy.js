@@ -195,7 +195,9 @@ export const FIELD_PICKS = defineTactic({
       const gd = gdOf(m, ps);
       const slots = new Set(Object.keys(ps.diy || {}));
       const isPick = (q) => q?.kind === 'chess' && slots.has(gd.baseIdOf(q.id));
+      const prevCand = opts.candidatePlans;
       const candidatePlans = function* (_m, _ps, chosen, plans) {
+        const basePlans = prevCand ? (yield* prevCand(_m, _ps, chosen, plans)) : plans;
         const chosenUids = new Set(chosen.map((q) => q.uid));
         const chosenBonds = new Set();
         for (const q of chosen) {
@@ -206,7 +208,7 @@ export const FIELD_PICKS = defineTactic({
           if (gd.isGolden(q.id)) return true;
           return pieceBonds(gd, q, _m.rules).some((b) => b && b !== 'emptyShip' && chosenBonds.has(b));
         });
-        if (!eligible.length) return plans;
+        if (!eligible.length) return basePlans;
 
         const added = [];
         for (const q of eligible.slice(0, p.max)) {
@@ -223,12 +225,13 @@ export const FIELD_PICKS = defineTactic({
           const altPlan = yield* planLayoutSteps(_m, _ps, altChosen, LAYOUT_PARAMS);
           if (altPlan && altPlan.size) {
             altPlan.lineup = new Set(altChosen.map((o) => o.uid));
+            altPlan.swaps = [[victim.uid, q.uid]];
             added.push(altPlan);
           }
         }
-        return added.length ? [...plans, ...added] : plans;
+        return added.length ? [...basePlans, ...added] : basePlans;
       };
-      return yield* ctx.next(m, ps, { ...opts, candidatePlans });
+      return yield* ctx.next({ ...opts, candidatePlans });
     },
   },
 });
