@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { planProtected } from '../../server/match/aiEconomy.js';
 import { buildContext, investorMultiplier, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
 import { buildPrtsRoundPlan } from '../../server/match/botPrtsMacro.js';
-import { buyInfiniteCycleItem, liquidateHiddenRoundDeadPieces } from '../../server/match/botPrtsItems.js';
+import { buyInfiniteCycleItem, liquidateHiddenRoundDeadPieces, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineFollowThrough, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
@@ -33,7 +33,7 @@ import { frontOf } from '../../server/sim/dir.js';
 import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { isBlockerRec } from '../../server/match/botPrtsEconomy.js';
 import { hitsFlyRec } from '../../server/match/botPrtsEconomy.js';
-import { give, legalTileFor, makeMatch } from './harness.js';
+import { give, giveItem, legalTileFor, makeMatch } from './harness.js';
 
 const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
   seat: i,
@@ -2498,6 +2498,173 @@ test('Pillar 1-m v21: liquidateHiddenRoundDeadPieces sells R15-dead pieces while
     assert.ok(ps.find(saria.uid), 'Saria (isCopyPrepFin) must stay');
     assert.ok(ps.find(yanMate.uid) && ps.find(yanMate2.uid), 'active yanShip combat members must stay');
     assert.ok(ps.find(fang.uid) && ps.find(swiftMate.uid), 'active swiftShip pair checked by wouldDropActiveBondTier must stay');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v23: withMimicryProbe records distinct pair bases and forces alt base; no Saria keeps focus priority pre-boss', () => {
+  const { m, ps } = makeHyper(151, { round: 11, lp: 15, funds: 12, level: 5 });
+  try {
+    give(m, ps, 'chess_char_5_21_a', 'hand');
+    give(m, ps, 'chess_char_5_21_a', 'hand');
+    give(m, ps, DUSK_BASE, 'hand');
+    give(m, ps, DUSK_BASE, 'hand');
+    giveItem(m, ps, 'chess_item_5_05_e_a', 'hand');
+    ps.botStrategyState.prts.focus = 'visiShip';
+    ps.recompute();
+
+    const cands = withMimicryProbe(null, () => useImmediateConsumables(m, ps));
+    assert.deepEqual(cands, ['chess_char_5_21_a', DUSK_BASE], 'without Saria pre-boss, focus visiShip pair must precede converter pair');
+    assert.ok(ps.allChess().some((p) => p.id === 'chess_char_5_21_b'), 'default probe merged *Santalla');
+  } finally {
+    m.dispose();
+  }
+
+  const b = makeHyper(152, { round: 11, lp: 15, funds: 12, level: 5 });
+  try {
+    const { m: m2, ps: ps2 } = b;
+    give(m2, ps2, 'chess_char_5_21_a', 'hand');
+    give(m2, ps2, 'chess_char_5_21_a', 'hand');
+    give(m2, ps2, DUSK_BASE, 'hand');
+    give(m2, ps2, DUSK_BASE, 'hand');
+    giveItem(m2, ps2, 'chess_item_5_05_e_a', 'hand');
+    ps2.botStrategyState.prts.focus = 'visiShip';
+    ps2.recompute();
+
+    withMimicryProbe(DUSK_BASE, () => useImmediateConsumables(m2, ps2));
+    assert.ok(ps2.allChess().some((p) => p.id === 'chess_char_5_12_b'), 'forcedBase probe must merge *Dusk');
+  } finally {
+    b.m.dispose();
+  }
+});
+
+test('Pillar 1-m v23: applyHyperMultiplierRig routes Saria to Astgenne when Dusk targets are capped or near cap', () => {
+  const { m, gd, ps } = makeHyper(153, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    const meleeTiles = new Set(legalTiles(ps.deployMap(), 'melee').map(([r, c]) => tileKey(r, c)));
+    const rangedTiles = legalTiles(ps.deployMap(), 'ranged');
+    const twoAdj = rangedTiles.filter(([r, c]) => (
+      [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]]
+        .filter(([nr, nc]) => meleeTiles.has(tileKey(nr, nc))).length >= 2
+    ));
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', twoAdj[0] || legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const ast = give(m, ps, ASTGENNE_BASE, 'board', twoAdj[1] || legalTileFor(m, ps, ASTGENNE_BASE));
+    const s1 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const s2 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    give(m, ps, SWIRE_ALTER_BASE, 'board', legalTileFor(m, ps, SWIRE_ALTER_BASE));
+    give(m, ps, 'chess_char_5_23_a', 'board', legalTileFor(m, ps, 'chess_char_5_23_a'));
+    give(m, ps, 'chess_char_3_21_b', 'board', legalTileFor(m, ps, 'chess_char_3_21_b'));
+    ps.recompute();
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 850;
+    ps.layers.skillfulShip = 89;
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 850 };
+    ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 89 };
+    ps.round.gainedChess = 24;
+    ps.round.spent = 48;
+
+    const paired = applyHyperMultiplierRig(m, ps);
+    assert.ok(paired >= 1, `expected Saria paired, got ${paired}`);
+    const astKey = ps.find(ast.uid)?.key;
+    const duskKey = ps.find(dusk.uid)?.key;
+    const facesKey = (piece, key) => {
+      const f = ps.find(piece.uid);
+      if (!f || !key) return false;
+      const [r, c] = parseKey(f.key);
+      const [fr, fc] = frontOf(r, c, f.piece.dir);
+      return tileKey(fr, fc) === key;
+    };
+    const onAst = (facesKey(s1, astKey) ? 1 : 0) + (facesKey(s2, astKey) ? 1 : 0);
+    const onDusk = (facesKey(s1, duskKey) ? 1 : 0) + (facesKey(s2, duskKey) ? 1 : 0);
+    assert.ok(onAst >= 1, `expected at least 1 Saria behind Astgenne (got onAst=${onAst}, onDusk=${onDusk})`);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v23: liquidateHiddenRoundDeadPieces sells 999L *Grain Buds, 0L emptyShip Suzuran, itemized *Flametail, and T4 hand leftover', () => {
+  const { m, gd, ps } = makeHyper(154, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    const grain = give(m, ps, gd.goldenIdOf('chess_char_2_15_a'), 'hand');
+    const far = give(m, ps, gd.goldenIdOf('chess_char_4_20_a'), 'hand');
+    const suz = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+    const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a')));
+    const itm = giveItem(m, ps, 'chess_item_1_01_e_a', 'hand');
+    ps.equip(itm.uid, ft.uid);
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.layers.yanShip = 999;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+    ps.bonds.emptyShip = { count: 2, active: true, tier: 1, layers: 0 };
+
+    const sold = liquidateHiddenRoundDeadPieces(m, ps);
+    assert.ok(sold >= 4, `expected all 4 dead pieces sold, got ${sold}`);
+    assert.equal(ps.find(grain.uid), null, '999L-capped *Grain Buds must sell on R15');
+    assert.equal(ps.find(far.uid), null, 'unfielded T4 *Fartooth hand leftover must sell on R15');
+    assert.equal(ps.find(suz.uid), null, 'Suzuran must sell even with 0L emptyShip active');
+    assert.equal(ps.find(ft.uid), null, 'itemized *Flametail must sell once un-itemized dead pieces open hand space');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v23: scoreCycleShopSlot allows R15 Gnosis at 10g and R14 discounted Mudrock at 3g', () => {
+  const { m, gd, ps } = makeHyper(155, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    ps.layers.arcaneShip = 400;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 400 };
+
+    const gnosisId = 'chess_char_4_13_a';
+    const gnosisPrice = gd.chessPrice(gnosisId);
+    const gScore = scoreCycleShopSlot(m, ps, gd, { kind: 'chess', id: gnosisId, price: gnosisPrice, basePrice: gnosisPrice, sold: false }, 3, 0, false);
+    assert.ok(gScore > 0, `R15 Gnosis (+30L under 3x Investor) must be cycleable at 10g, got ${gScore}`);
+  } finally {
+    m.dispose();
+  }
+
+  const b = makeHyper(156, { round: 14, lp: 15, funds: 3, level: 6 });
+  try {
+    const { m: m2, gd: gd2, ps: ps2 } = b;
+    setInvest(m2, ps2, 111);
+    give(m2, ps2, 'chess_char_5_01_a', 'board', legalTileFor(m2, ps2, 'chess_char_5_01_a'));
+    give(m2, ps2, 'chess_char_5_21_a', 'board', legalTileFor(m2, ps2, 'chess_char_5_21_a'));
+    ps2.recompute();
+    ps2.layers.investShip = 111;
+    ps2.layers.visiShip = 168;
+    ps2.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    ps2.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 168 };
+
+    const exId = 'chess_char_3_01_a';
+    const exScore = scoreCycleShopSlot(m2, ps2, gd2, { kind: 'chess', id: exId, price: 2, basePrice: 2, sold: false }, 3, 0, false);
+    assert.ok(exScore > 0, `R14 discounted 2g SERVER_ONCE_GOLD must pass at 3g (post-sell 2g), got ${exScore}`);
+  } finally {
+    b.m.dispose();
+  }
+});
+
+test('Pillar 1-m v23: makePrtsHandRoom never drops active visiShip even when selling Pass 1 bench fodder', () => {
+  const { m, ps } = makeHyper(157, { round: 14, lp: 15, funds: 10, level: 6 });
+  try {
+    const ex = give(m, ps, 'chess_char_5_01_a', 'hand');
+    const sant = give(m, ps, 'chess_char_5_21_a', 'hand');
+    const filler = give(m, ps, 'chess_char_1_01_a', 'hand');
+    ps.recompute();
+    ps.layers.visiShip = 168;
+    assert.equal(ps.bonds.visiShip?.active, true, 'visiShip starts active');
+
+    makePrtsHandRoom(m, ps, buildContext(m, ps), new Set());
+    assert.equal(ps.find(filler.uid), null, 'filler sold instead of visiShip member');
+    assert.ok(ps.find(ex.uid) && ps.find(sant.uid), 'active visiShip members must stay on Pass 1');
   } finally {
     m.dispose();
   }

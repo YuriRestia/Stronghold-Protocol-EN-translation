@@ -695,7 +695,8 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
             prio = 90;
             kind = 'consume';
           }
-        } else if (m.round >= gd.bossRound && rec.giveBondId && !rec.canGiveBond) {
+        } else if (m.round >= gd.bossRound && rec.giveBondId && !rec.canGiveBond
+          && ps.funds - price >= Math.max(floor, reserve + (isLastMatchRound(m, gd) ? 2 : 4))) {
           const emblemCarrier = findBankedOrConvEmblemCarrier(m, ps, gd, rec);
           if (emblemCarrier) {
             prio = 89;
@@ -1177,12 +1178,36 @@ function pickPagingCarrier(m, ps, itemRec, focus) {
   return best;
 }
 
+let activeMimicryProbe = null;
+
+/**
+ * Synchronous probe scope for ShadowMatch Mimicry branching (never mutates ShadowMatch fields).
+ * When `forcedBase` is null, records up to 4 distinct eligible Mimicry pair bases in default priority order.
+ * When `forcedBase` is set, forces `pickMimicryCarrier` to choose that base if still eligible.
+ */
+export function withMimicryProbe(forcedBase, fn) {
+  const prev = activeMimicryProbe;
+  const state = { forcedBase: forcedBase || null, candidates: [] };
+  activeMimicryProbe = state;
+  try {
+    fn();
+    return state.candidates;
+  } finally {
+    activeMimicryProbe = prev;
+  }
+}
+
 function pickMimicryCarrier(m, ps, itemRec, focus) {
   const gd = gdOf(m, ps);
   const counts = copyCountsMap(gd, ps);
   const forbidsDiy = itemForbidsDiy(itemRec);
   const consume = typeof itemRec.kind === 'string' && itemRec.kind.startsWith('consume_on_equip');
   const focusCapped = !!focus && (ps.layers?.[focus] || 0) >= BOND_LAYER_CAP;
+  const hasCopyPrepFin = ps.allChess().some((q) => {
+    const r = q?.kind === 'chess' ? gd.chess(q.id) : null;
+    return !!r && classifyEngineRole(gd, r).isCopyPrepFin;
+  });
+  const useConvPrio = hasCopyPrepFin || m.round >= gd.bossRound || focusCapped;
 
   const pairs = ps.allChess()
     .filter((p) => {
@@ -1196,8 +1221,8 @@ function pickMimicryCarrier(m, ps, itemRec, focus) {
       return (tier >= 4 || classifyEngineRole(gd, rec).isConverter) && (counts.get(base) || 0) + 1 >= need;
     })
     .sort((a, b) => {
-      const aConv = hasUncappedConverter(m, ps, gd, gd.chess(a.id)) ? 1 : 0;
-      const bConv = hasUncappedConverter(m, ps, gd, gd.chess(b.id)) ? 1 : 0;
+      const aConv = useConvPrio && hasUncappedConverter(m, ps, gd, gd.chess(a.id)) ? 1 : 0;
+      const bConv = useConvPrio && hasUncappedConverter(m, ps, gd, gd.chess(b.id)) ? 1 : 0;
       const aFocus = !focusCapped && (gd.chess(a.id)?.bonds || []).includes(focus) ? 1 : 0;
       const bFocus = !focusCapped && (gd.chess(b.id)?.bonds || []).includes(focus) ? 1 : 0;
       return bConv - aConv
@@ -1205,6 +1230,21 @@ function pickMimicryCarrier(m, ps, itemRec, focus) {
         || (gd.tierOf(b.id) || 0) - (gd.tierOf(a.id) || 0)
         || a.uid - b.uid;
     });
+  if (activeMimicryProbe) {
+    if (activeMimicryProbe.candidates.length === 0) {
+      const seen = new Set();
+      for (const p of pairs) {
+        const base = gd.baseIdOf(p.id);
+        if (seen.has(base)) continue;
+        seen.add(base);
+        activeMimicryProbe.candidates.push(base);
+        if (activeMimicryProbe.candidates.length >= 4) break;
+      }
+    }
+    if (activeMimicryProbe.forcedBase) {
+      return pairs.find((p) => gd.baseIdOf(p.id) === activeMimicryProbe.forcedBase) || pairs[0] || null;
+    }
+  }
   return pairs[0] || null;
 }
 
@@ -2345,7 +2385,10 @@ function wouldDropActiveBondTier(m, ps, gd, piece) {
   const pBonds = pieceBonds(gd, piece, m.rules);
   const activeToCheck = pBonds.filter((b) => {
     const bRec = gd.bond(b);
-    return bRec && bRec.countMode !== 'BOARD_AND_DECK' && !!ps.bonds?.[b]?.active;
+    if (!bRec || bRec.countMode === 'BOARD_AND_DECK' || !ps.bonds?.[b]?.active) return false;
+    if (bRec.noStack) return false;
+    if ((ps.layers?.[b] || 0) === 0 && !bRec.isCore) return false;
+    return true;
   });
   if (!activeToCheck.length) return false;
   const remainingBoard = new Map(
@@ -2368,20 +2411,23 @@ function wouldDropActiveBondTier(m, ps, gd, piece) {
 /**
  * Liquidate pieces that have zero remaining value in the final round (Hidden Core) BEFORE the
  * infinite spin runs, freeing gold, hand slots, and equipped items while keeping active Investor/deck
- * bonds, converters, Saria-type copiers, DIY carriers, and active combat-bond members intact.
+ * bonds, uncapped converters, Saria-type copiers, DIY carriers, and active combat-bond members intact.
  */
 export function liquidateHiddenRoundDeadPieces(m, ps) {
   if (!ps) return 0;
   const gd = gdOf(m, ps);
   if (!isLastMatchRound(m, gd)) return 0;
   let sold = 0;
-  const snapshot = ps.allChess().slice();
+  // Sell un-itemized dead pieces first so hand slots open up before evaluating itemized dead pieces.
+  const snapshot = ps.allChess().slice().sort(
+    (a, b) => (a?.items?.length || 0) - (b?.items?.length || 0) || (a?.uid || 0) - (b?.uid || 0),
+  );
   for (const p of snapshot) {
     if (!p || p.kind !== 'chess' || !ps.find(p.uid)) continue;
     const rec = gd.chess(p.id);
     if (!rec || rec.diyFor) continue;
     const tag = classifyEngineRole(gd, rec);
-    if (tag.isConverter || tag.isCopyPrepFin) continue;
+    if (hasUncappedConverter(m, ps, gd, rec) || tag.isCopyPrepFin) continue;
     const rawBonds = rec.bonds || [];
     const keepsActiveDeckBond = rawBonds.some(
       (b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active,
@@ -2406,11 +2452,15 @@ export function liquidateHiddenRoundDeadPieces(m, ps) {
       (b) => ps.bonds?.[b]?.active && gd.bond(b)?.countMode !== 'BOARD_AND_DECK',
     );
     const isDeadMetaOnly = hasMetaDeadTrigger && !hasPrepEnd && !hasBattleTrait && !hasActiveCombatBond;
+    const isCappedConverter = tag.isConverter && !hasUncappedConverter(m, ps, gd, rec);
+    const isDeadHandLeftover = inHand && (gd.tierOf(p.id) || 1) <= 4 && !hasActiveCombatBond;
     const isDeadRole = tag.isRetrigger
       || tag.isCopyPrepStart
       || (tag.isEnginePrinter && !tag.isConverter)
+      || isCappedConverter
       || inactiveDeckOnly
-      || isDeadMetaOnly;
+      || isDeadMetaOnly
+      || isDeadHandLeftover;
     if (!isDeadRole) continue;
     if (tryAction(() => ps.sell(p.uid))) sold++;
   }
@@ -2440,8 +2490,10 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   if (sellBench) {
     // the seat's custom tier 6 operators stay while a later round can field them; in the last round they are worthless
     const customKeep = noLaterRound(m, gd) ? new Set() : customKeepUids(m, ps);
-    for (const p of [...ps.hand]) {
-      if (!p || p.kind !== 'chess' || (p.items || []).length) continue;
+    for (const p of [...ps.hand].sort((a, b) => (a?.items?.length || 0) - (b?.items?.length || 0))) {
+      if (!p || p.kind !== 'chess') continue;
+      if (!isHidden && (p.items || []).length) continue;
+      if (isHidden && (p.items || []).length && countFree(ps.hand) + 1 < (p.items || []).length) continue;
       if (customKeep.has(p.uid)) continue;
       const c = gd.chess(p.id);
       if (!c) continue;

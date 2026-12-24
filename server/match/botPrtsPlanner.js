@@ -55,6 +55,7 @@ import {
   buyPriorityMorphOrProjection,
   equipPrtsItemsFull,
   useImmediateConsumables,
+  withMimicryProbe,
 } from './botPrtsItems.js';
 import {
   ENGINE_BONDS,
@@ -1069,7 +1070,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     const { sm, sps } = instantiateShadow(snapshot, m, ps);
     const recorder = attachTapeRecorder(sps);
     syncPrtsState(sm, sps, { stance: effRole, foresight: useForesight });
-    branch.run(sm, sps);
+    const mimicryCands = withMimicryProbe(null, () => branch.run(sm, sps));
     recorder.stopRecording();
     const sig = tapeSig(recorder.tape);
     if (i > 0 && (!recorder.tape.length || seenSigs.has(sig))) continue;
@@ -1095,10 +1096,43 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       visiActive: leaf.visiActive,
       elites: leaf.elites,
       engineProgress: leaf.engineProgress,
+      mimicryCands,
+      branchRef: branch,
     };
     candidates.push(cand);
     if (midSnapshot && (!ply2Seed || branch.id === 'hyper-engine-commit')) {
       ply2Seed = { ...midSnapshot, econScore: leaf.score };
+    }
+  }
+
+  // True Foresight Mimicry branches: when a branch faced >= 2 eligible Mimicry pair bases,
+  // test up to 2 alternative carrier choices through the real merge, offer, and combat rehearsal.
+  const mimicSeed = candidates.find((c) => c.mimicryCands?.length >= 2);
+  if (mimicSeed && (!liveClock || Date.now() - t0 < LIVE_TIME_BUDGET_MS * 0.8)) {
+    for (const altBase of mimicSeed.mimicryCands.slice(1, 3)) {
+      const { sm, sps } = instantiateShadow(snapshot, m, ps);
+      const recorder = attachTapeRecorder(sps);
+      syncPrtsState(sm, sps, { stance: effRole, foresight: useForesight });
+      withMimicryProbe(altBase, () => mimicSeed.branchRef.run(sm, sps));
+      recorder.stopRecording();
+      const sig = tapeSig(recorder.tape);
+      if (!recorder.tape.length || seenSigs.has(sig)) continue;
+      seenSigs.add(sig);
+      const leaf = evaluateEconomyLeaf(sm, sps, { isHyperBattery });
+      candidates.push({
+        id: `mimicry-${altBase}`,
+        sm,
+        sps,
+        tape: recorder.tape,
+        sig,
+        econScore: leaf.score,
+        activeLayers: leaf.activeLayers,
+        invTier: leaf.invTier,
+        visiActive: leaf.visiActive,
+        elites: leaf.elites,
+        engineProgress: leaf.engineProgress,
+        isMimicryAlt: true,
+      });
     }
   }
 
@@ -1154,6 +1188,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     const tempoAlt = altPool.find((c) => c.id === 'merge-tempo' && c !== altPool[0]);
     if (tempoAlt) uniqueAlts.push(tempoAlt);
     else if (altPool[1]) uniqueAlts.push(altPool[1]);
+    for (const mAlt of altPool.filter((c) => c.isMimicryAlt && !uniqueAlts.includes(c)).slice(0, 2)) {
+      uniqueAlts.push(mAlt);
+    }
   }
 
   const aliveMates = (m.order || []).filter((p) => p?.alive !== false);

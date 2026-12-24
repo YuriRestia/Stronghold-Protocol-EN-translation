@@ -737,9 +737,9 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
       || (bossConvCashOut
         && highYieldLayers >= 24
         && basePrice - cashBack <= 2 + 1e-9
-        && ps.funds - price >= Math.max(reserve, 2))
+        && ps.funds - price >= (isFinalRound ? Math.max(reserve, 2) : Math.max(reserve, 6)))
       || (isFinalRound
-        && highYieldLayers >= 48
+        && highYieldLayers >= 24
         && basePrice - cashBack <= 3 + 1e-9
         && ps.funds - price >= Math.max(reserve, 2))
     );
@@ -772,12 +772,13 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     return -1;
   }
   if (profitOnly && !(cashBack > basePrice + 1e-9)) return -1;
-  let requiredReserve = withinCashBack
+  const requiredReserve = withinCashBack
     ? 0
     : (bossConvCashOut ? reserve : ((cheapNetSpendOk || highYieldStackCycleOk) ? reserve + 1 : reserve));
-  if (m.round >= gd.bossRound && withinCashBack && !immediatelyCovered) {
-    // Pending next-round gold (SERVER_ONCE_GOLD) must not drain live rolling cash below 2g on boss rounds.
-    requiredReserve = Math.max(requiredReserve, Math.max(reserve, 2));
+  if (m.round >= gd.bossRound && withinCashBack && !immediatelyCovered
+    && ps.funds - price + immediateCashBack < Math.max(reserve, 2)) {
+    // Pending next-round gold (SERVER_ONCE_GOLD) must keep post-sell live cash >= 2g on boss rounds.
+    return -1;
   }
   if (price > ps.funds - requiredReserve) return -1;
   const cashPriority = (enforceCash && withinCashBack) ? 200 : 0;
@@ -1146,7 +1147,8 @@ export function* naturalInfiniteSteps(m, ps, {
           }
         }
       }
-      if (m.round >= gd.bossRound) {
+      const isFinalRound = m.round >= (gd.hiddenRound ?? gd.bossRound);
+      if (isFinalRound) {
         for (const bid of gd.bondIds || []) {
           if (ENGINE_BONDS.includes(bid) || isBondBlocked(m, gd, bid)) continue;
           if (ps.bonds?.[bid]?.active) continue;
@@ -1176,7 +1178,6 @@ export function* naturalInfiniteSteps(m, ps, {
       const visiActive = !!ps.bonds?.visiShip?.active;
       const invLNow = ps.layers?.investShip || 0;
       const isBossRound = m.round >= gd.bossRound;
-      const isFinalRound = m.round >= (gd.hiddenRound ?? gd.bossRound);
       const wantSwireBank = m.round <= 11
         && (!investBlocked || !isBondBlocked(m, gd, 'yanShip'))
         && swire304Count < 4;
@@ -1270,7 +1271,7 @@ export function* naturalInfiniteSteps(m, ps, {
             if (!convTargetBonds.has(cb)) continue;
             const th0 = gd.bond(cb)?.thresholds?.[0] ?? 2;
             const cur = ownedConvByBond.get(cb) || 0;
-            if (th0 <= 3 && cur + 1 >= th0) completesConvBond = true;
+            if (th0 <= 3 && cur < th0 && cur + 1 >= th0) completesConvBond = true;
             else if (unlockedNow && th0 === 3 && cur >= 1 && cur < th0) advancesConvBond = true;
           }
         }

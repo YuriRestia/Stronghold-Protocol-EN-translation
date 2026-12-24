@@ -54,12 +54,13 @@ import {
   deckCountingBonds,
   hasUnlockedEngine,
   HYPER_WARM_MIN_LP,
+  isLastMatchRound,
   isSaleLocked,
   MOUNTAIN_BASE,
   prtsLpDanger,
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds, hasEconObtainTrait } from './botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds, hasEconObtainTrait, traitsOf } from './botPrtsTraits.js';
 import {
   buildContext,
   hitsFlyRec,
@@ -3876,9 +3877,38 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     // longer asked: the boss rounds' alternative lineups are PRTS's own (buildHiddenCoreDpsLineups below)
     const gunModel = fieldModel(m, ps, true);
     const r14Eng = m.round === gd.bossRound ? prtsEngineState(m, ps) : null;
-    const r14KeepUids = r14Eng?.active && !r14Eng.lpDanger
-      ? new Set([r14Eng.engine.uid, ...r14Eng.retriggers.slice(0, 2).map((r) => r.uid)].filter((uid) => chosenSet.has(uid)))
-      : null;
+    const r14KeepSet = new Set();
+    if (r14Eng?.active && !r14Eng.lpDanger) {
+      for (const uid of [r14Eng.engine.uid, ...r14Eng.retriggers.slice(0, 2).map((r) => r.uid)]) {
+        if (chosenSet.has(uid)) r14KeepSet.add(uid);
+      }
+    }
+    if (m.round === gd.bossRound && !isLastMatchRound(m, gd)) {
+      let hasUncappedConvInChosen = false;
+      for (const p of chosen) {
+        if (!p || p.kind !== 'chess') continue;
+        const rec = gd.chess(p.id);
+        if (!rec) continue;
+        const tag = classifyEngineRole(gd, rec);
+        if (tag.isConverter && converterTargetBonds(gd, rec).some((b) => (ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP)) {
+          r14KeepSet.add(p.uid);
+          hasUncappedConvInChosen = true;
+        }
+      }
+      if (hasUncappedConvInChosen) {
+        let keptCopiers = 0;
+        for (const p of chosen) {
+          if (keptCopiers >= 2) break;
+          if (!p || p.kind !== 'chess') continue;
+          const rec = gd.chess(p.id);
+          if (rec && classifyEngineRole(gd, rec).isCopyPrepFin) {
+            r14KeepSet.add(p.uid);
+            keptCopiers++;
+          }
+        }
+      }
+    }
+    const r14KeepUids = r14KeepSet.size > 0 ? r14KeepSet : null;
     const keepsR14Engine = (set) => !r14KeepUids?.size
       || [...r14KeepUids].every((uid) => set.some((p) => p?.uid === uid));
     const chosenSustainCount = chosen.filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id))).length;
@@ -4242,7 +4272,7 @@ export function applyHyperMultiplierRig(m, ps) {
     const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
     return cur < bondTopMilestone(b);
   });
-  const tryPairRole = (supporters, pickTarget) => {
+  const tryPairRole = (supporters, pickTarget, onPaired = null) => {
     for (const sup of sortBest(supporters)) {
       if (pairedSupporters.has(sup.uid) || lockedMoveUids.has(sup.uid)) continue;
       const pool = boardPieces.filter((p) => p.uid !== sup.uid && !pairedSupporters.has(p.uid));
@@ -4252,6 +4282,7 @@ export function applyHyperMultiplierRig(m, ps) {
         lockedMoveUids.add(sup.uid);
         lockedMoveUids.add(tgt.uid);
         paired++;
+        if (onPaired) onPaired(tgt, sup);
       }
     }
   };
@@ -4300,6 +4331,45 @@ export function applyHyperMultiplierRig(m, ps) {
       .filter((b) => !!ps.bonds?.[b]?.active && (ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP)
       .length;
   };
+  const converterBondGainPerCopy = (p) => {
+    const rec = gd.chess(p.id);
+    if (!rec) return { bonds: [], est: 0 };
+    const bonds = converterTargetBonds(gd, rec).filter((b) => !!ps.bonds?.[b]?.active);
+    if (!bonds.length) return { bonds, est: 0 };
+    let est = 0;
+    const baseRate = gd.isGolden(p.id) ? 4 : 2;
+    for (const t of traitsOf(gd, rec)) {
+      if (t.event !== 'prepEnd' || t.kind !== 'stacks') continue;
+      if (t.counter === 'obtained') {
+        est += Math.max(12, ps.round?.gainedChess ?? 0) * (t.rate || baseRate);
+      } else if (t.counter === 'spent') {
+        est += Math.max(8, Math.floor((ps.round?.spent ?? 0) / (t.per || 3))) * (t.rate || baseRate);
+      } else {
+        est += baseRate * 10;
+      }
+    }
+    if (!(est > 0)) est = baseRate * 10;
+    return { bonds, est };
+  };
+  const projectedAdded = new Map();
+  const addProjectedGain = (p) => {
+    const { bonds, est } = converterBondGainPerCopy(p);
+    for (const b of bonds) projectedAdded.set(b, (projectedAdded.get(b) || 0) + est);
+  };
+  for (const p of boardPieces) {
+    const t = tagOf(p);
+    if (t?.isConverter && t.isPrepFin && uncappedActiveConverterCount(p) > 0) addProjectedGain(p);
+  }
+  const marginalUncappedGain = (p) => {
+    const { bonds, est } = converterBondGainPerCopy(p);
+    let total = 0;
+    for (const b of bonds) {
+      const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+      const room = Math.max(0, BOND_LAYER_CAP - cur - (projectedAdded.get(b) || 0));
+      total += Math.min(room, est);
+    }
+    return total;
+  };
   tryPairRole(finCopiers, (pool) => {
     const activeConverters = pool
       .filter((p) => {
@@ -4307,12 +4377,12 @@ export function applyHyperMultiplierRig(m, ps) {
         return !!t?.isConverter && t.isPrepFin && uncappedActiveConverterCount(p) > 0;
       })
       .sort((a, b) => (
-        (uncappedActiveConverterCount(b) * (gd.isGolden(b.id) ? 2 : 1))
-        - (uncappedActiveConverterCount(a) * (gd.isGolden(a.id) ? 2 : 1))
-      )
+        (marginalUncappedGain(b) - marginalUncappedGain(a))
+        || (uncappedActiveConverterCount(b) - uncappedActiveConverterCount(a))
         || (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
         || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
-        || a.uid - b.uid);
+        || a.uid - b.uid
+      ));
     if (isBoss) {
       if (activeConverters.length) return activeConverters[0];
       if (isFinal) return null;
@@ -4343,6 +4413,8 @@ export function applyHyperMultiplierRig(m, ps) {
       return Array.isArray(activeBonds) && activeBonds.some((b) => !!ps.bonds?.[b]?.active);
     });
     return findPriorityBoardTarget(gd, pool, activeOrder);
+  }, (tgt) => {
+    if (tagOf(tgt)?.isConverter) addProjectedGain(tgt);
   });
 
   // 3. Prep-start copiers (e.g. Ptilopsis -> active prep-start engine printer, else active prep-start stack supplier; never retriggers).

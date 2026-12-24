@@ -495,6 +495,10 @@ export const PRTS_ECONOMY = defineTactic({
         prtsEngineSync(m, ps);
         const follow = prtsEngineFollowThrough(m, ps, { isProtected: prtsKeeps });
         prtsState(ps).engineFollow = { round: m.round, kept: follow.kept, sold: follow.sold };
+        const gdPre = gdOf(m, ps);
+        if (m.round === gdPre.hiddenRound && m.round !== gdPre.bossRound) {
+          liquidateHiddenRoundDeadPieces(m, ps);
+        }
         traceFocus(m, ps);
       });
     },

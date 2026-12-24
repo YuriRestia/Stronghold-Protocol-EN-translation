@@ -3035,7 +3035,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
     if (!allowPlanProtected && planProtected(m, ps, piece)) continue;
     if ((piece.items || []).length > 0) continue;
     if (!allowBenchedGolden && gd.isGolden(piece.id)) continue;
-    if ((allowPlanProtected || allowBenchedGolden) && activeBoardAndDeckDrop(gd, ps, piece)) continue;
+    if (activeBoardAndDeckDrop(gd, ps, piece)) continue;
     if (keepFresh && (piece.boughtRound === m.round || unseenSincePrepEnd(ps, piece))) continue;
     const rec = gd.chess(piece.id);
     if (!rec || rec.diyFor) continue;
