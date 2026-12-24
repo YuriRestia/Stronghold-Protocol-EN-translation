@@ -36,7 +36,7 @@ import {
   VISI_BOND,
 } from './botPrtsRoles.js';
 import { prtsSecondAlliances, secondAllianceTraceLine } from './botPrtsSecondAlliance.js';
-import { engineLevelTarget, traitsOf } from './botPrtsTraits.js';
+import { engineLevelTarget, isHarmfulSupportMerge, traitsOf } from './botPrtsTraits.js';
 import { PRTS_PROFILE_BANDS, prtsUnitRow } from './botPrtsUnitProfile.js';
 
 export { HYPER_BAND_ORDER };
@@ -477,6 +477,7 @@ export function prtsHoldMerge(m, ps, chessId, { completes = null, freeHand = nul
   const gd = gdOf(m, ps);
   const rec = gd.chess(chessId);
   if (!rec || rec.isGolden || rec.diyFor) return false;
+  if (isHarmfulSupportMerge(m, ps, gd, chessId)) return true;
   if ((ps.shop?.level ?? 1) >= MERGE_HOLD_BELOW_LEVEL) return false;
   if (m.round >= gd.bossRound) return false;
   if ((ps.lp ?? 0) <= MERGE_HOLD_MAX_DANGER_LP) return false;

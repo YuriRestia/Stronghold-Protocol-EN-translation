@@ -151,6 +151,7 @@ import {
   engineLineupPoints,
   engineTarget,
   hasEconObtainTrait,
+  isHarmfulSupportMerge,
   itemWorthOnBoard,
   ownedSupplyMap,
   POINTS_PER_FUND,
@@ -449,7 +450,7 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
         if ((inFocusOrSecond || rec.isGolden) && hasPrepFinPrinter(gd, ps)) out.estLayersPerRound += 14;
       } else if (g.effectKey === 'SERVER_FRONT_SAME_EFFECT_PREP_START') {
         if ((inFocusOrSecond || rec.isGolden) && hasPrepStartPrinter(gd, ps)) out.estLayersPerRound += 12;
-      } else if (g.effectKey === 'SERVER_TRIGGER_ANOTHER') {
+      } else if (g.effectKey === 'SERVER_TRIGGER_ANOTHER' || g.effectKey === 'SERVER_TRIGGER_FRONT_COUNT') {
         if (inFocusOrSecond || rec.isGolden) out.estLayersPerRound += 14;
       } else if (g.effectKey === 'SERVER_MOST_BOND') {
         out.estLayersPerRound += 14;
@@ -2399,25 +2400,20 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         let dropIdx = -1;
         let bestRank = Infinity;
         let bestVal = Infinity;
-        const hasUncappedConvInPin = nextSet.some((q) => {
+        const hasUncappedConvInPin = m.round >= gd.bossRound && nextSet.some((q) => {
           const qr = gd.chess(q.id);
           return !!qr && classifyEngineRole(gd, qr).isConverter
             && converterTargetBonds(gd, qr).some((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
         });
-        const copyFinCountInPin = nextSet.reduce((acc, q) => {
-          const qr = gd.chess(q.id);
-          return acc + (qr && classifyEngineRole(gd, qr).isCopyPrepFin ? 1 : 0);
-        }, 0);
         for (let i = 0; i < nextSet.length; i++) {
           const cur = nextSet[i];
           const curRec = gd.chess(cur.id);
           if (pinnedUids.has(cur.uid) || curRec?.diyFor) continue;
           const curTag = curRec ? classifyEngineRole(gd, curRec) : null;
-          if (curTag?.isConverter && converterTargetBonds(gd, curRec).some(
+          if (m.round >= gd.bossRound && curTag?.isConverter && converterTargetBonds(gd, curRec).some(
             (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
           )) continue;
-          if (curTag?.isCopyPrepFin && hasUncappedConvInPin
-            && (m.round >= gd.bossRound || gd.isGolden(cur.id) || copyFinCountInPin <= 1)) continue;
+          if (curTag?.isCopyPrepFin && hasUncappedConvInPin) continue;
           const loss = evalSwapLoss(i, pr);
           if (loss.breaksEngine || loss.breaksFocus || loss.lostLayers > maxLostLayers) continue;
           const val = standalone.get(cur.uid) ?? 0;
@@ -2472,25 +2468,20 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         let bestRank = Infinity;
         let bestVal = Infinity;
         const before = countsOf(nextSet);
-        const hasUncappedConvOnBoard = nextSet.some((q) => {
+        const hasUncappedConvOnBoard = m.round >= gd.bossRound && nextSet.some((q) => {
           const qr = gd.chess(q.id);
           return !!qr && classifyEngineRole(gd, qr).isConverter
             && converterTargetBonds(gd, qr).some((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
         });
-        const copyFinCountOnBoard = nextSet.reduce((acc, q) => {
-          const qr = gd.chess(q.id);
-          return acc + (qr && classifyEngineRole(gd, qr).isCopyPrepFin ? 1 : 0);
-        }, 0);
         for (let i = 0; i < nextSet.length; i++) {
           const cur = nextSet[i];
           const curRec = gd.chess(cur.id);
           if (econPinUids.has(cur.uid) || curRec?.diyFor) continue;
           const curTag = curRec ? classifyEngineRole(gd, curRec) : null;
-          if (curTag?.isConverter && converterTargetBonds(gd, curRec).some(
+          if (m.round >= gd.bossRound && curTag?.isConverter && converterTargetBonds(gd, curRec).some(
             (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
           )) continue;
-          if (curTag?.isCopyPrepFin && hasUncappedConvOnBoard
-            && (m.round >= gd.bossRound || gd.isGolden(cur.id) || copyFinCountOnBoard <= 1)) continue;
+          if (curTag?.isCopyPrepFin && hasUncappedConvOnBoard) continue;
           const afterPieces = nextSet.slice();
           afterPieces[i] = pr;
           const after = countsOf(afterPieces);
@@ -2532,7 +2523,8 @@ function classifyMultiplierRole(gd, rec) {
     if (key === 'SERVER_ADD_BOND_ROUND_COIN_COST'
       || key === 'SERVER_ADD_BOND_METHOD'
       || key === 'SERVER_MOST_BOND'
-      || key === 'SERVER_TRIGGER_ANOTHER') {
+      || key === 'SERVER_TRIGGER_ANOTHER'
+      || key === 'SERVER_TRIGGER_FRONT_COUNT') {
       role = 'primary';
     }
   }
@@ -3067,9 +3059,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
     if (!allowPlanProtected && planProtected(m, ps, piece)) continue;
     if ((piece.items || []).length > 0) continue;
     if (!allowBenchedGolden && gd.isGolden(piece.id)) continue;
-    if (activeBoardAndDeckDrop(gd, ps, piece, {
-      onlyMeaningful: m.round >= gd.bossRound && !(allowPlanProtected || allowBenchedGolden),
-    })) continue;
+    if (activeBoardAndDeckDrop(gd, ps, piece, { onlyMeaningful: !(allowPlanProtected || allowBenchedGolden) })) continue;
     if (keepFresh && (piece.boughtRound === m.round || unseenSincePrepEnd(ps, piece))) continue;
     const rec = gd.chess(piece.id);
     if (!rec || rec.diyFor) continue;
@@ -3091,7 +3081,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
       && ownedConvTargetBonds.size > 0
       && (rec.bonds || []).some((cb) => ownedConvTargetBonds.has(cb));
     const isWantedCopyFin = hyperActive && pieceTag.isCopyPrepFin && hasOwnedUncappedConv;
-    if ((keepEngine || !allowBenchedGolden) && (isWantedConv || isWantedCopyFin)) continue;
+    if ((keepEngine || (m.round >= gd.bossRound && !allowBenchedGolden)) && (isWantedConv || isWantedCopyFin)) continue;
     if (keepEngine && helpsConvBond) continue;
 
     const inFocus = !!focus && (rec.bonds || []).includes(focus);
@@ -3630,6 +3620,7 @@ export function prtsOfferPick(m, ps, offer, ctx, { offerAt = null } = {}) {
       else sc = 10 + (gd.tierOf(slot.id) || 1) * 5;
     } else {
       sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt });
+      if (ps.completesChessMerge?.(slot.id) && isHarmfulSupportMerge(m, ps, gd, slot.id)) sc -= 200;
       if (boardUnits && sc > -50) {
         const virtualPiece = { id: slot.id, kind: 'chess', items: [] };
         let trialUnits;

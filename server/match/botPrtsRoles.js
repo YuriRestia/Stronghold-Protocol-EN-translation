@@ -176,7 +176,7 @@ export function hasRoundGainPrinter(gd, ps, bondId) {
 }
 
 /**
- * True when `ps` owns a unit whose garrison re-triggers another operator (`SERVER_TRIGGER_ANOTHER`).
+ * True when `ps` owns a unit whose garrison re-triggers another operator (`SERVER_TRIGGER_ANOTHER` or `SERVER_TRIGGER_FRONT_COUNT`).
  */
 export function hasRetriggerOwned(gd, ps) {
   if (!gd || !ps) return false;
@@ -188,7 +188,7 @@ export function hasRetriggerOwned(gd, ps) {
     if (!Array.isArray(gids)) continue;
     for (const gid of gids) {
       const gar = gd.garrison(gid);
-      if (gar?.effectKey === 'SERVER_TRIGGER_ANOTHER') return true;
+      if (gar?.effectKey === 'SERVER_TRIGGER_ANOTHER' || gar?.effectKey === 'SERVER_TRIGGER_FRONT_COUNT') return true;
     }
   }
   return false;

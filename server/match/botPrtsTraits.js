@@ -1836,7 +1836,7 @@ export function classifyEngineRole(gd, rec) {
     const key = g.effectKey;
     const bs = g.bbStr || {};
 
-    if (key === 'SERVER_TRIGGER_ANOTHER') isRetrigger = true;
+    if (key === 'SERVER_TRIGGER_ANOTHER' || key === 'SERVER_TRIGGER_FRONT_COUNT') isRetrigger = true;
     if (key === 'SERVER_FRONT_SAME_EFFECT_PREP_START') isCopyPrepStart = true;
     if (key === 'SERVER_FRONT_SAME_EFFECT_PREP_FIN') isCopyPrepFin = true;
     if (key === 'SERVER_ADD_BOND_POSITION') isPositionStacker = true;
@@ -1919,6 +1919,85 @@ export function classifyEngineRole(gd, rec) {
   });
   if (cacheKey) byId.set(cacheKey, out);
   return out;
+}
+
+/**
+ * Pure P1 data-driven check: true when merging `chessId` into its golden form strictly downgrades active
+ * support utility (either a `copyFront` copier whose golden garrison has identical `effectKey` + `bb` so
+ * 2x -> 1x halves output, or a `SERVER_TRIGGER_ANOTHER` -> `SERVER_TRIGGER_FRONT_COUNT` re-trigger that
+ * drops 2x triggers on tile 1 down to 1x tile 1 + 1x tile 2 while an obtain engine is active).
+ */
+export function isHarmfulSupportMerge(m, ps, gd, chessId) {
+  if (!ps || !gd || !chessId) return false;
+  if (typeof gd.chess !== 'function' || typeof gd.garrison !== 'function' || typeof gd.goldenIdOf !== 'function') {
+    return false;
+  }
+  const rec = gd.chess(chessId);
+  if (!rec || rec.isGolden) return false;
+  const tag = classifyEngineRole(gd, rec);
+  if (!tag.isRetrigger && !tag.isCopyPrepFin && !tag.isCopyPrepStart) return false;
+
+  const base = gd.baseIdOf(chessId);
+  const goldId = gd.goldenIdOf(base);
+  const goldRec = goldId && goldId !== chessId ? gd.chess(goldId) : null;
+  if (!goldRec) return false;
+
+  const garrisonsOf = (r) => (r.garrisonIds || []).map((gid) => gd.garrison(gid)).filter(Boolean);
+  const baseGs = garrisonsOf(rec);
+  const goldGs = garrisonsOf(goldRec);
+  const owned = typeof ps.allChess === 'function' ? ps.allChess() : [];
+
+  if (tag.isCopyPrepFin || tag.isCopyPrepStart) {
+    const sigOf = (gs) => gs.map((g) => `${g.effectKey || ''}:${JSON.stringify(g.bb || {})}`).sort();
+    const baseSigs = sigOf(baseGs);
+    const goldSigs = sigOf(goldGs);
+    if (baseSigs.length > 0 && baseSigs.join('|') === goldSigs.join('|')) {
+      if (tag.isCopyPrepFin) {
+        const hasUncappedConv = owned.some((p) => {
+          if (!p || p.kind !== 'chess') return false;
+          const pRec = gd.chess(p.id);
+          if (!pRec || !classifyEngineRole(gd, pRec).isConverter) return false;
+          return converterTargetBonds(gd, pRec).some(
+            (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP,
+          );
+        });
+        if (hasUncappedConv) return true;
+        if ((m?.round ?? 0) < (gd.bossRound ?? 14)) {
+          const hasPrinter = owned.some((p) => {
+            if (!p || p.kind !== 'chess') return false;
+            const pRec = gd.chess(p.id);
+            return !!pRec && classifyEngineRole(gd, pRec).isEnginePrinter;
+          });
+          if (hasPrinter) return true;
+        }
+      }
+      if (tag.isCopyPrepStart && !isLastMatchRound(m, gd)) {
+        const hasPrepStartEngine = owned.some((p) => {
+          if (!p || p.kind !== 'chess') return false;
+          const pRec = gd.chess(p.id);
+          if (!pRec) return false;
+          const pTag = classifyEngineRole(gd, pRec);
+          if (pTag.isEnginePrinter && pTag.isPrepStart) return true;
+          return !pTag.isRetrigger && traitsOf(gd, pRec).some(
+            (t) => t.event === 'prepStart' && t.rule !== 'copyFront' && t.kind !== 'none' && t.kind !== 'stacks',
+          );
+        });
+        if (hasPrepStartEngine) return true;
+      }
+    }
+  }
+
+  if (tag.isRetrigger && !isLastMatchRound(m, gd)) {
+    const baseSingleFront = baseGs.some((g) => g.effectKey === 'SERVER_TRIGGER_ANOTHER');
+    const goldMultiTile = goldGs.some((g) => g.effectKey === 'SERVER_TRIGGER_FRONT_COUNT');
+    if (baseSingleFront && goldMultiTile) {
+      const hasBandObtain = bandRetriggers(gd, ps.bandId).some((b) => b.fires === 'obtain');
+      const hasObtainUnit = owned.some((p) => p?.kind === 'chess' && hasEconObtainTrait(gd, p.id));
+      if (hasBandObtain || hasObtainUnit) return true;
+    }
+  }
+
+  return false;
 }
 
 /**

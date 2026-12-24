@@ -514,6 +514,16 @@ function runCheckpoint(cfg) {
     }),
   };
 
+  const planByRound = new Map();
+  m.onBotTrace = (entry) => {
+    if (!entry || entry.seat !== `s${cfg.seat}` || entry.stage !== 'PLANNER') return;
+    planByRound.set(entry.round, {
+      goal: entry.goal || null,
+      reason: entry.reason || null,
+      top: Array.isArray(entry.plannerTop) ? entry.plannerTop.slice(0, 4) : [],
+    });
+  };
+
   const diagSells = [];
   const origSell = tps.sell.bind(tps);
   tps.sell = (uid) => {
@@ -532,8 +542,9 @@ function runCheckpoint(cfg) {
         || bonds.includes('yanShip')
         || bonds.includes('investShip');
       if (notable) {
-        const stackLine = (new Error().stack || '').split('\n').slice(2).find((l) => l.includes('botPrts'))?.trim() || 'other';
-        diagSells.push({ r: m.round, uid, id: piece.id, name: labelOf(piece.id), from: loc?.area || '?', caller: stackLine.slice(0, 120) });
+        const rawStack = (new Error().stack || '').split('\n').slice(2).find((l) => l.includes('botPrts'))?.trim() || 'other';
+        const shortCaller = rawStack.replace(/^.*server\/match\//, '').slice(0, 120);
+        diagSells.push({ r: m.round, uid, id: piece.id, name: labelOf(piece.id), from: loc?.area || '?', caller: shortCaller });
       }
     }
     return res;
@@ -560,6 +571,11 @@ function runCheckpoint(cfg) {
       const pf = m.lastResults?.get?.(p.playerId)?.perfect ? 1 : 0;
       return `${p.name}:lp${p.lp}/${p.alive !== false ? 'A' : 'D'}/${sig}/p${pf}`;
     });
+    const heldItems = (tps.hand || []).filter((p) => p?.kind === 'item').map((p) => p.id);
+    const eqItems = [...tps.board.values(), ...(tps.hand || [])]
+      .filter((p) => p?.kind === 'chess' && p.items?.length)
+      .flatMap((p) => p.items.map((it) => `${labelOf(p.id)}:${it.id}`));
+    const planInfo = planByRound.get(r) || null;
     const row = {
       round: r,
       phase: m.phase,
@@ -567,6 +583,9 @@ function runCheckpoint(cfg) {
       lp: tps.lp,
       level: tps.shop.level,
       funds: tps.funds,
+      freeHand: (tps.hand || []).filter((p) => !p).length,
+      roundGained: tps.round?.gainedChess ?? 0,
+      roundSpent: tps.round?.spent ?? 0,
       buys: tps.stats?.buys || 0,
       refreshes: tps.stats?.refreshes || 0,
       totalLayers: sumLayers(tps.layers),
@@ -574,6 +593,8 @@ function runCheckpoint(cfg) {
       activeBonds,
       board: boardPieces,
       hand: handPieces,
+      items: heldItems.concat(eqItems),
+      plan: planInfo,
       judge: prtsJudgeOrder(m, tps),
       quiet: prtsAnchorsQuiet(m, tps),
       eng: {

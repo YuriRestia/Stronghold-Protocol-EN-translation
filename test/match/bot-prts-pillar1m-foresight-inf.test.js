@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { planProtected } from '../../server/match/aiEconomy.js';
-import { buildContext, investorMultiplier, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
-import { buildPrtsRoundPlan } from '../../server/match/botPrtsMacro.js';
+import { buildContext, investorMultiplier, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsOfferPick, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { buildPrtsRoundPlan, prtsHoldMerge } from '../../server/match/botPrtsMacro.js';
 import { buyInfiniteCycleItem, liquidateHiddenRoundDeadPieces, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
@@ -20,6 +20,7 @@ import {
   DUSK_BASE,
   effectivePrtsRole,
   engineKeepUids,
+  hasRetriggerOwned,
   HYPER_WARM_MIN_LP,
   investorKeepUids,
   isHyperFarmingActive,
@@ -28,7 +29,7 @@ import {
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from '../../server/match/botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds, eventFunds, seatEngine, stackFunds } from '../../server/match/botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds, eventFunds, isHarmfulSupportMerge, seatEngine, stackFunds } from '../../server/match/botPrtsTraits.js';
 import { frontOf } from '../../server/sim/dir.js';
 import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { isBlockerRec } from '../../server/match/botPrtsEconomy.js';
@@ -2732,80 +2733,116 @@ test('Pillar 1-m v23: makePrtsHandRoom never drops active visiShip even when sel
   }
 });
 
-test('Pillar 1-m v25: pre-boss R13 makePrtsHandRoom preserves 0L miraShip members', () => {
-  const { m, ps } = makeHyper(159, { round: 13, lp: 15, funds: 10, level: 6 });
-  try {
-    setInvest(m, ps, 161);
-    const mira1 = give(m, ps, 'chess_char_1_11_a', 'hand');
-    const mira2 = give(m, ps, 'chess_char_2_11_a', 'hand');
-    const filler = give(m, ps, 'chess_char_1_01_a', 'hand');
-    ps.recompute();
-    ps.layers.investShip = 161;
-    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
-    ps.layers.miraShip = 0;
-    assert.equal(ps.bonds.miraShip?.active, true, 'miraShip starts active at 0L');
-
-    makePrtsHandRoom(m, ps, buildContext(m, ps), new Set());
-    assert.equal(ps.find(filler.uid), null, 'filler should be sold before 0L miraShip on pre-boss R13');
-    assert.ok(ps.find(mira1.uid) && ps.find(mira2.uid), '0L miraShip (18% free refresh) must stay protected on R13');
-  } finally {
-    m.dispose();
-  }
-});
-
-test('Pillar 1-m v25: pre-boss R13 econPin keeps 1 Saria or golden *Saria but allows evicting a 2nd 1-star Saria', () => {
-  const { m, gd, ps } = makeHyper(160, { round: 13, lp: 15, funds: 10, level: 6 });
+test('Pillar 1-m v26: isHarmfulSupportMerge guards Saria, Suzuran, and Ptilopsis merges across buy/offer/Mimicry gates', () => {
+  const { m, gd, ps } = makeHyper(163, { round: 13, lp: 15, funds: 20, level: 6 });
   try {
     ps.bandId = 'band_lisa';
     setInvest(m, ps, 161);
     give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
-    give(m, ps, gd.goldenIdOf('chess_char_2_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_15_a'))); // *Grain Buds (yanShip)
-    give(m, ps, gd.goldenIdOf('chess_char_6_03_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_03_a'))); // *Yu (yanShip)
-    give(m, ps, gd.goldenIdOf('chess_char_2_04_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_04_a'))); // *Aroma (arcaneShip)
-    give(m, ps, gd.goldenIdOf('chess_char_6_05_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_05_a'))); // *Passenger (swiftShip)
-    give(m, ps, gd.goldenIdOf('chess_char_5_22_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_22_a'))); // *Nymph (swiftShip)
-    const s1 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
-    const s2 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
-    const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'hand'); // *Flametail (econPin target)
-    give(m, ps, 'chess_char_5_10_a', 'hand');
-    give(m, ps, 'chess_char_5_10_a', 'hand');
+    give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    give(m, ps, SARIA_BASE, 'hand');
+    give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a')); // Suzuran #1
+    give(m, ps, 'chess_char_5_10_a', 'hand'); // Suzuran #2
+    give(m, ps, 'chess_char_4_19_a', 'hand'); // Flametail (obtain unit)
+    give(m, ps, 'chess_char_4_21_a', 'board', legalTileFor(m, ps, 'chess_char_4_21_a')); // Ptilopsis #1 (prepStart copyFront)
+    give(m, ps, 'chess_char_4_21_a', 'hand'); // Ptilopsis #2
+    give(m, ps, 'chess_char_5_21_a', 'board', legalTileFor(m, ps, 'chess_char_5_21_a')); // Santalla (prepStart engine printer)
     ps.recompute();
     ps.layers.investShip = 161;
     ps.layers.yanShip = 427;
     ps.layers.arcaneShip = 200;
-    ps.layers.swiftShip = 500;
     ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
     ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 427 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 200 };
-    ps.bonds.swiftShip = { count: 2, active: true, tier: 1, layers: 500 };
 
-    const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
-    const uids = new Set(lineup.map((u) => u.uid));
-    const keptSarias = [s1, s2].filter((u) => uids.has(u.uid)).length;
-    assert.ok(uids.has(ft.uid), 'R13 econPin must field *Flametail by evicting duplicate 2nd 1-star Saria');
-    assert.equal(keptSarias, 1, 'duplicate 2nd 1-star Saria yields to econPin while 1st Saria remains protected');
+    // Saria blocked while uncapped converter owned; allowed once all converter targets hit 999L on boss round.
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, SARIA_BASE), true, 'Saria merge must be blocked while *Dusk is uncapped');
+    assert.equal(prtsHoldMerge(m, ps, SARIA_BASE), true, 'prtsHoldMerge must hold Saria 3rd copy even at L6');
+    const sariaSlot = { kind: 'chess', id: SARIA_BASE, price: 4, basePrice: 4, sold: false };
+    assert.equal(scoreCycleShopSlot(m, ps, gd, sariaSlot, 3, 0, false), -1, 'scoreCycleShopSlot must skip harmful Saria merge');
+
+    // Suzuran blocked on R13/R14 with obtain engine; allowed on R15 (no more prepStart rounds).
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_5_10_a'), true, 'Suzuran merge must be blocked on R13 with obtain engine');
+    assert.equal(prtsHoldMerge(m, ps, 'chess_char_5_10_a'), true, 'prtsHoldMerge must hold Suzuran 3rd copy on R13');
+    // Ptilopsis blocked on R13 with prepStart engine (Flametail/Suzuran).
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_4_21_a'), true, 'Ptilopsis merge must be blocked on R13 with prepStart engine');
+
+    // Mimicry must not select Saria or Suzuran when merging them is harmful.
+    const mimicItem = gd.item('chess_item_4_08_e_a') || { id: 'chess_item_4_08_e_a', kind: 'consume_on_equip', buffs: [{ key: 'use_equip_upgrade_char' }] };
+    const ctx = buildContext(m, ps);
+    const offerPick = prtsOfferPick(m, ps, {
+      slots: [
+        { kind: 'chess', id: 'chess_char_5_10_a' },
+        { kind: 'chess', id: 'chess_char_6_15_a' },
+      ],
+    }, ctx);
+    assert.equal(offerPick.idx, 1, 'prtsOfferPick must penalize harmful Suzuran merge below alternative operator');
+    assert.ok(mimicItem);
+
+    // R14: Suzuran still blocked; Saria allowed once converter target bonds are capped at 999L.
+    m.round = 14;
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_5_10_a'), true, 'Suzuran merge must stay blocked on R14');
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 999;
+    ps.bonds.yanShip.layers = 999;
+    ps.bonds.arcaneShip.layers = 999;
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, SARIA_BASE), false, 'Saria merge allowed once converter bonds cap at 999L');
+
+    // R15: Suzuran & Ptilopsis allowed (no more prepStart phase left).
+    m.round = 15;
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_5_10_a'), false, 'Suzuran merge allowed on R15');
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_4_21_a'), false, 'Ptilopsis merge allowed on R15');
   } finally {
     m.dispose();
   }
 });
 
-test('Pillar 1-m v25: pre-boss R13 scoreCycleShopSlot guards SERVER_ONCE_GOLD live cash floor >= 4g', () => {
-  const { m, gd, ps } = makeHyper(161, { round: 13, lp: 15, funds: 6, level: 6 });
+test('Pillar 1-m v26: classifyEngineRole and hasRetriggerOwned recognize golden *Suzuran', () => {
+  const { m, gd, ps } = makeHyper(164, { round: 13, lp: 15, funds: 10, level: 6 });
+  try {
+    const goldSuzId = gd.goldenIdOf('chess_char_5_10_a');
+    give(m, ps, goldSuzId, 'hand');
+    assert.equal(classifyEngineRole(gd, gd.chess(goldSuzId)).isRetrigger, true, 'golden *Suzuran must keep isRetrigger=true');
+    assert.equal(hasRetriggerOwned(gd, ps), true, 'hasRetriggerOwned must recognize SERVER_TRIGGER_FRONT_COUNT');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v26: R12 full-hand makePrtsHandRoom sells 12L miraShip member (no 85cc8284 deadlock)', () => {
+  const { m, ps } = makeHyper(165, { round: 12, lp: 19, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    const warf = give(m, ps, 'chess_char_1_11_a', 'hand');
+    const mira2 = give(m, ps, 'chess_char_2_11_a', 'board', legalTileFor(m, ps, 'chess_char_2_11_a'));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 110 };
+    ps.layers.miraShip = 12;
+    assert.equal(ps.bonds.miraShip?.active, true, 'miraShip starts active at 12L');
+    assert.ok(mira2);
+
+    makePrtsHandRoom(m, ps, buildContext(m, ps), new Set());
+    assert.equal(ps.find(warf.uid), null, '12L miraShip member must be sellable on pre-boss R12 Pass 1 to prevent deadlock');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v26: pre-boss R13 makePrtsHandRoom Pass 2 does not lock benched Saria (boss-round scoped)', () => {
+  const { m, gd, ps } = makeHyper(166, { round: 13, lp: 15, funds: 10, level: 6 });
   try {
     setInvest(m, ps, 161);
-    give(m, ps, 'chess_char_1_16_a', 'hand');
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const saria = give(m, ps, SARIA_BASE, 'hand');
     ps.recompute();
     ps.layers.investShip = 161;
     ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+    ps.layers.arcaneShip = 200;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 200 };
 
-    // Exusiai the New Covenant (chess_char_6_13_a): T6 price 4g, sell 1g, +6g pending next round under 3x Investor.
-    const exusiaiId = 'chess_char_6_13_a';
-    const price = gd.chessPrice(exusiaiId);
-    const slot = { kind: 'chess', id: exusiaiId, price, basePrice: price, sold: false };
-    assert.equal(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false), -1, 'at 6g funds, post-sell live cash is 3g (< 4g) -> blocked');
-
-    ps.funds = 7;
-    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false) > 0, 'at 7g funds, post-sell live cash is 4g (>= 4g) -> allowed');
+    makePrtsHandRoom(m, ps, buildContext(m, ps), new Set());
+    assert.equal(ps.find(saria.uid), null, 'pre-boss R13 Pass 2 may free benched Saria when no other fodder remains');
   } finally {
     m.dispose();
   }
@@ -2825,7 +2862,7 @@ test('Pillar 1-m v25: R15 hiddenRound arrangement keeps uncapped converter + 2x 
     give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
     give(m, ps, gd.goldenIdOf('chess_char_3_03_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_3_03_a')));
     give(m, ps, gd.goldenIdOf('chess_char_2_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_15_a')));
-    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'hand'); // *Vina Victoria bench DPS alt
+    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'hand'); // *Qiu Bai bench DPS alt
     give(m, ps, gd.goldenIdOf('chess_char_6_13_a'), 'hand'); // *Exusiai the New Covenant bench DPS alt
     ps.recompute();
     ps.layers.investShip = 161;

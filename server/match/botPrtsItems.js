@@ -52,6 +52,7 @@ import {
   COMBAT_ITEM_CATEGORIES,
   compareSupplyLines,
   converterTargetBonds,
+  isHarmfulSupportMerge,
   stackSupplyPoints,
   SUPPLY_POINTS_CAP,
   traitsOf,
@@ -1212,6 +1213,7 @@ function pickMimicryCarrier(m, ps, itemRec, focus) {
   const pairs = ps.allChess()
     .filter((p) => {
       if (gd.isGolden(p.id)) return false;
+      if (isHarmfulSupportMerge(m, ps, gd, p.id)) return false;
       const rec = gd.chess(p.id);
       if (!rec || (forbidsDiy && chessIsDiy(rec))) return false;
       if (!hasFreeEquipSlot(m, ps, p, itemRec) && !consume) return false;
@@ -1377,6 +1379,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
     } else if (effKey === 'use_equip_reward_char_chess') {
       const hasLivePair = ps.allChess().some((p) => {
         if (gd.isGolden(p.id)) return false;
+      if (isHarmfulSupportMerge(m, ps, gd, p.id)) return false;
         const c = gd.chess(p.id);
         if (!c || (itemForbidsDiy(rec) && chessIsDiy(c))) return false;
         const base = gd.baseIdOf(p.id);
@@ -2528,7 +2531,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   for (let guard = 0; guard < maxRefreshes + 24; guard++) {
     if (isHidden && freeSlot(ps.hand) >= 0) {
       const mergeIdx = ps.shop.slots.findIndex((sl) => sl && !sl.sold
-        && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
+        && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && !isHarmfulSupportMerge(m, ps, gd, sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
       if (mergeIdx >= 0 && tryAction(() => ps.buy(mergeIdx))) continue;
     }
     if (buyOneBossGearOrProjection(m, ps, model, { takeOffers })) continue;

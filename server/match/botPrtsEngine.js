@@ -13,6 +13,7 @@ import {
   converterTargetBonds,
   copyFrontOperators,
   hasUnitObtainTrait,
+  isHarmfulSupportMerge,
   prtsPriceToken,
   retriggerSources,
   retriggerTable,
@@ -87,6 +88,7 @@ export const STOCKFISH_ENGINE_BASES = Object.freeze(new Set([
 const MULTIPLIER_GARRISON_KEYS = new Set([
   'SERVER_ADD_BOND_ROUND_COIN_COST',
   'SERVER_TRIGGER_ANOTHER',
+  'SERVER_TRIGGER_FRONT_COUNT',
   'SERVER_FRONT_SAME_EFFECT_PREP_FIN',
   'SERVER_FRONT_SAME_EFFECT_PREP_START',
   'SERVER_MOST_BOND',
@@ -446,6 +448,7 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
   (ps.shop?.slots || []).forEach((slot, idx) => {
     if (!slot || slot.sold || slot.kind !== 'chess') return;
     const base = gd.baseIdOf(slot.id);
+    if (ps.completesChessMerge?.(slot.id) && isHarmfulSupportMerge(m, ps, gd, slot.id)) return;
     const merges = !!ps.completesChessMerge?.(slot.id);
     const isExtra501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && m.round >= 6
       && (ex501Count < 2 || merges);
@@ -663,6 +666,7 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   const price = ps.priceOf(slot);
   const rec = gd.chess(slot.id);
   if (!rec) return -1;
+  if (ps.completesChessMerge?.(slot.id) && isHarmfulSupportMerge(m, ps, gd, slot.id)) return -1;
   // Rows 6h2, 6h3: the cycle buys and sells again, so it pays only when the trait reader's sum of what obtaining and
   // selling this operator pays on her board (the obtain repeat of an active Investor, the board's counters of obtains
   // and funds spent, stacks at what they reach, Foresight's coins and discount share) is above its price; break-even
@@ -780,11 +784,6 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     && ps.funds - price + immediateCashBack < Math.max(reserve, 2)) {
     // Break-even pending gold (SERVER_ONCE_GOLD) must keep post-sell live cash >= 2g on boss rounds;
     // net-profit banks (e.g. Mudrock +6g pending for R15) remain allowed on non-final R14.
-    return -1;
-  }
-  if (m.round < gd.bossRound && withinCashBack && !immediatelyCovered
-    && ps.funds - price + immediateCashBack < Math.max(reserve, 4)) {
-    // Pre-boss pending gold (SERVER_ONCE_GOLD) must leave >= 4g post-sell live cash so investHotRoll stays alive.
     return -1;
   }
   if (price > ps.funds - requiredReserve) return -1;
@@ -1185,6 +1184,7 @@ export function* naturalInfiniteSteps(m, ps, {
         const rec = gd.chess(slot.id);
         if (!rec) return;
         const base = gd.baseIdOf(slot.id);
+        if (ps.completesChessMerge?.(slot.id) && isHarmfulSupportMerge(m, ps, gd, slot.id)) return;
         const merges = !!ps.completesChessMerge?.(slot.id);
         const roleTag = classifyEngineRole(gd, rec);
         const needVisiFarm = !isBossRound && !isBondBlocked(m, gd, 'visiShip') && visiL < 150;
