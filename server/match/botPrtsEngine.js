@@ -865,6 +865,7 @@ export function* naturalInfiniteSteps(m, ps, {
   checkPaidRoll = null,
   floor = 0,
   mayRefresh = null,
+  buyCycleItem = null,
 } = {}) {
   const gd = gdOf(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
@@ -957,6 +958,20 @@ export function* naturalInfiniteSteps(m, ps, {
     });
     if (cashIdx >= 0) {
       if (tryAction(() => ps.buy(cashIdx))) {
+        acts++;
+        dry = 0;
+        yield;
+        takeTrackedOffers();
+        const focusCount = focus ? (ps.bonds?.[focus]?.count || 0) : 0;
+        sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusCount < focusTop, profitOnly);
+        crackCoinItems(ps);
+        continue;
+      }
+    }
+
+    // Pass 1.5: high-ROI economy / stack / merge / sell-recruit items inside the infinite rolling loop.
+    if (!profitOnly && typeof buyCycleItem === 'function' && freeSlot(ps.hand) >= 0) {
+      if (buyCycleItem({ takeOffers: takeTrackedOffers, floor, reserve })) {
         acts++;
         dry = 0;
         yield;
@@ -1087,10 +1102,15 @@ export function* naturalInfiniteSteps(m, ps, {
         const merges = !!ps.completesChessMerge?.(slot.id);
         const roleTag = classifyEngineRole(gd, rec);
         const needVisiFarm = !isBossRound && !isBondBlocked(m, gd, 'visiShip') && visiL < 150;
-        const wantsEx501 = !isBossRound && base === EXECUTOR_ALTER_BASE && needVisiFarm && (ex501Count < 2 || merges);
+        const hasGoldEx501 = goldenBases.has(EXECUTOR_ALTER_BASE);
+        const wantsEx501 = !isBossRound && base === EXECUTOR_ALTER_BASE
+          && ((needVisiFarm && (ex501Count < 2 || merges))
+            || (!isBondBlocked(m, gd, 'visiShip') && visiL < 700 && merges));
         const wantsCiv = !isBossRound && base === CIVILIGHT_BASE
-          && needVisiFarm
-          && (ex501Count >= 1 || hasInBattleEngineStacker || (visiActive && visiL < 150))
+          && !isBondBlocked(m, gd, 'visiShip')
+          && (needVisiFarm
+            ? (ex501Count >= 1 || hasInBattleEngineStacker || (visiActive && visiL < 150))
+            : (visiL < 700 && (hasGoldEx501 || ex501Count >= 2)))
           && !ownedBases.has(base);
         const wantsSaria = base === SARIA_BASE
           && (hasPrinter || hasConverter || (m.round >= 8 && (investActive || visiActive || !!ps.bonds?.miraShip?.active)))

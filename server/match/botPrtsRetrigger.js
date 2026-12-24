@@ -17,8 +17,8 @@ import { legalTiles, parseKey, placeClass, tileKey } from './board.js';
 import { frontOf } from '../sim/dir.js';
 import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
-import { isBondBlockedSimple, isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds, copyFrontOperators, grantedBases, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
+import { hasUnlockedEngine, isBondBlockedSimple, isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
+import { classifyEngineRole, converterTargetBonds, copyFrontOperators, grantedBases, hasUnitObtainTrait, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
 
 const DIR_ORDER = Object.freeze(['UP', 'DOWN', 'RIGHT', 'LEFT']);
 // the most characters of the trace line (bounded diagnostics)
@@ -45,6 +45,19 @@ function boardKeyOf(ps, uid) {
  * null), `retriggers` the owned re-trigger operators whose best target is that operator, `band` the strategy's sources,
  * `active` (a source and a target before the boss round), `lpDanger` (botPrtsRoles.js prtsLpDanger).
  */
+function teamLayersOnTrackForHidden(m, ps, gd) {
+  const goal = m?.isSolo ? 350 : 1200;
+  let sum = 0;
+  const players = Array.isArray(m?.order) ? m.order : [ps];
+  for (const p of players) {
+    if (!p || p.alive === false) continue;
+    for (const [b, st] of Object.entries(p.bonds || {})) {
+      if (st?.active) sum += p.layers?.[b] ?? st.layers ?? 0;
+    }
+  }
+  return sum >= goal * 0.75 || (typeof gd?.hiddenRound === 'number' && gd.hiddenRound > gd.bossRound && sum >= goal * 0.5 && hasUnlockedEngine(m, ps, gd));
+}
+
 export function prtsEngineState(m, ps, ctx = null) {
   const rc = readerCtx(m, ps, ctx);
   const gd = rc.gd;
@@ -53,7 +66,13 @@ export function prtsEngineState(m, ps, ctx = null) {
   const engine = plan.targets[0] || null;
   const retriggers = plan.fired.filter((f) => f.source.source === 'operator' && f.targets.length)
     .map((f) => ({ uid: f.source.uid, id: f.source.chessId, count: f.source.count, targets: f.targets }));
-  const active = !!engine && plan.sources.length > 0 && m.round < gd.bossRound;
+  const keepForHidden = m.round === gd.bossRound
+    && (gd.hiddenRound ?? 0) > gd.bossRound
+    && plan.sources.length >= 2
+    && !!engine
+    && hasUnitObtainTrait(gd, engine.id)
+    && (hasUnlockedEngine(m, ps, gd) || teamLayersOnTrackForHidden(m, ps, gd));
+  const active = !!engine && plan.sources.length > 0 && (m.round < gd.bossRound || keepForHidden);
   const lpDanger = prtsLpDanger(m, ps) && !prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
   return { plan, band, engine, retriggers, active, lpDanger };
 }

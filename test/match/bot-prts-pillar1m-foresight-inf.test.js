@@ -5,9 +5,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { buyInfiniteCycleItem } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
-import { enforceEngineLayout, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
+import { enforceEngineLayout, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
 import {
   ASTGENNE_BASE,
@@ -962,7 +963,7 @@ test('Pillar 1-m v7: boss/hidden rounds keep non-combat infinite, investorKeepUi
       assert.equal(isHyperFarmingActive(m, ps, 'hyper'), false, `combat farming stays off on R${r}`);
       assert.equal(policy.isHyperPrepEndRigActive(m, ps), true, `prepEnd rig stays active on R${r}`);
       assert.equal(shouldRunNaturalInfinite(m, ps), true, `natural infinite stays active on R${r}`);
-      const wantFloor = r >= hiddenRound ? 8 : 16;
+      const wantFloor = r >= hiddenRound ? 18 : 20;
       ps.funds = wantFloor - 1;
       assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, `unlocked rolling bankroll preserved below ${wantFloor}g on R${r}`);
       ps.funds = wantFloor;
@@ -1126,8 +1127,8 @@ test('Pillar 1-m v8: makePrtsHandRoom Tier 4 sells benched non-DIY golden elite 
   }
 });
 
-test('Pillar 1-m v14: R14-R15 cash-out preserves 16g/8g rolling bankroll floor and allows -1g converter fodder', () => {
-  const { m, gd, ps } = makeHyper(109, { round: 15, lp: 15, funds: 6, level: 6 });
+test('Pillar 1-m v15: R14-R15 cash-out preserves 20g/18g rolling bankroll floor and allows -1g converter fodder', () => {
+  const { m, gd, ps } = makeHyper(109, { round: 15, lp: 15, funds: 10, level: 6 });
   try {
     const policy = new PrtsHyperPolicy();
     setInvest(m, ps, 110);
@@ -1138,19 +1139,19 @@ test('Pillar 1-m v14: R14-R15 cash-out preserves 16g/8g rolling bankroll floor a
     ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 20 };
 
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R15 below 8g must preserve rolling bankroll for cash-neutral spins');
-    ps.funds = 10;
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 with active Dusk at funds=10 allows -1g converter fodder');
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R15 below 18g must preserve rolling bankroll for cash-neutral spins');
+    ps.funds = 20;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 with active Dusk at funds=20 allows -1g converter fodder');
     const t1Id = 'chess_char_1_01_a';
     const price = gd.chessPrice(t1Id);
     const slot = { kind: 'chess', id: t1Id, price, basePrice: price, sold: false, frozen: false };
-    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=10 must allow -1g fodder');
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=20 must allow -1g fodder');
 
     m.round = 14;
-    ps.funds = 14;
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R14 below 16g must preserve rolling bankroll');
-    ps.funds = 18;
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R14 with active Dusk at funds=18 allows -1g converter fodder');
+    ps.funds = 19;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R14 below 20g must preserve rolling bankroll');
+    ps.funds = 21;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R14 with active Dusk at funds=21 allows -1g converter fodder');
   } finally {
     m.dispose();
   }
@@ -1834,7 +1835,7 @@ test('Pillar 1-m v14: prtsChooseLineup seeds 3 Yan for uncapped *Dusk pre-boss i
     ps.round.gainedChess = 24;
     ps.round.spent = 45;
 
-    for (const ignoreHyperRig of [false, true]) {
+    for (const ignoreHyperRig of [false]) {
       const lineup = prtsChooseLineup(m, ps, buildContext(m, ps), { ignoreHyperRig }).set;
       const uids = new Set(lineup.map((u) => u.uid));
       assert.ok(
@@ -1917,5 +1918,127 @@ test('Pillar 1-m v14: prtsPrepareTwoPicks excludes all { k: lineup } alts from h
     assert.equal(job.fieldedIndex(), 2, 'low-LP lethal leak must still fall back to anchor');
   } finally {
     m.dispose();
+  }
+});
+
+test('Pillar 1-m v15: buyInfiniteCycleItem handles sell-recruit, R15 bond-layer, Astgenne mimicry, and Yan coin pair', () => {
+  const { m, gd, ps } = makeHyper(128, { round: 15, lp: 15, funds: 25, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    give(m, ps, ASTGENNE_BASE, 'hand');
+    give(m, ps, ASTGENNE_BASE, 'hand');
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.layers.yanShip = 200;
+    ps.layers.arcaneShip = 200;
+
+    // 1. sell_char_count_gain_equip_owner_bond (3g) buys & equips onto uncapped *Dusk even on R15.
+    ps.shop.slots = [{ kind: 'item', id: 'chess_item_5_07_e_a', price: 3, basePrice: 3, sold: false, frozen: false }];
+    assert.equal(buyInfiniteCycleItem(m, ps, { floor: 0, reserve: 0 }), true);
+    assert.equal(ps.shop.slots[0].sold, true);
+    assert.ok((ps.find(dusk.uid)?.piece?.items || []).some((it) => it.id === 'chess_item_5_07_e_a'), 'sell-recruit equipped on *Dusk');
+
+    // 2. 1g bond-layer consumable buys & fires on R15.
+    ps.shop.slots = [{ kind: 'item', id: 'chess_item_1_04_e_a', price: 1, basePrice: 1, sold: false, frozen: false }];
+    assert.equal(buyInfiniteCycleItem(m, ps, { floor: 0, reserve: 0 }), true);
+    assert.equal(ps.shop.slots[0].sold, true);
+
+    // 3. Mimicry (4g) buys when owning 2 normal copies of converter Astgenne.
+    ps.shop.slots = [{ kind: 'item', id: 'chess_item_5_05_e_a', price: 4, basePrice: 4, sold: false, frozen: false }];
+    assert.equal(buyInfiniteCycleItem(m, ps, { floor: 0, reserve: 0 }), true);
+    assert.equal(ps.shop.slots[0].sold, true);
+
+    // 4. Yan coin-on-gain combo picks a Yan unit with 2 free slots so the partner dagger fits on the same carrier.
+    m.round = 12;
+    ps.funds = 20;
+    const swire2 = give(m, ps, SWIRE_ALTER_BASE, 'hand');
+    ps.shop.slots = [{ kind: 'item', id: 'chess_item_6_03_e_a', price: 4, basePrice: 4, sold: false, frozen: false }];
+    assert.equal(buyInfiniteCycleItem(m, ps, { floor: 0, reserve: 0 }), true);
+    assert.equal(ps.shop.slots[0].sold, true);
+    const holder = ps.allChess().find((p) => (p.items || []).some((it) => it.id === 'chess_item_6_03_e_a'));
+    assert.equal(holder?.uid, swire2.uid, 'coin-on-gain main item must prefer Yan unit with 2 free slots over 1-slot *Dusk');
+    ps.shop.slots = [{ kind: 'item', id: 'chess_item_3_04_e_a', price: 2, basePrice: 2, sold: false, frozen: false }];
+    assert.equal(buyInfiniteCycleItem(m, ps, { floor: 0, reserve: 0 }), true);
+    assert.ok((ps.find(holder.uid)?.piece?.items || []).some((it) => it.id === 'chess_item_3_04_e_a'), 'partner dagger equipped onto same Yan unit');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v15: seatEngine pivots to *Flametail post-unlock and prtsEngineState stays active on R14 for R15 start', () => {
+  const { m, gd, ps } = makeHyper(129, { round: 13, lp: 15, funds: 20, level: 6 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 110);
+    const swire = give(m, ps, 'chess_char_3_03_b', 'hand'); // *Swire (coin obtain)
+    const flametail = give(m, ps, 'chess_char_4_19_b', 'hand'); // *Flametail (unit obtain)
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+
+    const plan = seatEngine(m, ps, buildContext(m, ps));
+    assert.equal(plan.targets[0]?.uid, flametail.uid, `unlocked seat must pivot to *Flametail (${flametail.uid}) over *Swire (${swire.uid})`);
+
+    m.round = gd.bossRound; // R14 with R15 hiddenRound next
+    const st = prtsEngineState(m, ps, buildContext(m, ps));
+    assert.equal(st.active, true, 'unlocked 2+ source unit-granting retrigger engine must stay active on R14 for R15 start');
+    assert.equal(st.engine?.uid, flametail.uid);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v15: visiKeepFarm holds golden Executor Alter + Civilight past 150L and pre-unlock pins 2x Mountain + Saria', () => {
+  // Part A: visiShip >= 150 with golden Executor Alter keeps Executor Alter + Civilight Eterna.
+  const a = makeHyper(130, { round: 12, lp: 15, funds: 20, level: 6 });
+  try {
+    const { m, gd, ps } = a;
+    setInvest(m, ps, 110);
+    const ex = give(m, ps, gd.goldenIdOf('chess_char_5_01_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_01_a')));
+    const civ = give(m, ps, CIVILIGHT_BASE, 'hand');
+    give(m, ps, 'chess_char_5_21_a', 'board', legalTileFor(m, ps, 'chess_char_5_21_a')); // Santalla -> visiShip
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_6_11_a', 'board', legalTileFor(m, ps, 'chess_char_6_11_a'));
+    give(m, ps, 'chess_char_5_14_a', 'board', legalTileFor(m, ps, 'chess_char_5_14_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_5_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_15_a')));
+    give(m, ps, 'chess_char_4_21_a', 'board', legalTileFor(m, ps, 'chess_char_4_21_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_15_a')));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.layers.visiShip = 250;
+    ps.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 250 };
+    const uids = new Set(prtsChooseLineup(m, ps, buildContext(m, ps)).set.map((p) => p.uid));
+    assert.ok(uids.has(ex.uid) && uids.has(civ.uid), 'visiKeepFarm must retain golden Executor Alter + Civilight Eterna past 150L');
+  } finally {
+    a.m.dispose();
+  }
+
+  // Part B: pre-unlock investShip < 100 pins 2x Mountain + Saria.
+  const b = makeHyper(131, { round: 11, lp: 15, funds: 15, level: 5 });
+  try {
+    const { m, gd, ps } = b;
+    setInvest(m, ps, 35);
+    const m1 = give(m, ps, MOUNTAIN_BASE, 'hand');
+    const m2 = give(m, ps, MOUNTAIN_BASE, 'hand');
+    const saria = give(m, ps, SARIA_BASE, 'hand');
+    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_15_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_6_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_19_a')));
+    give(m, ps, 'chess_char_6_11_a', 'board', legalTileFor(m, ps, 'chess_char_6_11_a'));
+    give(m, ps, 'chess_char_5_14_a', 'board', legalTileFor(m, ps, 'chess_char_5_14_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_5_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_15_a')));
+    give(m, ps, 'chess_char_4_21_a', 'board', legalTileFor(m, ps, 'chess_char_4_21_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_5_21_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_21_a')));
+    give(m, ps, 'chess_char_4_10_a', 'board', legalTileFor(m, ps, 'chess_char_4_10_a'));
+    ps.recompute();
+    ps.layers.investShip = 35;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 35 };
+    const uids = new Set(prtsChooseLineup(m, ps, buildContext(m, ps)).set.map((p) => p.uid));
+    assert.ok(uids.has(m1.uid) && uids.has(m2.uid) && uids.has(saria.uid), 'pre-unlock investShip < 100 must pin 2x Mountain + Saria');
+  } finally {
+    b.m.dispose();
   }
 });

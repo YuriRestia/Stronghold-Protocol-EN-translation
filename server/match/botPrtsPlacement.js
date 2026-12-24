@@ -3067,7 +3067,7 @@ function* engineConstrainedPlanSteps(m, ps, chosen, { avoid = null, basePlan = n
 export function optimizeLisaGainTrigger(m, ps) {
   if (!ps) return false;
   const gd = gdOf(m, ps);
-  if (m.round >= gd.bossRound) return false;
+  if (m.round > gd.bossRound) return false;
   const st = prtsEngineSync(m, ps);
   if (!st.active) return false;
   const layout = enforceEngineLayout(m, ps, { isBlockerRec, hitsFlyRec, flyTotal: fieldModel(m, ps).flyTotal || 0 });

@@ -3,6 +3,7 @@
 // Damazti Isomorph bridges, Doctor's Projection, priority shop item picking, and R14+R15 boss hunts.
 // Pure ESM (browser Worker safe).
 
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import {
   effDps,
   engineFor,
@@ -47,8 +48,10 @@ import { PROJECTION_ENGINE_BASES } from './botPrtsEngine.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { drainPerSecond, drainStackGain } from './botPrtsKnockouts.js';
 import {
+  classifyEngineRole,
   COMBAT_ITEM_CATEGORIES,
   compareSupplyLines,
+  converterTargetBonds,
   stackSupplyPoints,
   SUPPLY_POINTS_CAP,
 } from './botPrtsTraits.js';
@@ -60,6 +63,7 @@ import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   customKeepUids,
   EXECUTOR_ALTER_BASE,
+  hasUnlockedEngine,
   HYPER_FARM_ITEM_PREFIXES,
   isHyperFarmItemId,
   MIRA_BOND,
@@ -485,6 +489,199 @@ export function itemEffectKey(rec) {
   return rec && Array.isArray(rec.buffs) && rec.buffs[0] && typeof rec.buffs[0].key === 'string'
     ? rec.buffs[0].key
     : '';
+}
+
+function itemBuff(rec, key) {
+  if (!rec || !Array.isArray(rec.buffs)) return null;
+  return rec.buffs.find((b) => b && b.key === key) || null;
+}
+
+function pickSellRecruitCarrier(m, ps, rec) {
+  const gd = gdOf(m, ps);
+  const cands = [];
+  for (const p of ps.allChess()) {
+    if (!p || p.kind !== 'chess') continue;
+    const c = gd.chess(p.id);
+    if (!c || (itemForbidsDiy(rec) && chessIsDiy(c))) continue;
+    if (!hasFreeEquipSlot(m, ps, p, rec)) continue;
+    if ((p.items || []).some((it) => gd.item(it.id)?.baseId === rec.baseId)) continue;
+    const loc = ps.find(p.uid);
+    const onBoard = loc?.area === 'board' ? 1 : 0;
+    const tag = classifyEngineRole(gd, c);
+    const uncappedConv = tag.isConverter
+      && converterTargetBonds(gd, c).some((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP)
+      ? 1
+      : 0;
+    const activeBonds = (c.bonds || []).filter((b) => !!ps.bonds?.[b]?.active && (ps.layers?.[b] || 0) < BOND_LAYER_CAP).length;
+    const gold = gd.isGolden(p.id) ? 1 : 0;
+    const tier = gd.tierOf(p.id) || 1;
+    cands.push({ p, score: uncappedConv * 100 + onBoard * 30 + gold * 15 + activeBonds * 8 + tier * 2 });
+  }
+  cands.sort((a, b) => b.score - a.score || a.p.uid - b.p.uid);
+  return cands[0]?.p || null;
+}
+
+function findCoinOnGainPairCarrier(m, ps, gd, rec) {
+  const buff = itemBuff(rec, 'equip_with_another_gain_coin_when_gain_char');
+  if (!buff) return null;
+  const bond = buff.bbStr?.bond || rec.requiresBondId || null;
+  const otherIds = String(buff.bbStr?.other_equip || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const otherSet = new Set(otherIds);
+  const cands = [];
+  for (const p of ps.allChess()) {
+    if (!p || p.kind !== 'chess') continue;
+    const c = gd.chess(p.id);
+    if (!c || (itemForbidsDiy(rec) && chessIsDiy(c))) continue;
+    if (bond && !(c.bonds || []).includes(bond)) continue;
+    if (!hasFreeEquipSlot(m, ps, p, rec)) continue;
+    const holdsOther = (p.items || []).some((it) => otherSet.has(it.id) || otherSet.has(gd.item(it.id)?.baseId));
+    const freeSlots = Math.max(0, (gd.equipPerChess || 2) - (p.items?.length || 0));
+    const loc = ps.find(p.uid);
+    const onBoard = loc?.area === 'board' ? 1 : 0;
+    const tier = gd.tierOf(p.id) || 1;
+    cands.push({ p, score: (holdsOther ? 100 : 0) + (freeSlots >= 2 ? 40 : 0) + onBoard * 20 + tier * 2 });
+  }
+  cands.sort((a, b) => b.score - a.score || a.p.uid - b.p.uid);
+  return cands[0]?.p || null;
+}
+
+function findPartnerForOwnedCoinOnGain(m, ps, gd, itemId) {
+  const incomingRec = gd.item(itemId);
+  if (!incomingRec) return null;
+  for (const p of ps.allChess()) {
+    if (!p || p.kind !== 'chess') continue;
+    const c = gd.chess(p.id);
+    if (!c || (itemForbidsDiy(incomingRec) && chessIsDiy(c))) continue;
+    if (!hasFreeEquipSlot(m, ps, p, incomingRec)) continue;
+    for (const it of p.items || []) {
+      const heldRec = gd.item(it.id);
+      const buff = itemBuff(heldRec, 'equip_with_another_gain_coin_when_gain_char');
+      if (!buff) continue;
+      const bond = buff.bbStr?.bond || heldRec.requiresBondId || null;
+      if (bond && !(c.bonds || []).includes(bond)) continue;
+      const otherSet = new Set(String(buff.bbStr?.other_equip || '').split(',').map((s) => s.trim()).filter(Boolean));
+      if (otherSet.has(itemId) || otherSet.has(incomingRec.baseId)) {
+        const already = (p.items || []).some((x) => otherSet.has(x.id) || otherSet.has(gd.item(x.id)?.baseId));
+        if (!already) return p;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * High-ROI economy, stack, merge, and sell-recruit shop item buyer invoked inside naturalInfiniteSteps.
+ * Works across all rounds (including R14-R15) so infinite rolling converts gold/sales into free operators and stacks.
+ */
+export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, reserve = 0 } = {}) {
+  if (!ps || freeSlot(ps.hand) < 0) return false;
+  const gd = gdOf(m, ps);
+  const st = prtsState(ps);
+  const focus = st.focus ?? null;
+  const seconds = prtsSecondList(st);
+  const lastRound = gd.hiddenRound ?? gd.bossRound ?? 15;
+  const minLeft = Math.max(floor, reserve);
+  const counts = copyCountsMap(gd, ps);
+  const poolLeftOf = (base) => (typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool)?.left?.(base) ?? 0;
+
+  let bestIdx = -1;
+  let bestPrio = 0;
+  let bestCarrier = null;
+  let bestKind = '';
+
+  ps.shop.slots.forEach((slot, idx) => {
+    if (!slot || slot.sold || slot.kind !== 'item') return;
+    if (!canUseItemPiece(m, ps, slot.id)) return;
+    const rec = gd.item(slot.id);
+    if (!rec) return;
+    const price = ps.priceOf(slot);
+    if (price > ps.funds || ps.funds - price < minLeft) return;
+
+    let prio = 0;
+    let carrier = null;
+    let kind = '';
+
+    if (itemBuff(rec, 'sell_char_count_gain_equip_owner_bond')) {
+      carrier = pickSellRecruitCarrier(m, ps, rec);
+      if (carrier) {
+        prio = 100;
+        kind = 'sell_recruit';
+      }
+    } else {
+      const partnerCarrier = findPartnerForOwnedCoinOnGain(m, ps, gd, slot.id);
+      if (partnerCarrier && m.round < lastRound) {
+        prio = 96;
+        carrier = partnerCarrier;
+        kind = 'coin_pair';
+      } else if (itemBuff(rec, 'equip_with_another_gain_coin_when_gain_char') && m.round < lastRound) {
+        carrier = findCoinOnGainPairCarrier(m, ps, gd, rec);
+        if (carrier) {
+          prio = 92;
+          kind = 'coin_pair';
+        }
+      } else {
+        const effKey = itemEffectKey(rec);
+        if (effKey === 'use_equip_reward_char_chess' && ps.funds - price >= Math.max(floor, reserve + 2)) {
+          const hasPair = ps.allChess().some((p) => {
+            if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) return false;
+            const c = gd.chess(p.id);
+            if (!c || (itemForbidsDiy(rec) && chessIsDiy(c))) return false;
+            const base = gd.baseIdOf(p.id);
+            const need = gd.mergeCount(base) || 3;
+            const tier = gd.tierOf(p.id) || 1;
+            const isConv = classifyEngineRole(gd, c).isConverter;
+            return (tier >= 5 || isConv) && (counts.get(base) || 0) + 1 >= need && poolLeftOf(base) > 0;
+          });
+          if (hasPair) {
+            prio = 90;
+            kind = 'consume';
+          }
+        } else if (effKey === 'use_equip_reward_char_chess_bond_layer') {
+          if (pickIdTagCarrier(m, ps, rec, focus, seconds)) {
+            prio = 88;
+            kind = 'consume';
+          }
+        } else if (effKey === 'equip_destory_gain_random_coin') {
+          const peek = peekRandomCoin(m, rec);
+          if (price <= 1 || (Number.isFinite(peek) && peek >= price)) {
+            prio = 86;
+            kind = 'consume';
+          }
+        } else if (effKey === 'use_equip_gain_coin_when_next_round_start'
+          && m.round < lastRound && ps.funds - price >= Math.max(floor, reserve + 2)) {
+          prio = 84;
+          kind = 'consume';
+        } else if (effKey === 'use_equip_reward_char_chess_with_same_bond'
+          && ps.funds - price >= Math.max(floor, reserve + 2)
+          && pickSameBondCarrier(m, ps, rec, focus, seconds)) {
+          prio = 82;
+          kind = 'consume';
+        } else if (effKey === 'use_equip_reward_special_goods_char_chess'
+          && m.round >= 10 && ps.funds - price >= Math.max(floor, reserve + 8)
+          && pickPagingCarrier(m, ps, rec, focus)) {
+          prio = 76;
+          kind = 'consume';
+        }
+      }
+    }
+
+    if (prio > bestPrio) {
+      bestPrio = prio;
+      bestIdx = idx;
+      bestCarrier = carrier;
+      bestKind = kind;
+    }
+  });
+
+  if (bestIdx < 0) return false;
+  const beforeUids = new Set([...ps.hand, ...(ps.temp || [])].filter((p) => p?.kind === 'item').map((p) => p.uid));
+  if (!tryAction(() => ps.buy(bestIdx))) return false;
+  if ((bestKind === 'sell_recruit' || bestKind === 'coin_pair') && bestCarrier) {
+    const newItem = [...ps.hand, ...(ps.temp || [])].find((p) => p?.kind === 'item' && !beforeUids.has(p.uid));
+    if (newItem) prtsEquip(m, ps, newItem, bestCarrier);
+  }
+  useImmediateConsumables(m, ps, { takeOffers });
+  return true;
 }
 
 export function canUseItemPiece(m, ps, id) {
@@ -1064,20 +1261,32 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
         && (counts.get(gd.baseIdOf(p.id)) || 0) + 1 >= (gd.mergeCount(gd.baseIdOf(p.id)) || 3)
         && poolLeftOf(gd.baseIdOf(p.id)) > 0);
       if (hasLivePair && ps.funds - price >= Math.max(bankReserve, 4)) priority = 84;
-    } else if (effKey === 'use_equip_reward_char_chess_with_same_bond' && m.round < gd.bossRound
-      && ps.funds - price >= bankReserve && ((bestCommunicatorUse(m, ps, rec, focus, seconds)?.value ?? 0) >= 3
-        || communicatorSupplyWins(m, ps, rec, price))) {
+    } else if (itemBuff(rec, 'sell_char_count_gain_equip_owner_bond')
+      && (m.round >= 8 || hasUnlockedEngine(m, ps, gd))
+      && ps.funds - price >= bankReserve
+      && pickSellRecruitCarrier(m, ps, rec)) {
+      priority = 89;
+    } else if ((findPartnerForOwnedCoinOnGain(m, ps, gd, slot.id)
+      || (itemBuff(rec, 'equip_with_another_gain_coin_when_gain_char') && findCoinOnGainPairCarrier(m, ps, gd, rec)))
+      && m.round < (gd.hiddenRound ?? gd.bossRound ?? 15)
+      && ps.funds - price >= bankReserve) {
+      priority = 87;
+    } else if (effKey === 'use_equip_reward_char_chess_with_same_bond' && m.round <= (gd.hiddenRound ?? gd.bossRound ?? 15)
+      && ps.funds - price >= (m.round >= gd.bossRound ? Math.max(bankReserve, 2) : bankReserve)
+      && ((bestCommunicatorUse(m, ps, rec, focus, seconds)?.value ?? 0) >= 3
+        || communicatorSupplyWins(m, ps, rec, price)
+        || (m.round >= gd.bossRound && !!pickSameBondCarrier(m, ps, rec, focus, seconds)))) {
       // row 6i: the Communicator whose read result is a focus member she lacks or a merge copy (a single-alliance
       // focus carrier makes that certain) is bought before an off-plan unit; row 6j2: also when its read result is the
       // best stack supply line of this shop net of price (the same trait-reader logic that values the unit cards)
       priority = 80;
-    } else if (m.round >= 4 && m.round < gd.bossRound && isPriorityStackOrCoinItem(rec)) {
+    } else if (m.round >= 4 && m.round <= (gd.hiddenRound ?? gd.bossRound ?? 15) && isPriorityStackOrCoinItem(rec)) {
       const isImmediateCoin = effKey === 'equip_destory_gain_random_coin' || effKey === 'use_equip_gain_coin_when_next_round_start';
-      const keepBuffer = Math.max(bankReserve, isImmediateCoin ? 6 : 8);
+      const keepBuffer = Math.max(bankReserve, m.round >= gd.bossRound ? 2 : (isImmediateCoin ? 6 : 8));
       if (ps.funds - price >= keepBuffer) {
-        if (isImmediateCoin) priority = 78;
+        if (isImmediateCoin && (m.round < gd.bossRound || effKey === 'equip_destory_gain_random_coin')) priority = 78;
         else if (effKey === 'gain_coin_when_round_start') priority = gd.bossRound - m.round >= 5 ? 74 : 0;
-        else priority = 73;
+        else if (effKey === 'use_equip_reward_char_chess_bond_layer' || m.round < gd.bossRound) priority = 73;
       }
     } else if (m.round >= gd.bossRound && COMBAT_ITEM_CATEGORIES.includes(rec.category)) {
       const scored = scoreCombatShopItem(m, ps, rec, { focus, seconds });
@@ -1796,6 +2005,17 @@ function equipRemainingPrtsItems(m, ps) {
         return hasFreeEquipSlot(m, ps, p, rec);
       });
       if (prefTarget && tryAction(() => ps.equip(item.uid, prefTarget.uid))) continue;
+    }
+
+    if (itemBuff(rec, 'sell_char_count_gain_equip_owner_bond')) {
+      const sellCarrier = pickSellRecruitCarrier(m, ps, rec);
+      if (sellCarrier && prtsEquip(m, ps, item, sellCarrier)) continue;
+    }
+    const coinPairPartner = findPartnerForOwnedCoinOnGain(m, ps, gd, item.id);
+    if (coinPairPartner && prtsEquip(m, ps, item, coinPairPartner)) continue;
+    if (itemBuff(rec, 'equip_with_another_gain_coin_when_gain_char')) {
+      const pairCarrier = findCoinOnGainPairCarrier(m, ps, gd, rec);
+      if (pairCarrier && prtsEquip(m, ps, item, pairCarrier)) continue;
     }
 
     if (rec.giveBondId && !rec.canGiveBond) {

@@ -18,7 +18,7 @@ import { allianceRow } from './botPrtsAllianceTable.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
-import { engineBondIds, prtsLpDanger } from './botPrtsRoles.js';
+import { engineBondIds, hasUnlockedEngine, prtsLpDanger } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 
@@ -2209,6 +2209,11 @@ export function retriggerSources(m, ps, ctx, { add = null } = {}) {
  * obtainTriggerFunds. `add` (a chess id) is a buy to value: uid -1, and a copy that completes a merge stands for the
  * elite in place of the copies it merges. { sources, targets, fired, perRound, rounds, total } in funds.
  */
+export function hasUnitObtainTrait(gd, chessId) {
+  if (!gd || !chessId) return false;
+  return traitsOf(gd, gd.chess(chessId)).some((t) => t.event === 'obtain' && t.kind === 'unit');
+}
+
 export function hasEconObtainTrait(gd, chessId) {
   if (!gd || !chessId) return false;
   return traitsOf(gd, gd.chess(chessId)).some((t) => {
@@ -2242,9 +2247,20 @@ export function seatEngine(m, ps, ctx, { add = null } = {}) {
   // by round 3 in 19 of 22 seats, the coordinator's record dig 2026-12-19)
   const hasObtain = (id) => traitsOf(gd, gd.chess(id)).some((t) => t.event === 'obtain' && t.kind !== 'none' && t.kind !== 'trigger');
   const preferEconTarget = sources.length >= 2 && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
+  const preferUnitTarget = preferEconTarget && hasUnlockedEngine(m, ps, gd);
   const targets = pieces.filter((p) => hasObtain(p.id))
-    .map((p) => ({ ...p, v: Math.max(0, obtainTriggerFunds(m, ps, ctx, gd.chess(p.id)).funds), econ: hasEconObtainTrait(gd, p.id) }))
+    .map((p) => ({
+      ...p,
+      v: Math.max(0, obtainTriggerFunds(m, ps, ctx, gd.chess(p.id)).funds),
+      econ: hasEconObtainTrait(gd, p.id),
+      unit: hasUnitObtainTrait(gd, p.id),
+    }))
     .sort((a, b) => {
+      if (preferUnitTarget) {
+        const au = a.unit && a.v > 0 ? 1 : 0;
+        const bu = b.unit && b.v > 0 ? 1 : 0;
+        if (bu !== au) return bu - au;
+      }
       if (preferEconTarget) {
         const ae = a.econ && a.v > 0 ? 1 : 0;
         const be = b.econ && b.v > 0 ? 1 : 0;
@@ -2265,7 +2281,9 @@ export function seatEngine(m, ps, ctx, { add = null } = {}) {
     const k = hits.get(x.uid) || 0;
     if (k > 0) perRound += k * obtainTriggerFunds(m, ps, ctx, gd.chess(x.id), { fires: k }).funds;
   }
-  const rounds = Math.max(0, gd.bossRound - m.round);
+  const rounds = (m.round === gd.bossRound && (gd.hiddenRound ?? 0) > gd.bossRound)
+    ? 1
+    : Math.max(0, gd.bossRound - m.round);
   const out = { sources, targets, fired, perRound, rounds, total: perRound * rounds };
   if (!add) ctx._seatEngine = out;
   return out;

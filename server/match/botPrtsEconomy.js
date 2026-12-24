@@ -53,6 +53,7 @@ import {
 } from './botPrtsMacro.js';
 import {
   buyBestPrtsShopItem,
+  buyInfiniteCycleItem,
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
   canUseItemPiece,
@@ -1820,7 +1821,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
   const bossPrepEndRig = !ignoreHyperRig
     && m.round >= gd.bossRound
     && prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperPrepEndRigActive(m, ps);
-  const engSt = keepEngineDip && !ignoreHyperRig ? prtsEngineState(m, ps, ctx) : null;
+  const engSt = (keepEngineDip || m.round === gd.bossRound) && !ignoreHyperRig ? prtsEngineState(m, ps, ctx) : null;
   const engineTargetUid = engSt?.active && !engSt.lpDanger ? (engSt.engine?.uid ?? null) : null;
   const hyperInfo = keepEngineDip
     ? buildHyperEngineFieldInfo(gd, all)
@@ -1904,7 +1905,15 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       if (b === SANTALLA_BASE || b === INES_BASE) return visiNeed;
       return false;
     });
-    const exUnits = visiNeed
+    const hasHighExecutor = seed.some((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE && gd.isGolden(p.id))
+      || seed.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE).length >= 2;
+    const visiKeepFarm = !isBondBlocked(m, gd, 'visiShip')
+      && visiAct
+      && (ps.layers?.visiShip || 0) >= 150
+      && (ps.layers?.visiShip || 0) < 700
+      && !duckOrFragile
+      && hasHighExecutor;
+    const exUnits = (visiNeed || visiKeepFarm)
       ? seed.filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE).slice(0, duckOrFragile ? 1 : 2)
       : [];
     const rigPick = [...exUnits];
@@ -1929,8 +1938,8 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       }
     }
     if (!duckOrFragile) {
-      if (visiNeed && exUnits.length) addOne(CIVILIGHT_BASE);
-      if (visiNeed) addOne(INES_BASE);
+      if ((visiNeed || visiKeepFarm) && exUnits.length) addOne(CIVILIGHT_BASE);
+      if (visiNeed || visiKeepFarm) addOne(INES_BASE);
       if (miraNeed) addOne(VINA_BASE);
       if (hasSeedConv) {
         const uncappedConvTargets = (p) => {
@@ -2022,62 +2031,6 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     }
   }
 
-  // Multi-start converter + activator seed on R8..pre-boss rounds (runs even on ignoreHyperRig so combatAlt
-  // escapes 1-swap local optima like 1/3 Yan when *Dusk + Recordkeeper + Swire Alter are all owned).
-  if (!fast && m.round >= 8 && m.round < gd.bossRound
-    && ((ps.round?.gainedChess || 0) >= 4 || (ps.round?.spent || 0) >= 15 || hasUnlockedEngine(m, ps, gd))) {
-    const convs = seed
-      .filter((p) => {
-        const rec = gd.chess(p.id);
-        return !!rec && classifyEngineRole(gd, rec).isConverter;
-      })
-      .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
-        || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
-        || a.uid - b.uid);
-    const triedPairs = new Set();
-    for (const conv of convs) {
-      const convRec = gd.chess(conv.id);
-      const convBase = gd.baseIdOf(conv.id);
-      for (const cb of converterTargetBonds(gd, convRec)) {
-        const pairKey = `${convBase}:${cb}`;
-        if (triedPairs.has(pairKey)) continue;
-        if (isBondBlocked(m, gd, cb)) continue;
-        const bond = gd.bond(cb);
-        if (!bond || bond.countMode === 'BOARD_AND_DECK') continue;
-        if ((ps.layers?.[cb] || 0) >= BOND_LAYER_CAP) continue;
-        const th0 = bond.thresholds?.[0] ?? 99;
-        if (th0 > 3 || th0 > cap) continue;
-        triedPairs.add(pairKey);
-        const pickList = [conv];
-        const pickUids = new Set([conv.uid]);
-        const bases = new Set((convRec.bonds || []).includes(cb) ? [convBase] : []);
-        const need = th0 - bases.size;
-        if (need > 0) {
-          const pool = seed
-            .filter((p) => !pickUids.has(p.uid) && (gd.chess(p.id)?.bonds || []).includes(cb))
-            .sort((a, b) => (standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0) || a.uid - b.uid);
-          for (const p of pool) {
-            const pb = gd.baseIdOf(p.id);
-            if (bases.has(pb)) continue;
-            bases.add(pb);
-            pickList.push(p);
-            pickUids.add(p.uid);
-            if (bases.size >= th0) break;
-          }
-        }
-        if (bases.size < th0 || pickList.length > cap) continue;
-        const ordered = pickList.concat(seed.filter((p) => !pickUids.has(p.uid)));
-        const start = ordered.slice(0, cap);
-        const sk = startKey(start);
-        if (!seenStarts.has(sk)) {
-          seenStarts.add(sk);
-          const run = climbLineup(m, ps, ctx, start, ordered.slice(cap), standalone, maxIter, climbOpts);
-          if (run.score > best.score + 0.5) best = run;
-        }
-      }
-    }
-  }
-
   // Boss/hidden round seed: pair active onPrepEnd converters + up to 2 copyPrepFin supporters (Saria)
   // and activate high-layer banked off-board alliances when owned unique bases can reach threshold.
   if (m.round >= gd.bossRound && !ignoreHyperRig && !fast) {
@@ -2088,6 +2041,14 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       bossUids.add(p.uid);
       bossPick.push(p);
     };
+    // On R14 with Hidden Core next round, retain an active unit-granting re-trigger rig (e.g. *Flametail + 2x Suzuran)
+    // so R15 start fires its free operators and merge offers.
+    if (m.round === gd.bossRound && engSt?.active && !engSt.lpDanger) {
+      pushBoss(seed.find((p) => p.uid === engSt.engine?.uid));
+      for (const rt of (engSt.retriggers || []).slice(0, 2)) {
+        pushBoss(seed.find((p) => p.uid === rt?.uid));
+      }
+    }
     const wantConvRig = bossPrepEndRig
       || (ps.round?.gainedChess || 0) >= 4
       || (ps.round?.spent || 0) >= 15
@@ -2266,8 +2227,10 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
   // stacks are never lost to bench swaps (e.g. Mountain benched after 14 gains).
   if (!ignoreHyperRig && prtsDesignatedPolicy(m, ps).locksActiveRoundGainPrintersOnBoard(m, ps)) {
     const deckBonds = deckCountingBonds(gd);
-    const printerByBase = new Map();
+    const unlockedNow = hasUnlockedEngine(m, ps, gd);
+    const printersByBase = new Map();
     const doublerOnlyUids = new Set();
+    let hasLiveRoundGainPrinter = false;
     for (const p of all) {
       if (!p || p.kind !== 'chess') continue;
       const rec = gd.chess(p.id);
@@ -2295,18 +2258,50 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         if (live) break;
       }
       if (!live) continue;
+      hasLiveRoundGainPrinter = true;
       const base = gd.baseIdOf(p.id);
-      const prev = printerByBase.get(base);
-      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
-        printerByBase.set(base, p);
+      const list = printersByBase.get(base) || [];
+      list.push(p);
+      printersByBase.set(base, list);
+    }
+    const printerByBase = new Map();
+    const pinnedList = [];
+    for (const [base, list] of printersByBase.entries()) {
+      list.sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid);
+      const maxCopies = unlockedNow ? 1 : 2;
+      for (const p of list.slice(0, maxCopies)) {
+        pinnedList.push(p);
+        if (!printerByBase.has(base)) printerByBase.set(base, p);
+      }
+    }
+    if (!unlockedNow && hasLiveRoundGainPrinter) {
+      const copyFin = all
+        .filter((p) => p?.kind === 'chess' && classifyEngineRole(gd, gd.chess(p.id)).isCopyPrepFin)
+        .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid)[0];
+      if (copyFin && !pinnedList.some((x) => x.uid === copyFin.uid)) {
+        pinnedList.push(copyFin);
+        doublerOnlyUids.add(copyFin.uid);
       }
     }
     // Also pin active in-battle engine stackers below top milestone and any owned battle-stack doubler alongside them.
+    // Past 150L visiShip (< 700L), keep an owned golden (or 2+ copy) Executor the Ex Foedere + Civilight Eterna pinned.
+    const hasHighExForPin = all.some((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE && gd.isGolden(p.id))
+      || all.filter((p) => p?.kind === 'chess' && gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE).length >= 2;
+    const keepHighVisiPin = !isBondBlocked(m, gd, 'visiShip')
+      && !!ps.bonds?.visiShip?.active
+      && (ps.layers?.visiShip || 0) >= 150
+      && (ps.layers?.visiShip || 0) < 700
+      && hasHighExForPin;
     const activeInBattle = [];
     for (const p of all) {
       if (!p || p.kind !== 'chess') continue;
       const rec = gd.chess(p.id);
       if (!rec) continue;
+      const base = gd.baseIdOf(p.id);
+      if (keepHighVisiPin && base === EXECUTOR_ALTER_BASE) {
+        activeInBattle.push(p);
+        continue;
+      }
       const tag = classifyEngineRole(gd, rec);
       if (!tag.isInBattle) continue;
       const belowTop = tag.targetEngineBonds.some((b) => {
@@ -2324,6 +2319,9 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         const base = gd.baseIdOf(p.id);
         const prev = printerByBase.get(base);
         if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+          const idx = pinnedList.findIndex((x) => x.uid === prev?.uid);
+          if (idx >= 0) pinnedList[idx] = p;
+          else pinnedList.push(p);
           printerByBase.set(base, p);
         }
       }
@@ -2334,14 +2332,17 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         const base = gd.baseIdOf(p.id);
         const prev = printerByBase.get(base);
         if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+          const idx = pinnedList.findIndex((x) => x.uid === prev?.uid);
+          if (idx >= 0) pinnedList[idx] = p;
+          else pinnedList.push(p);
           if (prev) doublerOnlyUids.delete(prev.uid);
           printerByBase.set(base, p);
           doublerOnlyUids.add(p.uid);
         }
       }
     }
-    if (printerByBase.size) {
-      const pinned = [...printerByBase.values()];
+    if (pinnedList.length) {
+      const pinned = pinnedList;
       const pinnedUids = new Set(pinned.map((p) => p.uid));
       const nextSet = best.set.slice();
       const nextBench = best.bench.slice();
@@ -5012,6 +5013,7 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
         freeHandRoom: () => makePrtsHandRoom(m, ps),
         floor: (!relaxEngineHold && planHold) ? planHold() : 0,
         mayRefresh: (!relaxEngineHold && planHold) ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
+        buyCycleItem: (opts) => buyInfiniteCycleItem(m, ps, opts),
       }), { reserve, hold: planHold });
       memo = null;
       prtsTakeOffers(m, ps);
@@ -6257,6 +6259,7 @@ export function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxAc
     checkPaidRoll,
     floor,
     mayRefresh: effectiveHold ? () => prtsPlanAllowsRefresh(m, ps, { foresight: true }) : null,
+    buyCycleItem: (opts) => buyInfiniteCycleItem(m, ps, opts),
   }), { reserve, hold: effectiveHold });
 }
 
