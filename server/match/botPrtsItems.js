@@ -54,6 +54,7 @@ import {
   converterTargetBonds,
   stackSupplyPoints,
   SUPPLY_POINTS_CAP,
+  traitsOf,
 } from './botPrtsTraits.js';
 import { allianceRow } from './botPrtsAllianceTable.js';
 import { prtsLeakedLastRound } from './botPrtsLeakSignal.js';
@@ -66,6 +67,7 @@ import {
   hasUnlockedEngine,
   HYPER_FARM_ITEM_PREFIXES,
   isHyperFarmItemId,
+  isLastMatchRound,
   MIRA_BOND,
   VISI_BOND,
 } from './botPrtsRoles.js';
@@ -569,6 +571,58 @@ function findPartnerForOwnedCoinOnGain(m, ps, gd, itemId) {
   return null;
 }
 
+function hasUncappedConverter(m, ps, gd, rec) {
+  if (!rec || !classifyEngineRole(gd, rec).isConverter) return false;
+  return converterTargetBonds(gd, rec).some(
+    (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
+  );
+}
+
+function findBankedOrConvEmblemCarrier(m, ps, gd, rec) {
+  const bondId = rec?.giveBondId;
+  if (!bondId || rec.canGiveBond) return null;
+  if (isBondBlocked(m, gd, bondId) || ps.bonds?.[bondId]?.active) return null;
+  const layers = ps.layers?.[bondId] || 0;
+  const banked = layers >= 100 && layers < BOND_LAYER_CAP;
+  const isConvTarget = layers < BOND_LAYER_CAP && ps.allChess().some((p) => {
+    const r = p?.kind === 'chess' ? gd.chess(p.id) : null;
+    return !!r && classifyEngineRole(gd, r).isConverter && converterTargetBonds(gd, r).includes(bondId);
+  });
+  if (!banked && !isConvTarget) return null;
+  const th0 = gd.bond(bondId)?.thresholds?.[0] ?? 99;
+  const curCount = ps.bonds?.[bondId]?.count ?? 0;
+  if (curCount + 1 < th0) return null;
+  const forbidsDiy = itemForbidsDiy(rec);
+  const candidates = ps.allChess().filter((p) => {
+    if (!p || p.kind !== 'chess') return false;
+    const r = gd.chess(p.id);
+    if (!r || (forbidsDiy && chessIsDiy(r))) return false;
+    if (!hasFreeEquipSlot(m, ps, p, rec)) return false;
+    return !pieceBonds(gd, p, m.rules).includes(bondId);
+  });
+  candidates.sort((a, b) => {
+    const aBoard = ps.find(a.uid)?.area === 'board' ? 1 : 0;
+    const bBoard = ps.find(b.uid)?.area === 'board' ? 1 : 0;
+    const aGold = gd.isGolden(a.id) ? 1 : 0;
+    const bGold = gd.isGolden(b.id) ? 1 : 0;
+    return bBoard - aBoard || bGold - aGold || (gd.tierOf(b.id) || 0) - (gd.tierOf(a.id) || 0) || a.uid - b.uid;
+  });
+  return candidates[0] || null;
+}
+
+function hasProjectionCarrier(m, ps, gd, rec, minTier = 4) {
+  const forbidsDiy = itemForbidsDiy(rec);
+  return ps.allChess().some((p) => {
+    if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) return false;
+    const r = gd.chess(p.id);
+    if (!r || (forbidsDiy && chessIsDiy(r))) return false;
+    const alreadyProjected = (p.items || []).some((it) => itemEffectKey(gd.item(it.id)) === 'equip_round_start_upgrade_char');
+    if (alreadyProjected) return false;
+    if (hasUncappedConverter(m, ps, gd, r) && (gd.tierOf(p.id) || 1) >= 4) return true;
+    return (gd.tierOf(p.id) || 1) >= minTier;
+  });
+}
+
 /**
  * High-ROI economy, stack, merge, and sell-recruit shop item buyer invoked inside naturalInfiniteSteps.
  * Works across all rounds (including R14-R15) so infinite rolling converts gold/sales into free operators and stacks.
@@ -582,7 +636,6 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
   const lastRound = gd.hiddenRound ?? gd.bossRound ?? 15;
   const minLeft = Math.max(floor, reserve);
   const counts = copyCountsMap(gd, ps);
-  const poolLeftOf = (base) => (typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool)?.left?.(base) ?? 0;
 
   let bestIdx = -1;
   let bestPrio = 0;
@@ -609,11 +662,11 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
       }
     } else {
       const partnerCarrier = findPartnerForOwnedCoinOnGain(m, ps, gd, slot.id);
-      if (partnerCarrier && m.round < lastRound) {
+      if (partnerCarrier && m.round <= lastRound) {
         prio = 96;
         carrier = partnerCarrier;
         kind = 'coin_pair';
-      } else if (itemBuff(rec, 'equip_with_another_gain_coin_when_gain_char') && m.round < lastRound) {
+      } else if (itemBuff(rec, 'equip_with_another_gain_coin_when_gain_char') && m.round <= lastRound) {
         carrier = findCoinOnGainPairCarrier(m, ps, gd, rec);
         if (carrier) {
           prio = 92;
@@ -621,7 +674,13 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
         }
       } else {
         const effKey = itemEffectKey(rec);
-        if (effKey === 'use_equip_reward_char_chess' && ps.funds - price >= Math.max(floor, reserve + 2)) {
+        if (effKey === 'equip_round_start_upgrade_char'
+          && !isLastMatchRound(m, gd)
+          && ps.funds - price >= Math.max(floor, reserve + 1)
+          && hasProjectionCarrier(m, ps, gd, rec, m.round >= 11 ? 5 : 6)) {
+          prio = 94;
+          kind = 'projection';
+        } else if (effKey === 'use_equip_reward_char_chess' && ps.funds - price >= Math.max(floor, reserve + 2)) {
           const hasPair = ps.allChess().some((p) => {
             if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) return false;
             const c = gd.chess(p.id);
@@ -630,11 +689,18 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
             const need = gd.mergeCount(base) || 3;
             const tier = gd.tierOf(p.id) || 1;
             const isConv = classifyEngineRole(gd, c).isConverter;
-            return (tier >= 5 || isConv) && (counts.get(base) || 0) + 1 >= need && poolLeftOf(base) > 0;
+            return (tier >= 5 || isConv) && (counts.get(base) || 0) + 1 >= need;
           });
           if (hasPair) {
             prio = 90;
             kind = 'consume';
+          }
+        } else if (m.round >= gd.bossRound && rec.giveBondId && !rec.canGiveBond) {
+          const emblemCarrier = findBankedOrConvEmblemCarrier(m, ps, gd, rec);
+          if (emblemCarrier) {
+            prio = 89;
+            carrier = emblemCarrier;
+            kind = 'bond_emblem';
           }
         } else if (effKey === 'use_equip_reward_char_chess_bond_layer') {
           if (pickIdTagCarrier(m, ps, rec, focus, seconds)) {
@@ -657,7 +723,7 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
           prio = 82;
           kind = 'consume';
         } else if (effKey === 'use_equip_reward_special_goods_char_chess'
-          && m.round >= 10 && ps.funds - price >= Math.max(floor, reserve + 8)
+          && m.round >= 10 && ps.funds - price >= Math.max(floor, reserve + (m.round >= 11 ? 4 : 8))
           && pickPagingCarrier(m, ps, rec, focus)) {
           prio = 76;
           kind = 'consume';
@@ -676,9 +742,11 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
   if (bestIdx < 0) return false;
   const beforeUids = new Set([...ps.hand, ...(ps.temp || [])].filter((p) => p?.kind === 'item').map((p) => p.uid));
   if (!tryAction(() => ps.buy(bestIdx))) return false;
-  if ((bestKind === 'sell_recruit' || bestKind === 'coin_pair') && bestCarrier) {
+  if ((bestKind === 'sell_recruit' || bestKind === 'coin_pair' || bestKind === 'bond_emblem') && bestCarrier) {
     const newItem = [...ps.hand, ...(ps.temp || [])].find((p) => p?.kind === 'item' && !beforeUids.has(p.uid));
     if (newItem) prtsEquip(m, ps, newItem, bestCarrier);
+  } else if (bestKind === 'projection') {
+    equipDoctorsProjection(m, ps);
   }
   useImmediateConsumables(m, ps, { takeOffers });
   return true;
@@ -1066,11 +1134,15 @@ function pickPagingCarrier(m, ps, itemRec, focus) {
   let best = null;
   let bestProb = -1;
 
+  const focusCapped = !!focus && (ps.layers?.[focus] || 0) >= BOND_LAYER_CAP;
   for (const piece of candidates) {
     const free = hasFreeEquipSlot(m, ps, piece, itemRec);
     if (!free && !consume) continue;
     const bonds = pieceBonds(gd, piece, m.rules).filter((b) => b !== 'emptyShip');
     if (!bonds.length) continue;
+    const pieceRec = gd.chess(piece.id);
+    const pieceRole = pieceRec ? classifyEngineRole(gd, pieceRec) : null;
+    const isValuablePiece = hasUncappedConverter(m, ps, gd, pieceRec) || !!pieceRole?.isCopyPrepFin;
     let totalWeight = 0;
     let usefulWeight = 0;
     for (const [id, entry] of m.pool?.entries || []) {
@@ -1079,17 +1151,24 @@ function pickPagingCarrier(m, ps, itemRec, focus) {
       const cb = gd.chess(id)?.bonds || [];
       if (!cb.some((b) => bonds.includes(b))) continue;
       totalWeight += entry.left;
-      const inFocus = focus && cb.includes(focus);
+      const inTarget = focusCapped
+        ? cb.some((b) => {
+          const l = ps.layers?.[b] || 0;
+          return l < BOND_LAYER_CAP && (ps.bonds?.[b]?.active || l >= 100);
+        })
+        : (focus && cb.includes(focus));
       const ownedCount = counts.get(base) || 0;
       const completesMerge = ownedCount + 1 >= (gd.mergeCount(base) || 3);
-      if (inFocus && (!ownedBases.has(base) || completesMerge)) {
+      if (inTarget && (!ownedBases.has(base) || completesMerge)) {
         usefulWeight += entry.left * (completesMerge ? 1.4 : 1.0);
       } else if (!focus && !ownedBases.has(base)) {
         usefulWeight += entry.left * 0.5;
       }
     }
     const pOne = totalWeight > 0 ? Math.min(1, usefulWeight / totalWeight) : 0;
-    const pOffer = 1 - (1 - pOne) ** 3 + (bonds.includes(focus) ? 0.05 : 0) + (free ? 0.02 : 0);
+    const activeTargetBonus = !focusCapped && bonds.includes(focus) ? 0.05 : 0;
+    const convBonus = focusCapped && isValuablePiece ? 0.08 : 0;
+    const pOffer = 1 - (1 - pOne) ** 3 + activeTargetBonus + convBonus + (free ? 0.02 : 0);
     if (pOffer > bestProb) {
       bestProb = pOffer;
       best = piece;
@@ -1102,8 +1181,8 @@ function pickMimicryCarrier(m, ps, itemRec, focus) {
   const gd = gdOf(m, ps);
   const counts = copyCountsMap(gd, ps);
   const forbidsDiy = itemForbidsDiy(itemRec);
-  const poolLeftOf = (base) => (typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool)?.left?.(base) ?? 0;
   const consume = typeof itemRec.kind === 'string' && itemRec.kind.startsWith('consume_on_equip');
+  const focusCapped = !!focus && (ps.layers?.[focus] || 0) >= BOND_LAYER_CAP;
 
   const pairs = ps.allChess()
     .filter((p) => {
@@ -1114,12 +1193,15 @@ function pickMimicryCarrier(m, ps, itemRec, focus) {
       const base = gd.baseIdOf(p.id);
       const need = gd.mergeCount(base) || 3;
       const tier = gd.tierOf(p.id) || 1;
-      return tier >= 4 && (counts.get(base) || 0) + 1 >= need && poolLeftOf(base) > 0;
+      return (tier >= 4 || classifyEngineRole(gd, rec).isConverter) && (counts.get(base) || 0) + 1 >= need;
     })
     .sort((a, b) => {
-      const aFocus = (gd.chess(a.id)?.bonds || []).includes(focus) ? 1 : 0;
-      const bFocus = (gd.chess(b.id)?.bonds || []).includes(focus) ? 1 : 0;
-      return bFocus - aFocus
+      const aConv = hasUncappedConverter(m, ps, gd, gd.chess(a.id)) ? 1 : 0;
+      const bConv = hasUncappedConverter(m, ps, gd, gd.chess(b.id)) ? 1 : 0;
+      const aFocus = !focusCapped && (gd.chess(a.id)?.bonds || []).includes(focus) ? 1 : 0;
+      const bFocus = !focusCapped && (gd.chess(b.id)?.bonds || []).includes(focus) ? 1 : 0;
+      return bConv - aConv
+        || bFocus - aFocus
         || (gd.tierOf(b.id) || 0) - (gd.tierOf(a.id) || 0)
         || a.uid - b.uid;
     });
@@ -1208,7 +1290,6 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
   const seconds = prtsSecondList(st);
   const bankReserve = fundsReserveOf(m, ps);
   const counts = copyCountsMap(gd, ps);
-  const poolLeftOf = (base) => (typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool)?.left?.(base) ?? 0;
 
   const morphCount = countOwnedMorphs(gd, ps);
   const hasMorph = morphCount > 0;
@@ -1250,16 +1331,18 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
       && needsAnotherEmblem(rec.giveBondId)
       && ps.funds - price >= Math.max(bankReserve, 4)) {
       priority = 86;
-    } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
-      const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
-        && (gd.tierOf(p.id) || 1) >= (m.round >= 11 ? 4 : 5)
-        && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
+    } else if ((effKey === 'equip_round_start_upgrade_char' && !noLaterRound(m, gd)) || effKey === 'use_equip_upgrade_char') {
+      const hasCarrier = hasProjectionCarrier(m, ps, gd, rec, m.round >= 11 ? 4 : 5);
       if (hasCarrier && ps.funds - price >= bankReserve) priority = 88;
     } else if (effKey === 'use_equip_reward_char_chess') {
-      const hasLivePair = ps.allChess().some((p) => !gd.isGolden(p.id)
-        && (gd.tierOf(p.id) || 1) >= 4
-        && (counts.get(gd.baseIdOf(p.id)) || 0) + 1 >= (gd.mergeCount(gd.baseIdOf(p.id)) || 3)
-        && poolLeftOf(gd.baseIdOf(p.id)) > 0);
+      const hasLivePair = ps.allChess().some((p) => {
+        if (gd.isGolden(p.id)) return false;
+        const c = gd.chess(p.id);
+        if (!c || (itemForbidsDiy(rec) && chessIsDiy(c))) return false;
+        const base = gd.baseIdOf(p.id);
+        return ((gd.tierOf(p.id) || 1) >= 4 || classifyEngineRole(gd, c).isConverter)
+          && (counts.get(base) || 0) + 1 >= (gd.mergeCount(base) || 3);
+      });
       if (hasLivePair && ps.funds - price >= Math.max(bankReserve, 4)) priority = 84;
     } else if (itemBuff(rec, 'sell_char_count_gain_equip_owner_bond')
       && (m.round >= 8 || hasUnlockedEngine(m, ps, gd))
@@ -1268,7 +1351,7 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
       priority = 89;
     } else if ((findPartnerForOwnedCoinOnGain(m, ps, gd, slot.id)
       || (itemBuff(rec, 'equip_with_another_gain_coin_when_gain_char') && findCoinOnGainPairCarrier(m, ps, gd, rec)))
-      && m.round < (gd.hiddenRound ?? gd.bossRound ?? 15)
+      && m.round <= (gd.hiddenRound ?? gd.bossRound ?? 15)
       && ps.funds - price >= bankReserve) {
       priority = 87;
     } else if (effKey === 'use_equip_reward_char_chess_with_same_bond' && m.round <= (gd.hiddenRound ?? gd.bossRound ?? 15)
@@ -1420,11 +1503,9 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
 
     if (rec.canGiveBond && m.round >= 4 && (m.round < gd.bossRound || (m.round === gd.bossRound && hasOffFactionT6Diy))) {
       priority = 100;
-    } else if (effKey === 'equip_round_start_upgrade_char' || effKey === 'use_equip_upgrade_char') {
+    } else if ((effKey === 'equip_round_start_upgrade_char' && !noLaterRound(m, gd)) || effKey === 'use_equip_upgrade_char') {
       const minTier = m.round >= 11 ? 4 : 5;
-      const hasCarrier = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
-        && (gd.tierOf(p.id) || 1) >= minTier
-        && !(itemForbidsDiy(rec) && chessIsDiy(gd.chess(p.id))));
+      const hasCarrier = hasProjectionCarrier(m, ps, gd, rec, minTier);
       if (hasCarrier) priority = 88;
     } else if (rec.giveBondId && !rec.canGiveBond && m.round >= 5 && m.round <= gd.bossRound) {
       const hasBridgeReady = hasMorph || hasOffFactionT6Diy || hasFreeBondItem(gd, ps) || bandGrantsMorph(gd, ps.bandId) || hasHighThreshold;
@@ -1693,8 +1774,12 @@ function equipDoctorsProjection(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
-  const preBoss = m.round < gd.bossRound;
-  const engineBonus = (baseId) => (preBoss && PROJECTION_ENGINE_BASES.has(baseId) ? 20 : 0);
+  const keepConvBonus = !noLaterRound(m, gd);
+  const engineBonus = (baseId, rec) => {
+    if (!keepConvBonus) return 0;
+    if (PROJECTION_ENGINE_BASES.has(baseId) || hasUncappedConverter(m, ps, gd, rec)) return 20;
+    return 0;
+  };
   for (const item of [...ps.hand, ...(ps.temp || [])]) {
     if (!item || item.kind !== 'item') continue;
     const rec = gd.item(item.id);
@@ -1727,10 +1812,10 @@ function equipDoctorsProjection(m, ps) {
         const bBridge = (b.items || []).some((it) => gd.item(it.id)?.canGiveBond || gd.item(it.id)?.giveBondId) ? 1 : 0;
         const aScore = (gd.tierOf(a.id) || 0) * 10 + aDiy * 20 + aFocus * 6 + aBoard * 4
           + aFree * 40 - (!aFree && aBridge ? 80 : 0)
-          + engineBonus(aBase) + aPrior.dpsShare * 25 + aPrior.hcLift * 20;
+          + engineBonus(aBase, gd.chess(a.id)) + aPrior.dpsShare * 25 + aPrior.hcLift * 20;
         const bScore = (gd.tierOf(b.id) || 0) * 10 + bDiy * 20 + bFocus * 6 + bBoard * 4
           + bFree * 40 - (!bFree && bBridge ? 80 : 0)
-          + engineBonus(bBase) + bPrior.dpsShare * 25 + bPrior.hcLift * 20;
+          + engineBonus(bBase, gd.chess(b.id)) + bPrior.dpsShare * 25 + bPrior.hcLift * 20;
         return bScore - aScore || a.uid - b.uid;
       });
     if (candidates[0]) {
@@ -2156,14 +2241,16 @@ export function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = f
  * Buy the single best affordable Doctor's Projection or faItemMods combat item from the shop
  * for deployed boss carries, equipping it immediately. Returns true if a purchase succeeded.
  */
-export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true)) {
+export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true), { takeOffers = null } = {}) {
   if (!ps || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
   const reserve = isHidden ? 0 : fundsReserveOf(m, ps);
   const T = faRehearsalTicks(m) * TICK;
+  const counts = copyCountsMap(gd, ps);
   let bestSlot = -1;
   let bestPrio = 0;
+  let bestEmblemCarrier = null;
 
   ps.shop.slots.forEach((slot, idx) => {
     if (!slot || slot.sold || slot.kind !== 'item') return;
@@ -2177,11 +2264,32 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
     const minPromoTier = isHidden ? 3 : 4;
 
     let prio = 0;
+    let emblemCarrier = null;
     if (effKey === 'use_equip_upgrade_char') {
       const hasPromoTarget = [...ps.board.values()].some((p) => p?.kind === 'chess' && !gd.isGolden(p.id)
         && (gd.tierOf(p.id) || 1) >= minPromoTier
         && !(forbidsDiy && chessIsDiy(gd.chess(p.id))));
       if (hasPromoTarget) prio = 120 + (rec.tier || 1);
+    } else if (effKey === 'equip_round_start_upgrade_char' && !noLaterRound(m, gd)) {
+      if (hasProjectionCarrier(m, ps, gd, rec, minPromoTier)) prio = 115 + (rec.tier || 1);
+    } else if (effKey === 'use_equip_reward_char_chess' && isHidden) {
+      const hasHotPair = ps.allChess().some((p) => {
+        if (!p || p.kind !== 'chess' || gd.isGolden(p.id)) return false;
+        const c = gd.chess(p.id);
+        if (!c || (forbidsDiy && chessIsDiy(c))) return false;
+        const base = gd.baseIdOf(p.id);
+        const need = gd.mergeCount(base) || 3;
+        return ((gd.tierOf(p.id) || 1) >= 5 || classifyEngineRole(gd, c).isConverter)
+          && (counts.get(base) || 0) + 1 >= need;
+      });
+      if (hasHotPair) {
+        prio = 95;
+      } else if (ps.allChess().some((p) => p?.kind === 'chess' && hasFreeEquipSlot(m, ps, p, rec) && !(forbidsDiy && chessIsDiy(gd.chess(p.id))))) {
+        prio = 52;
+      }
+    } else if (m.round >= gd.bossRound && rec.giveBondId && !rec.canGiveBond) {
+      emblemCarrier = findBankedOrConvEmblemCarrier(m, ps, gd, rec);
+      if (emblemCarrier) prio = 92;
     } else if (faItemMods(rec) && !(drainPerSecond(rec) > 0 && !drainStackCarrier(m, ps, rec))) {
       const mergesItem = !!ps.completesItemMerge?.(slot.id);
       let bestDelta = 0;
@@ -2199,8 +2307,7 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
         (p) => p?.kind === 'chess' && hasFreeEquipSlot(m, ps, p, rec) && !(forbidsDiy && chessIsDiy(gd.chess(p.id))),
       );
       if (hasCarrierSlot) {
-        if (effKey === 'use_equip_reward_char_chess') prio = 52;
-        else if (effKey === 'use_equip_reward_special_goods_char_chess') prio = 50;
+        if (effKey === 'use_equip_reward_special_goods_char_chess') prio = 50;
         else if (effKey === 'use_equip_reward_char_chess_with_same_bond') prio = 48;
         else if (effKey === 'use_equip_reward_char_chess_bond_layer') prio = 46;
       }
@@ -2208,11 +2315,18 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
     if (prio > bestPrio) {
       bestPrio = prio;
       bestSlot = idx;
+      bestEmblemCarrier = emblemCarrier;
     }
   });
 
-  if (bestSlot < 0 || !tryAction(() => ps.buy(bestSlot))) return false;
-  if (isHidden) useImmediateConsumables(m, ps);
+  if (bestSlot < 0) return false;
+  const beforeItemUids = new Set([...ps.hand, ...(ps.temp || [])].filter((p) => p?.kind === 'item').map((p) => p.uid));
+  if (!tryAction(() => ps.buy(bestSlot))) return false;
+  if (bestEmblemCarrier) {
+    const newItem = [...ps.hand, ...(ps.temp || [])].find((p) => p?.kind === 'item' && !beforeItemUids.has(p.uid));
+    if (newItem) prtsEquip(m, ps, newItem, bestEmblemCarrier);
+  }
+  if (isHidden) useImmediateConsumables(m, ps, { takeOffers });
   equipHeldBossItems(m, ps, model, T);
   return true;
 }
@@ -2225,26 +2339,91 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
  * server/match/match/bossRounds.js:611, server/match/finalAssault.js:188-190, server/match/waves.js:223]. Its other
  * conditions (the layers, the team LP, the win) are known only after this prep, so they count as "can follow".
  */
+function wouldDropActiveBondTier(m, ps, gd, piece) {
+  const rec = gd.chess(piece.id);
+  if (!rec) return false;
+  const pBonds = pieceBonds(gd, piece, m.rules);
+  for (const b of pBonds) {
+    const bRec = gd.bond(b);
+    if (!bRec || bRec.countMode === 'BOARD_AND_DECK') continue;
+    const state = ps.bonds?.[b];
+    if (!state?.active) continue;
+    const tier = state.tier || 1;
+    const need = bRec.thresholds?.[tier - 1] ?? bRec.thresholds?.[0] ?? 1;
+    const remaining = [...ps.board.values()].filter((q) => q && q.kind === 'chess' && q.uid !== piece.uid);
+    const nextCounts = computeBonds(gd, remaining, m.rules);
+    if ((nextCounts[b]?.count ?? 0) < need) return true;
+  }
+  return false;
+}
+
+/**
+ * Liquidate pieces that have zero remaining value in the final round (Hidden Core) BEFORE the
+ * infinite spin runs, freeing gold, hand slots, and equipped items while keeping active Investor/deck
+ * bonds, converters, Saria-type copiers, DIY carriers, and active combat-bond members intact.
+ */
+export function liquidateHiddenRoundDeadPieces(m, ps) {
+  if (!ps) return 0;
+  const gd = gdOf(m, ps);
+  if (!isLastMatchRound(m, gd)) return 0;
+  let sold = 0;
+  const snapshot = ps.allChess().slice();
+  for (const p of snapshot) {
+    if (!p || p.kind !== 'chess' || !ps.find(p.uid)) continue;
+    const rec = gd.chess(p.id);
+    if (!rec || rec.diyFor) continue;
+    const tag = classifyEngineRole(gd, rec);
+    if (tag.isConverter || tag.isCopyPrepFin) continue;
+    const rawBonds = rec.bonds || [];
+    const keepsActiveDeckBond = rawBonds.some(
+      (b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active,
+    );
+    if (keepsActiveDeckBond) continue;
+    const inHand = ps.hand.some((x) => x?.uid === p.uid);
+    if (countFree(ps.hand) + (inHand ? 1 : 0) < (p.items?.length || 0)) continue;
+    if (!inHand && wouldDropActiveBondTier(m, ps, gd, p)) continue;
+
+    const inactiveDeckOnly = rawBonds.some(
+      (b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && !ps.bonds?.[b]?.active,
+    );
+    const traits = traitsOf(gd, rec);
+    const hasMetaDeadTrigger = traits.some(
+      (t) => (t.event === 'prepStart' || t.event === 'obtain') && t.kind !== 'none',
+    );
+    const hasPrepEnd = traits.some((t) => t.event === 'prepEnd' && t.kind !== 'none');
+    const hasBattleTrait = traits.some(
+      (t) => t.event === 'battle' && (t.kind === 'combat' || t.kind === 'scaling' || t.kind === 'battleStacks'),
+    );
+    const hasActiveCombatBond = rawBonds.some(
+      (b) => ps.bonds?.[b]?.active && gd.bond(b)?.countMode !== 'BOARD_AND_DECK',
+    );
+    const isDeadMetaOnly = hasMetaDeadTrigger && !hasPrepEnd && !hasBattleTrait && !hasActiveCombatBond;
+    const isDeadRole = tag.isRetrigger
+      || tag.isCopyPrepStart
+      || (tag.isEnginePrinter && !tag.isConverter)
+      || inactiveDeckOnly
+      || isDeadMetaOnly;
+    if (!isDeadRole) continue;
+    if (tryAction(() => ps.sell(p.uid))) sold++;
+  }
+  return sold;
+}
+
 export function noLaterRound(m, gd) {
-  if (m.round === gd.hiddenRound && m.round !== gd.bossRound) return true;
-  if (m.round !== gd.bossRound) return false;
-  const hiddenCanFollow = !!gd.hiddenRound
-    && !!m.hiddenBossId
-    && gd.hiddenCore.difficulties.includes(gd.difficulty);
-  return !hiddenCanFollow;
+  return isLastMatchRound(m, gd);
 }
 
 /**
  * R14 & R15 Boss / Hidden Core item hunt:
- * - On R14 (bossRound): preserve DIY pieces, elites, BOARD_AND_DECK members, and item carriers for R15,
+ * - On R14 (bossRound): preserve DIY pieces, elites, active BOARD_AND_DECK members, and item carriers for R15,
  *   while spending expiring R14 funds on faItemMods combat gear onto top carries.
  * - On R15 (hiddenRound): when sellBench is true (after rehearsal picks the final R15 lineup), sell all
- *   unfielded bench units except BOARD_AND_DECK members and item carriers, drop reserve to 0, and buy/equip
+ *   unfielded bench units except active BOARD_AND_DECK members and item carriers, drop reserve to 0, and buy/equip
  *   boss gear onto deployed carries.
  * The seat's custom tier 6 operators (customKeepUids) stay on the bench while a later round can still field them, and
  * are sold like any bench unit in the match's last round (noLaterRound).
  */
-export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, checkRefresh = null } = {}) {
+export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, checkRefresh = null, takeOffers = null } = {}) {
   const gd = gdOf(m, ps);
   const isBoss = m.round === gd.bossRound;
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
@@ -2258,7 +2437,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
       if (customKeep.has(p.uid)) continue;
       const c = gd.chess(p.id);
       if (!c) continue;
-      if ((c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK')) continue;
+      if ((c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active)) continue;
       if (!isHidden) {
         if (c.diyFor || gd.isGolden(p.id)) continue;
         if (isBoss && (gd.tierOf(p.id) || 0) >= 5) continue;
@@ -2274,7 +2453,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
         const c = gd.chess(p.id);
         if (!c || c.diyFor || gd.isGolden(p.id)) return false;
         if ((gd.tierOf(p.id) || 1) > 3 && c.attackKind !== 'none') return false;
-        return !(c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK');
+        return !(c.bonds || []).some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active);
       })
       .sort((a, b) => (gd.tierOf(a.id) || 1) - (gd.tierOf(b.id) || 1) || a.uid - b.uid);
     if (expendable[0]) tryAction(() => ps.sell(expendable[0].uid));
@@ -2283,7 +2462,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
   const reserve = isHidden ? 0 : fundsReserveOf(m, ps);
   const model = fieldModel(m, ps, true);
   const T = faRehearsalTicks(m) * TICK;
-  if (isHidden) useImmediateConsumables(m, ps);
+  if (isHidden) useImmediateConsumables(m, ps, { takeOffers });
   equipHeldBossItems(m, ps, model, T);
   let refreshes = 0;
   for (let guard = 0; guard < maxRefreshes + 24; guard++) {
@@ -2292,7 +2471,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
         && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
       if (mergeIdx >= 0 && tryAction(() => ps.buy(mergeIdx))) continue;
     }
-    if (buyOneBossGearOrProjection(m, ps, model)) continue;
+    if (buyOneBossGearOrProjection(m, ps, model, { takeOffers })) continue;
     if (refreshes >= maxRefreshes || freeSlot(ps.hand) < 0) break;
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (isHidden && cost > 0 && typeof checkRefresh === 'function'

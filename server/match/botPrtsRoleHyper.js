@@ -778,7 +778,8 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (round < 6 || round >= bossRound || (ps?.lp ?? 0) < minLp) return 0;
     const tag = info.roleTag;
     const wantConverterCopy = tag.isConverter && round >= 8 && !gd.isGolden?.(rec.id);
-    if (info.owned && !info.merges && !wantConverterCopy) return 0;
+    const wantCopyFinCopy = tag.isCopyPrepFin && info.hasPrinter && (info.copyFinCount || 0) < 2;
+    if (info.owned && !info.merges && !wantConverterCopy && !wantCopyFinCopy) return 0;
 
     const hasActiveEngine = hasActiveEngineBond(m, ps, gd);
     let bonus = 0;
@@ -881,11 +882,16 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       return { lockedPrev: false, lockBonus: hyperDelta > 0 ? 12 : 4 };
     }
 
-    const hardLock = layers >= 50
+    const hardLock = layers < 999 && (
+      layers >= 50
       || (ownedCount >= 4 && hyperDelta > 0)
-      || (round >= 10 && (layers >= 35 || (ownedCount >= 3 && (layers >= 20 || hyperDelta > 0))));
+      || (round >= 10 && (layers >= 35 || (ownedCount >= 3 && (layers >= 20 || hyperDelta > 0))))
+    );
     if (hardLock) {
       return { lockedPrev: true, lockBonus: 120 };
+    }
+    if (layers >= 999) {
+      return { lockedPrev: false, lockBonus: 0 };
     }
     if ((ownedCount >= 3 || layers >= 25) && hyperDelta > 0) {
       return { lockedPrev: false, lockBonus: 60 };

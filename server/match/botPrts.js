@@ -65,6 +65,7 @@ import {
 import {
   buyOneBossGearOrProjection,
   equipPrtsItemsFull,
+  liquidateHiddenRoundDeadPieces,
   prtsBossItemHunt,
   useImmediateConsumables,
 } from './botPrtsItems.js';
@@ -559,7 +560,12 @@ export const PRTS_ECONOMY = defineTactic({
             reason: 'Rolling remaining shop gold for boss-round gear and carry items.',
           });
           traceWhy(ctx, 'hiddenCore');
-          prtsBossItemHunt(m, ps, { sellBench: false, maxRefreshes: HIDDEN_CORE_SPEND_REFRESHES, checkRefresh: null });
+          prtsBossItemHunt(m, ps, {
+            sellBench: false,
+            maxRefreshes: HIDDEN_CORE_SPEND_REFRESHES,
+            checkRefresh: null,
+            takeOffers: () => prtsTakeOffers(m, ps),
+          });
           return;
         }
         prtsSpendDown(m, ps, { foresight: ctx.params?.foresight !== false });
@@ -606,6 +612,7 @@ function* prtsMainPassSteps(ctx, opts) {
   }
 
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+    liquidateHiddenRoundDeadPieces(m, ps);
     if (shouldRunNaturalInfinite(m, ps)) {
       useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
       prtsTakeOffers(m, ps);
@@ -738,7 +745,7 @@ export const PRTS_PLACEMENT = defineTactic({
     finishLayout(ctx) {
       const { match: m, player: ps } = ctx;
       ownHook('finishLayout', ctx, 'finish', () => {
-        prtsFinishLayout(m, ps);
+        prtsFinishLayout(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
         // playbook SP15: the funds the prep end would lose, spent once the layout stands (botPrtsEconomy.js
         // prtsLeftoverSpend); a merge it completes may put a reward in the temp row, which Ready refuses, so the temp
         // row and a hand slot are settled again as resolveTemp / freeHandSlot do

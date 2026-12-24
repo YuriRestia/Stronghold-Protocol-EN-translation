@@ -11,6 +11,7 @@
 // No operator is named here: every rule is read from those fields, so the reader covers custom and plugin operators.
 // Values are in funds. Numbers come from the data; the few weights of the bot's own judgement are labelled bot tuning.
 
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { pieceBonds } from './bondsMeta.js';
@@ -18,7 +19,7 @@ import { allianceRow } from './botPrtsAllianceTable.js';
 import { devourAlliance, devourFactors, devourLineReading, devourSetup, devourUnits } from './botPrtsDevour.js';
 import { gdOf, isBondBlocked, isPrtsSecond, prtsState } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
-import { engineBondIds, hasUnlockedEngine, prtsLpDanger } from './botPrtsRoles.js';
+import { engineBondIds, hasUnlockedEngine, isLastMatchRound, prtsLpDanger } from './botPrtsRoles.js';
 import { refundRolls, skillCycleFacts, skillUptimeGain } from './botPrtsSkillUptime.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 
@@ -108,10 +109,11 @@ export function readGarrison(gd, g, rec = null) {
   const stacks = (extra) => Object.assign(out, { kind: 'stacks', target: 'listed', bonds: ids(bs.bond) }, extra);
   switch (key) {
     case 'SERVER_ONCE_GOLD':
-      return Object.assign(out, { kind: 'funds', amount: num(bb.count) });
+      // addPendingFunds pays at the START of the next round (garrisons/meta.js:358-360)
+      return Object.assign(out, { kind: 'funds', amount: num(bb.count), pending: true });
     case 'SERVER_ONCE_GOLD_WITH_BOND_CONDITION':
-      // in the hand it pays only while one of bbStr.bond is active (garrisons/meta.js)
-      return Object.assign(out, { kind: 'funds', amount: num(bb.count), handIfActive: ids(bs.bond) });
+      // in the hand it pays only while one of bbStr.bond is active; also addPendingFunds (garrisons/meta.js:362-368)
+      return Object.assign(out, { kind: 'funds', amount: num(bb.count), pending: true, handIfActive: ids(bs.bond) });
     case 'SERVER_GAIN_FREE_REFRESH_COUNT':
       return Object.assign(out, { kind: 'refresh', amount: num(bb.count, 1) });
     case 'SERVER_ADD_BOND': {
@@ -362,6 +364,7 @@ function activeStackFundsValue(m, ps, ctx, bond, bondId, { joining = null, proje
   const gd = ctx?.gd || gdOf(m, ps);
   const anchor = stackFundAnchor(gd);
   const layers = ps.layers?.[bondId] ?? 0;
+  if (layers >= BOND_LAYER_CAP) return 0;
   let v = 0;
   for (const e of allianceEventEffects(gd)) {
     if (e.bond !== bondId) continue;
@@ -1186,8 +1189,23 @@ export function eventFunds(m, ps, ctx, rec, event, { depth = 0, fielded = false,
     if (t.inBoard && !fielded) continue;
     if (t.sameRow > 0) continue; // a same-row condition is not known before placement
     if (t.handIfActive && !fielded && !t.handIfActive.some((b) => ps.bonds?.[b]?.active)) continue;
-    const push = (kind, amount, funds, bond = null) => rewards.push({ on: event, kind, bond, amount, funds, trait: t.garrisonId });
-    if (t.kind === 'funds') push('funds', t.amount * times, t.amount * times);
+    const push = (kind, amount, funds, bond = null, extra = null) => rewards.push({
+      on: event,
+      kind,
+      bond,
+      amount,
+      funds,
+      trait: t.garrisonId,
+      ...(extra || {}),
+    });
+    if (t.kind === 'funds') {
+      const hasNextRound = !isLastMatchRound(m, gd);
+      if (t.pending && !hasNextRound) {
+        push('funds', 0, 0, null, { pending: true });
+      } else {
+        push('funds', t.amount * times, t.amount * times, null, t.pending ? { pending: true } : null);
+      }
+    }
     else if (t.kind === 'refresh') {
       const n = t.amount * times;
       const funds = prtsEffectivePolicy(m, ps).valuesRefreshChainRewards(m, ps)
@@ -2248,6 +2266,9 @@ export function seatEngine(m, ps, ctx, { add = null } = {}) {
   const hasObtain = (id) => traitsOf(gd, gd.chess(id)).some((t) => t.event === 'obtain' && t.kind !== 'none' && t.kind !== 'trigger');
   const preferEconTarget = sources.length >= 2 && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
   const preferUnitTarget = preferEconTarget && hasUnlockedEngine(m, ps, gd);
+  const hasGoldenEconTarget = pieces.some(
+    (p) => gd.isGolden(p.id) && hasEconObtainTrait(gd, p.id) && !hasUnitObtainTrait(gd, p.id),
+  );
   const targets = pieces.filter((p) => hasObtain(p.id))
     .map((p) => ({
       ...p,
@@ -2257,13 +2278,13 @@ export function seatEngine(m, ps, ctx, { add = null } = {}) {
     }))
     .sort((a, b) => {
       if (preferUnitTarget) {
-        const au = a.unit && a.v > 0 ? 1 : 0;
-        const bu = b.unit && b.v > 0 ? 1 : 0;
+        const au = a.unit && a.v > 0 && (!hasGoldenEconTarget || gd.isGolden(a.id)) ? 1 : 0;
+        const bu = b.unit && b.v > 0 && (!hasGoldenEconTarget || gd.isGolden(b.id)) ? 1 : 0;
         if (bu !== au) return bu - au;
       }
       if (preferEconTarget) {
-        const ae = a.econ && a.v > 0 ? 1 : 0;
-        const be = b.econ && b.v > 0 ? 1 : 0;
+        const ae = a.econ && a.v > 0 && !(hasGoldenEconTarget && a.unit && !gd.isGolden(a.id)) ? 1 : 0;
+        const be = b.econ && b.v > 0 && !(hasGoldenEconTarget && b.unit && !gd.isGolden(b.id)) ? 1 : 0;
         if (be !== ae) return be - ae;
       }
       return (b.v - a.v) || (a.uid - b.uid);

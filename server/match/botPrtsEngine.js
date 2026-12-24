@@ -40,6 +40,7 @@ import {
   INVESTOR_BOND,
   isCustomKeepId,
   isInfiniteViableSeed,
+  isLastMatchRound,
   MIRA_BOND,
   MOUNTAIN_BASE,
   saleLockedUids,
@@ -421,8 +422,22 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
     && (investActive || visiActive || swire304Count >= 2)
     && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip'))
     && !ownedBases.has(ASTGENNE_BASE);
+  const sariaCount = ps.allChess().filter((q) => {
+    const r = q?.kind === 'chess' ? gd.chess(q.id) : null;
+    return !!r && classifyEngineRole(gd, r).isCopyPrepFin;
+  }).length;
+  const hasUncappedConv = ps.allChess().some((q) => {
+    const r = q?.kind === 'chess' ? gd.chess(q.id) : null;
+    if (!r || !classifyEngineRole(gd, r).isConverter) return false;
+    return converterTargetBonds(gd, r).some(
+      (cb) => !isBondBlocked(m, gd, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP,
+    );
+  });
+  const wantCopyFin = m.round >= 7
+    && (hasPrinter || hasUncappedConv)
+    && sariaCount < (hasUnlockedEngine(m, ps, gd) ? 2 : 1);
   if (!needInvest && !needMountain && !needVisi && !needVisiFarm && !needMira
-    && !wantSwireBank && !wantDusk && !wantAstgenne && convTargetBonds.size === 0) return false;
+    && !wantSwireBank && !wantDusk && !wantAstgenne && !wantCopyFin && convTargetBonds.size === 0) return false;
 
   const focus = prtsState(ps).focus ?? null;
   let bestIdx = -1;
@@ -434,10 +449,11 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
     const merges = !!ps.completesChessMerge?.(slot.id);
     const isExtra501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && m.round >= 6
       && (ex501Count < 2 || merges);
-    const isSwireExtra = base === SWIRE_ALTER_BASE && wantSwireBank;
-    if (ownedBases.has(base) && !isExtra501 && !isSwireExtra) return;
     const rec = gd.chess(slot.id);
     if (!rec) return;
+    const isSwireExtra = base === SWIRE_ALTER_BASE && wantSwireBank;
+    const isCopyFinExtra = wantCopyFin && classifyEngineRole(gd, rec).isCopyPrepFin;
+    if (ownedBases.has(base) && !isExtra501 && !isSwireExtra && !isCopyFinExtra) return;
     const bonds = rec.bonds || [];
     const price = ps.priceOf(slot);
     const invTh = gd.bond('investShip')?.thresholds?.[0] ?? 3;
@@ -483,6 +499,9 @@ export function buyEngineBridgeUnit(m, ps, { reserve = 0, role = 'anchor' } = {}
       hits++;
     } else if (base === INES_BASE && needVisiFarm && !ownedBases.has(base)) {
       score = Math.max(score, 110);
+      hits++;
+    } else if (isCopyFinExtra) {
+      score = Math.max(score, sariaCount === 0 ? 128 : 116);
       hits++;
     } else if (base === SARIA_BASE && hasPrinter && !ownedBases.has(base) && m.round >= 7) {
       score = Math.max(score, 105);
@@ -664,19 +683,25 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     ? sellEntry
     : (Number.isFinite(sellEntry?.normal) ? sellEntry.normal : 1);
   let cashBack = 0;
+  let immediateCashBack = 0;
   for (const r of tv.rewards) {
     if (r.on === 'hold') continue;
+    let delta = 0;
     if (r.kind === 'funds' || r.kind === 'refresh') {
-      cashBack += r.funds;
+      delta = r.funds;
     } else if (isCoinGrantReward(gd, r)) {
-      cashBack += r.funds;
+      delta = r.funds;
     } else if (countUnitSell && (r.kind === 'unit' || r.kind === 'offer')) {
       const unitAmt = Math.max(0, r.amount || 1);
-      const val = r.kind === 'offer' ? unitAmt * unitSellVal : Math.min(Math.max(0, r.funds || 0), unitAmt * unitSellVal);
-      cashBack += val;
+      delta = r.kind === 'offer' ? unitAmt * unitSellVal : Math.min(Math.max(0, r.funds || 0), unitAmt * unitSellVal);
+    }
+    if (delta !== 0) {
+      cashBack += delta;
+      if (!r.pending) immediateCashBack += delta;
     }
   }
   const withinCashBack = cashBack >= basePrice - 1e-9;
+  const immediatelyCovered = immediateCashBack >= basePrice - 1e-9;
   if (cashNeutralOnly && !withinCashBack) return -1;
   const maxNetSpend = profitOnly ? 0 : desigPolicy.maxCycleNetSpend(m, ps, gd);
   const deckBonds = maxNetSpend > 0 ? deckCountingBonds(gd) : [];
@@ -694,12 +719,29 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   );
   const preUnlockPrinterRamp = hasOwnedRoundGain && !hasUnlockedEngine(m, ps, gd);
   const bossConvCashOut = m.round >= gd.bossRound && canFieldActiveConverter(gd, ps);
+  const isFinalRound = m.round >= (gd.hiddenRound ?? gd.bossRound);
+  const hasOfferReward = !profitOnly && tv.rewards.some((r) => r.on !== 'hold' && r.kind === 'offer');
+  const offerCashOutOk = hasOfferReward
+    && hasUnlockedEngine(m, ps, gd)
+    && bossConvCashOut
+    && basePrice - cashBack <= 1 + 1e-9
+    && ps.funds - price >= Math.max(reserve, 2);
   const highYieldLayers = profitOnly ? 0 : obtainHighYieldLayers(m, ps, gd, rec, invMul);
   const highYieldStackCycleOk = !profitOnly
-    && highYieldLayers >= 10
-    && basePrice - cashBack <= 1 + 1e-9
-    && ps.funds - price >= (bossConvCashOut ? reserve : (reserve + 5))
-    && hasUnlockedEngine(m, ps, gd);
+    && hasUnlockedEngine(m, ps, gd)
+    && (
+      offerCashOutOk
+      || (highYieldLayers >= 10
+        && basePrice - cashBack <= 1 + 1e-9
+        && ps.funds - price >= (bossConvCashOut ? reserve : (reserve + 5)))
+      || (highYieldLayers >= 24
+        && basePrice - cashBack <= 2 + 1e-9
+        && ps.funds - price >= (bossConvCashOut ? Math.max(reserve, 2) : (reserve + 5)))
+      || (isFinalRound
+        && highYieldLayers >= 48
+        && basePrice - cashBack <= 3 + 1e-9
+        && ps.funds - price >= Math.max(reserve, 2))
+    );
   const minLeftFunds = bossConvCashOut
     ? reserve
     : (feedsClosingBond ? (reserve + 1) : (preUnlockPrinterRamp ? (reserve + 3) : (reserve + 5)));
@@ -717,7 +759,9 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     return -1;
   }
   const momentum = profitOnly ? 0 : desigPolicy.cycleMomentumBonus(m, ps, gd);
-  const highYieldBonus = highYieldStackCycleOk ? Math.min(1.8, highYieldLayers * 0.06) : 0;
+  const highYieldBonus = highYieldStackCycleOk
+    ? Math.max(offerCashOutOk ? 0.6 : 0, Math.min(2.4, highYieldLayers * 0.06))
+    : 0;
   const cheapBonus = Math.max(
     cheapNetSpendOk ? desigPolicy.cheapStackCycleBonus(m, ps, gd) : 0,
     highYieldBonus,
@@ -727,9 +771,13 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     return -1;
   }
   if (profitOnly && !(cashBack > basePrice + 1e-9)) return -1;
-  const requiredReserve = withinCashBack
+  let requiredReserve = withinCashBack
     ? 0
     : (bossConvCashOut ? reserve : ((cheapNetSpendOk || highYieldStackCycleOk) ? reserve + 1 : reserve));
+  if (withinCashBack && !immediatelyCovered) {
+    // Pending next-round gold (SERVER_ONCE_GOLD) must not drain live rolling cash below 2g.
+    requiredReserve = Math.max(requiredReserve, Math.max(reserve, 2));
+  }
   if (price > ps.funds - requiredReserve) return -1;
   const cashPriority = (enforceCash && withinCashBack) ? 200 : 0;
   return 640 + cashPriority + Math.min(610, effVal * 60);
@@ -781,7 +829,7 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
       continue;
     }
     const clogBench = aggressiveResell && countFree(ps.hand) <= 2;
-    const needEngine = !profitOnly && !clogBench && (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
+    const needEngine = !profitOnly && !clogBench && m.round < gd.bossRound && (rec?.bonds || []).some((id) => ENGINE_BONDS.includes(id)
       && !isBondBlocked(m, gd, id)
       && !ps.bonds?.[id]?.active
       && (counts.get(b) || 0) <= 1);
@@ -902,19 +950,22 @@ export function* naturalInfiniteSteps(m, ps, {
       );
       const isKeyMeta = (gd.isGolden(q.id) && (gd.tierOf(q.id) || 1) >= 3 && !dupGolden) || !!rec.diyFor || locked.has(q.uid);
       const tag = classifyEngineRole(gd, rec);
+      const isFinal = isLastMatchRound(m, gd);
       const isNewEngineRole = !beforeBases.has(base) && (
-        tag.isEnginePrinter
-        || tag.isBattleStackDoubler
-        || tag.isRetrigger
-        || tag.isCopyPrepStart
-        || tag.isCopyPrepFin
+        tag.isCopyPrepFin
+        || (!isFinal && (
+          tag.isEnginePrinter
+          || tag.isBattleStackDoubler
+          || tag.isRetrigger
+          || tag.isCopyPrepStart
+        ))
       );
       const isConverterMergeCopy = tag.isConverter
         && !gd.isGolden(q.id)
         && !ps.allChess().some((x) => gd.baseIdOf(x.id) === base && gd.isGolden(x.id));
       const isSecondCopyFin = tag.isCopyPrepFin
         && ps.allChess().filter((x) => gd.baseIdOf(x.id) === base).length <= 2;
-      const isNewEngineBridge = !beforeBases.has(base) && (rec.bonds || []).some(
+      const isNewEngineBridge = !isFinal && !beforeBases.has(base) && (rec.bonds || []).some(
         (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
       );
       if (isKeyMeta || isNewEngineRole || isConverterMergeCopy || isSecondCopyFin || isNewEngineBridge || isMultiRetriggerUnitTarget(q.id)) {
@@ -1029,6 +1080,7 @@ export function* naturalInfiniteSteps(m, ps, {
       let hasGoldenDusk = false;
       let hasGoldenAstgenne = false;
       let sariaCount = 0;
+      let copyEndCount = 0;
       let hasConverter = false;
       let hasObtainOwned = false;
       let hasPrepStartTrigger = false;
@@ -1049,6 +1101,7 @@ export function* naturalInfiniteSteps(m, ps, {
         if (qb === DUSK_BASE && gd.isGolden(q.id)) hasGoldenDusk = true;
         if (qb === ASTGENNE_BASE && gd.isGolden(q.id)) hasGoldenAstgenne = true;
         if (qb === SARIA_BASE) sariaCount++;
+        if (qTag?.isCopyPrepFin) copyEndCount++;
         if (qTag?.isConverter) {
           hasConverter = true;
           for (const cb of converterTargetBonds(gd, qRec)) {
@@ -1089,6 +1142,32 @@ export function* naturalInfiniteSteps(m, ps, {
           const qRec = gd.chess(q.id);
           for (const cb of qRec?.bonds || []) {
             if (ownedConvByBond.has(cb)) ownedConvByBond.set(cb, ownedConvByBond.get(cb) + 1);
+          }
+        }
+      }
+      if (m.round >= gd.bossRound) {
+        for (const bid of gd.bondIds || []) {
+          if (ENGINE_BONDS.includes(bid) || isBondBlocked(m, gd, bid)) continue;
+          if (ps.bonds?.[bid]?.active) continue;
+          const layers = ps.layers?.[bid] || 0;
+          if (layers >= 100 && layers < BOND_LAYER_CAP && (gd.bond(bid)?.thresholds?.[0] ?? 99) <= 3) {
+            if (!convTargetBonds.has(bid)) {
+              convTargetBonds.add(bid);
+              ownedConvByBond.set(bid, 0);
+            }
+          }
+        }
+        if (convTargetBonds.size > 0) {
+          for (const cb of convTargetBonds) ownedConvByBond.set(cb, 0);
+          const recount = new Set();
+          for (const q of ps.allChess()) {
+            const qb = gd.baseIdOf(q.id);
+            if (recount.has(qb)) continue;
+            recount.add(qb);
+            const qRec = gd.chess(q.id);
+            for (const cb of qRec?.bonds || []) {
+              if (ownedConvByBond.has(cb)) ownedConvByBond.set(cb, ownedConvByBond.get(cb) + 1);
+            }
           }
         }
       }
@@ -1155,7 +1234,8 @@ export function* naturalInfiniteSteps(m, ps, {
         const wantsRetrigger = !isFinalRound && huntExtras && !ownedBases.has(base) && retriggerBases.has(base) && (hasObtainOwned || investActive);
         const wantsUnitTarget = !isFinalRound && hasMultiRetrigger && hasUnitObtainTrait(gd, slot.id) && !goldenBases.has(base);
         const wantsCopyStart = !isFinalRound && huntExtras && !ownedBases.has(base) && copyPrepStartBases.has(base) && hasPrepStartTrigger;
-        const wantsCopyEnd = huntExtras && !ownedBases.has(base) && copyPrepEndBases.has(base) && hasPrinter;
+        const wantsCopyEnd = huntExtras && copyPrepEndBases.has(base) && (hasPrinter || hasConverter)
+          && copyEndCount < (unlockedNow || isBossRound ? 2 : 1);
         const isQualifiedPrinter = roleTag.isEnginePrinter && (
           roleTag.isConverter
             ? converterTargetBonds(gd, rec).some((cb) => !isBondBlocked(m, gd, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP)
@@ -1169,12 +1249,15 @@ export function* naturalInfiniteSteps(m, ps, {
               return (ps.layers?.[bondId] ?? ps.bonds?.[bondId]?.layers ?? 0) < topMs;
             })
         );
-        const isPrinter = (!ownedBases.has(base) && (ENGINE_PRINTER_BASES.has(base) || isQualifiedPrinter))
+        const isPrinter = (!isBossRound && !ownedBases.has(base) && ENGINE_PRINTER_BASES.has(base))
+          || (!ownedBases.has(base) && isQualifiedPrinter)
           || wantsEx501 || wantsCiv || wantsSaria || wantsSwire || wantsMtn || wantsConverter
           || wantsRetrigger || wantsUnitTarget || wantsCopyStart || wantsCopyEnd;
-        const inactiveMatches = (rec.bonds || []).filter(
-          (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
-        );
+        const inactiveMatches = !isBossRound
+          ? (rec.bonds || []).filter(
+            (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
+          )
+          : [];
         const fillsBridge = !ownedBases.has(base) && inactiveMatches.length > 0;
         const completesBridge = fillsBridge && inactiveMatches.some(
           (b) => (ownedByBond.get(b) || 0) + 1 >= (gd.bond(b)?.thresholds?.[0] ?? 2),
@@ -1195,16 +1278,19 @@ export function* naturalInfiniteSteps(m, ps, {
         if (!merges && !isPrinter && !fillsBridge && !completesConvBond && !advancesConvBond) return;
         if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsUnitTarget && !completesConvBond && !advancesConvBond
           && (freeHandNow < 5 || ps.funds - price < reserve + 8)) return;
-        const convMinFunds = (wantsConverter && (unlockedNow || isBossRound)) || wantsUnitTarget ? (reserve + 1) : (reserve + 2);
-        if ((wantsConverter || wantsSaria || wantsUnitTarget || completesConvBond) && !merges && !completesBridge
+        const convMinFunds = (wantsConverter && (unlockedNow || isBossRound))
+          || wantsSaria || wantsCopyEnd || wantsUnitTarget
+          ? (reserve + 1)
+          : (reserve + 2);
+        if ((wantsConverter || wantsSaria || wantsCopyEnd || wantsUnitTarget || completesConvBond) && !merges && !completesBridge
           && (freeHandNow < 1 || ps.funds - price < convMinFunds)) return;
-        if (advancesConvBond && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsUnitTarget && !completesConvBond
+        if (advancesConvBond && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsCopyEnd && !wantsUnitTarget && !completesConvBond
           && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
         if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsUnitTarget && !wantsCopyStart && !wantsCopyEnd && !completesConvBond && !advancesConvBond
           && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
         const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsMtn ? 165 : 0) + (wantsUnitTarget ? 162 : 0) + (wantsEx501 ? 155 : 0)
           + (completesConvBond ? 156 : 0) + (advancesConvBond ? 136 : 0)
-          + (wantsRetrigger ? 158 : 0) + (wantsCopyStart ? 148 : 0) + (wantsCopyEnd ? 146 : 0)
+          + (wantsRetrigger ? 158 : 0) + (wantsCopyStart ? 148 : 0) + ((wantsCopyEnd || wantsSaria) ? 148 : 0)
           + (wantsSwire ? 145 : 0) + (base === ASTGENNE_BASE && wantAstgenne ? 150 : 0)
           + (base === DUSK_BASE && wantDusk ? 142 : 0)
           + (wantsGenericConv ? 140 : 0)

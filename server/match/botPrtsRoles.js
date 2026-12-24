@@ -5,6 +5,20 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 
+/**
+ * True when no later round of the match can follow the current round (Hidden Core, or a Final Assault
+ * whose match cannot open the Hidden Core). Mirrors `noLaterRound` in botPrtsItems.js with zero circular imports.
+ */
+export function isLastMatchRound(m, gd) {
+  if (!m || !gd) return false;
+  if (m.round === gd.hiddenRound && m.round !== gd.bossRound) return true;
+  if (m.round !== gd.bossRound) return false;
+  const hiddenCanFollow = !!gd.hiddenRound
+    && !!m.hiddenBossId
+    && !!gd.hiddenCore?.difficulties?.includes(gd.difficulty);
+  return !hiddenCanFollow;
+}
+
 export const EXECUTOR_ALTER_BASE = 'chess_char_5_01_a';
 export const CIVILIGHT_BASE = 'chess_char_4_25_a';
 export const SARIA_BASE = 'chess_char_5_11_a';

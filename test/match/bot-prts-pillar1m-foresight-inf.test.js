@@ -5,9 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { planProtected } from '../../server/match/aiEconomy.js';
-import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { buildContext, investorMultiplier, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
 import { buildPrtsRoundPlan } from '../../server/match/botPrtsMacro.js';
-import { buyInfiniteCycleItem } from '../../server/match/botPrtsItems.js';
+import { buyInfiniteCycleItem, liquidateHiddenRoundDeadPieces } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineFollowThrough, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
@@ -28,7 +28,7 @@ import {
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from '../../server/match/botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds, seatEngine } from '../../server/match/botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds, eventFunds, seatEngine, stackFunds } from '../../server/match/botPrtsTraits.js';
 import { frontOf } from '../../server/sim/dir.js';
 import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { isBlockerRec } from '../../server/match/botPrtsEconomy.js';
@@ -2351,5 +2351,147 @@ test('Pillar 1-m v20: buildPrtsRoundPlan + prtsEngineFollowThrough sells fresh g
     } finally {
       m.dispose();
     }
+  }
+});
+
+test('Pillar 1-m v21: seatEngine keeps golden *Swire ahead of 1-star Flametail, and golden *Flametail beats *Swire', () => {
+  const { m, gd, ps } = makeHyper(145, { round: 12, lp: 15, funds: 15, level: 5 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 111);
+    const swire = give(m, ps, 'chess_char_3_03_b', 'hand');
+    const ft1 = give(m, ps, 'chess_char_4_19_a', 'hand');
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+
+    const plan1 = seatEngine(m, ps, buildContext(m, ps));
+    assert.equal(plan1.targets[0]?.uid, swire.uid, `golden *Swire must beat 1-star Flametail (${ft1.uid}), got ${plan1.targets[0]?.id}`);
+
+    const ftGold = give(m, ps, 'chess_char_4_19_b', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    const plan2 = seatEngine(m, ps, buildContext(m, ps));
+    assert.equal(plan2.targets[0]?.uid, ftGold.uid, 'golden *Flametail must beat golden *Swire');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v21: stackFunds is 0 at 999L, investorMultiplier uses layers>=100, and SERVER_ONCE_GOLD is 0 on R15', () => {
+  const { m, gd, ps } = makeHyper(146, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    m.hiddenBossId = m.hiddenBossId || 'enemy_dummy';
+    setInvest(m, ps, 111);
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    assert.equal(investorMultiplier(ps), 3, 'investShip tier 1 with 111L must return 3x multiplier');
+
+    ps.layers.yanShip = 999;
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+    const ctx = buildContext(m, ps);
+    assert.equal(stackFunds(m, ps, ctx, 'yanShip'), 0, '999L-capped bond must return 0 stackFunds');
+
+    const exusiaiRec = gd.chess('chess_char_3_01_a');
+    const ev15 = eventFunds(m, ps, ctx, exusiaiRec, 'obtain');
+    const funds15 = ev15.rewards.filter((r) => r.kind === 'funds').reduce((s, r) => s + r.funds, 0);
+    assert.equal(funds15, 0, 'SERVER_ONCE_GOLD must return 0 funds on R15 (no next round)');
+
+    const sc = scoreCycleShopSlot(m, ps, gd, { kind: 'chess', id: 'chess_char_3_01_a', price: 3, basePrice: 3, sold: false }, 3, 0, false);
+    assert.equal(sc, -1, 'Exusiai must not pass as cash-positive cycle buy on R15');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v21: scoreCycleShopSlot accepts 3g +30L obtain stackers under 3x Investor without 150L Foresight', () => {
+  const { m, gd, ps } = makeHyper(147, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 400;
+    ps.layers.kjeragShip = 18;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 400 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+
+    const snowScore = scoreCycleShopSlot(m, ps, gd, { kind: 'chess', id: 'chess_char_3_11_a', price: 3, basePrice: 3, sold: false }, 3, 0, false);
+    assert.ok(snowScore > 0, `Snow Hunter (+30L under 3x Investor) must be cycleable at 12g on R15, got ${snowScore}`);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v21: buyInfiniteCycleItem buys Mimicry with poolLeft=0 and buys Projection for hand converter on R13', () => {
+  const { m, gd, ps } = makeHyper(148, { round: 13, lp: 15, funds: 12, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    give(m, ps, ASTGENNE_BASE, 'hand');
+    give(m, ps, ASTGENNE_BASE, 'hand');
+    const mimicId = 'chess_item_5_05_e_a';
+    const mimicPrice = gd.item(mimicId)?.price ?? 4;
+    ps.shop.slots = [
+      { kind: 'item', id: mimicId, price: mimicPrice, basePrice: mimicPrice, sold: false, frozen: false },
+    ];
+    const origPoolOf = ps.poolOf?.bind(ps);
+    ps.poolOf = (base) => (base === ASTGENNE_BASE ? { left: () => 0 } : origPoolOf?.(base));
+    const boughtMimic = buyInfiniteCycleItem(m, ps, { floor: 0, reserve: 0 });
+    assert.equal(boughtMimic, true, 'Mimicry must be bought even when poolLeft(base) === 0');
+    assert.equal(ps.shop.slots[0].sold, true);
+  } finally {
+    m.dispose();
+  }
+
+  const b = makeHyper(149, { round: 13, lp: 15, funds: 12, level: 6 });
+  try {
+    const { m: m2, gd: gd2, ps: ps2 } = b;
+    setInvest(m2, ps2, 111);
+    give(m2, ps2, ASTGENNE_BASE, 'hand');
+    const projId = 'chess_item_5_06_e_a';
+    const projPrice = gd2.item(projId)?.price ?? 5;
+    ps2.shop.slots = [
+      { kind: 'item', id: projId, price: projPrice, basePrice: projPrice, sold: false, frozen: false },
+    ];
+    const boughtProj = buyInfiniteCycleItem(m2, ps2, { floor: 0, reserve: 0 });
+    assert.equal(boughtProj, true, 'Doctor Projection must be bought during infinite cycle for non-golden converter in hand');
+    assert.equal(ps2.shop.slots[0].sold, true);
+  } finally {
+    b.m.dispose();
+  }
+});
+
+test('Pillar 1-m v21: liquidateHiddenRoundDeadPieces sells R15-dead pieces while keeping active Investor, converters, and Saria', () => {
+  const { m, gd, ps } = makeHyper(150, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    const inv1 = give(m, ps, 'chess_char_1_16_a', 'hand');
+    const inv2 = give(m, ps, 'chess_char_2_19_a', 'hand');
+    const inv3 = give(m, ps, 'chess_char_3_04_a', 'hand');
+    const suz = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+    const swire = give(m, ps, 'chess_char_3_03_b', 'hand');
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const saria = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+
+    const sold = liquidateHiddenRoundDeadPieces(m, ps);
+    assert.ok(sold >= 2, `expected R15-dead Suzuran + *Swire sold, got ${sold}`);
+    assert.equal(ps.find(suz.uid), null, 'Suzuran (retrigger only) must be sold before R15 spin');
+    assert.equal(ps.find(swire.uid), null, 'inactive *Swire must be sold before R15 spin');
+    assert.ok(ps.find(inv1.uid) && ps.find(inv2.uid) && ps.find(inv3.uid), 'active Investor bench members must stay for R15 spin');
+    assert.ok(ps.find(dusk.uid), 'converter *Dusk must stay');
+    assert.ok(ps.find(saria.uid), 'Saria (isCopyPrepFin) must stay');
+  } finally {
+    m.dispose();
   }
 });

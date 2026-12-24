@@ -849,7 +849,7 @@ export function foresightHasCycleHit(m, ps, { maxDepth = 4, reserve = 0, profitO
   if (!ps) return false;
   const gd = gdOf(m, ps);
   const inv = ps.bonds?.[INVESTOR_BOND];
-  const invMul = inv?.active ? (inv.tier >= 2 ? 3 : 2) : 1;
+  const invMul = inv?.active ? (inv.tier >= 2 || (ps.layers?.[INVESTOR_BOND] || 0) >= 100 ? 3 : 2) : 1;
   const shops = peekFutureShops(m, ps, maxDepth);
   if (!shops.length) return true;
 

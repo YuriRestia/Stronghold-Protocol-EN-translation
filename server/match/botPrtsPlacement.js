@@ -4457,11 +4457,11 @@ function fillUnusedDeploySlots(m, ps) {
  * The finishLayout owner's tweaks after the rehearsed layout: the Hidden Core's boss item hunt, else the benched
  * Investor members, unused deploy slots, the Lisa trigger and the hyper multiplier rig.
  */
-export function prtsFinishLayout(m, ps) {
+export function prtsFinishLayout(m, ps, { takeOffers = null } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-    prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
+    prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35, takeOffers });
     fillUnusedDeploySlots(m, ps);
     applyHyperMultiplierRig(m, ps);
     return;

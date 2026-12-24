@@ -241,7 +241,7 @@ function hasPairCopyOdds(m, ps, gd, base, copies, need) {
 export function investorMultiplier(ps) {
   const inv = ps.bonds?.investShip;
   if (!inv || !inv.active) return 1;
-  return inv.tier >= 2 ? 3 : 2;
+  return (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100) ? 3 : 2;
 }
 
 function isManiRec(gd, rec) {
@@ -279,6 +279,20 @@ function servesChosenOrNeeded(m, ps, ctx, pieceOrId, { needGain = null, blockers
       || econ.estGoldPerRound > 0
       || (econ.stackPerRound > 0 && [...econ.stackBonds].some((b) => ps.bonds?.[b]?.active));
     if (hasLiveEngine) return true;
+  } else {
+    const bossTag = classifyEngineRole(gd, rec);
+    if (bossTag.isConverter && converterTargetBonds(gd, rec).some(
+      (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
+    )) {
+      return true;
+    }
+    if (bossTag.isCopyPrepFin && ps.allChess().some((q) => {
+      const qr = q?.kind === 'chess' ? gd.chess(q.id) : null;
+      return !!qr && classifyEngineRole(gd, qr).isConverter
+        && converterTargetBonds(gd, qr).some((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
+    })) {
+      return true;
+    }
   }
 
   if (isPiece && engineLineupPoints(m, ps, ctx, piece) > 0) return true;
@@ -2798,6 +2812,7 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
         hasPrepStartTrigger = true;
       }
     }
+    const copyFinCount = ownedPieces.filter((q) => q?.kind === 'chess' && gd.baseIdOf(q.id) === base).length;
     const multiBonus = prtsDesignatedPolicy(m, ps).engineMultiplierBuyBonus(m, ps, gd, rec, {
       owned: ctx.owned.bases.has(base),
       merges: ownedCopies + 1 >= need,
@@ -2806,6 +2821,7 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
       hasInBattleEngineStacker,
       hasPrinter: hasOwnedPrinter,
       hasPrepStartTrigger,
+      copyFinCount,
     });
     s = sBeforeHyper + Math.max(legacyHyperBonus, multiBonus);
     if (m.round <= 8) s += econ.gainGoldNext * 3 + econ.gainFreeRefresh * 3 + econ.gainEquip * 4;
