@@ -13,6 +13,9 @@ import { Match } from '../../server/match/Match.js';
 import { VirtualScheduler } from '../../server/match/scheduler.js';
 import { getData } from '../../server/data.js';
 import { designatedPrtsRole, effectivePrtsRole } from '../../server/match/botPrtsRoles.js';
+import { prtsEngineState } from '../../server/match/botPrtsRetrigger.js';
+import { prtsJudgeOrder } from '../../server/match/botPrtsJudge.js';
+import { prtsAnchorsQuiet } from '../../server/match/botPrtsLeakSignal.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REC_DIR = path.join(HERE, 'records');
@@ -484,6 +487,58 @@ function runCheckpoint(cfg) {
 
   // Phase 2: disable historical battle sync and flip non-left seats to native PRTS.
   replayMode = false;
+  const labelOf = (id) => `${m.gd.isGolden(id) ? '*' : ''}${m.gd.chess(id)?.name || id}`;
+  const engHandoff = prtsEngineState(m, tps);
+  handoff.diag = {
+    board: [...tps.board.values()].filter((p) => p?.kind === 'chess').map((p) => ({ uid: p.uid, id: p.id, name: labelOf(p.id) })),
+    hand: (tps.hand || []).filter((p) => p?.kind === 'chess').map((p) => ({ uid: p.uid, id: p.id, name: labelOf(p.id) })),
+    engine: {
+      active: engHandoff.active,
+      lpDanger: engHandoff.lpDanger,
+      engine: engHandoff.engine ? labelOf(engHandoff.engine.id) : null,
+      retriggers: (engHandoff.retriggers || []).map((r) => labelOf(r.id)),
+    },
+    judgeOrder: prtsJudgeOrder(m, tps),
+    anchorsQuiet: prtsAnchorsQuiet(m, tps),
+    mates: (m.order || []).map((p) => {
+      const lr = m.lastResults?.get?.(p.playerId);
+      return {
+        seat: p.seat,
+        name: p.name,
+        alive: p.alive !== false,
+        lp: p.lp,
+        leakSig: p._botLeakSignal ?? null,
+        lastPerfect: lr?.perfect ?? null,
+        lastLeaks: Array.isArray(lr?.leaked) ? lr.leaked.filter((l) => l && l.counted !== false).length : 0,
+      };
+    }),
+  };
+
+  const diagSells = [];
+  const origSell = tps.sell.bind(tps);
+  tps.sell = (uid) => {
+    const loc = tps.find?.(uid);
+    const piece = loc?.piece || null;
+    const res = origSell(uid);
+    if (piece?.kind === 'chess' && res?.ok !== false && diagSells.length < 150) {
+      const rec = m.gd.chess(piece.id);
+      const base = m.gd.baseIdOf(piece.id);
+      const bonds = rec?.bonds || [];
+      const tier = m.gd.tierOf(piece.id) || 1;
+      const notable = tier >= 4
+        || m.gd.isGolden(piece.id)
+        || base === 'chess_char_5_10_a'
+        || base === 'chess_char_5_11_a'
+        || bonds.includes('yanShip')
+        || bonds.includes('investShip');
+      if (notable) {
+        const stackLine = (new Error().stack || '').split('\n').slice(2).find((l) => l.includes('botPrts'))?.trim() || 'other';
+        diagSells.push({ r: m.round, uid, id: piece.id, name: labelOf(piece.id), from: loc?.area || '?', caller: stackLine.slice(0, 120) });
+      }
+    }
+    return res;
+  };
+
   const prtsRounds = [];
   const recRoundMap = new Map((rec.rounds || []).map((r) => [r.r, r.seats?.[cfg.seat] || null]));
   const roundStats = new Map();
@@ -492,9 +547,22 @@ function runCheckpoint(cfg) {
     const ref = recRoundMap.get(r);
     const boardPieces = [...tps.board.values()]
       .filter((p) => p?.kind === 'chess')
-      .map((p) => `${m.gd.isGolden(p.id) ? '*' : ''}${m.gd.chess(p.id)?.name || p.id}`);
+      .map((p) => labelOf(p.id));
+    const handPieces = (tps.hand || [])
+      .filter((p) => p?.kind === 'chess')
+      .map((p) => labelOf(p.id));
+    const activeBonds = Object.entries(tps.bonds || {})
+      .filter(([, b]) => b?.active)
+      .map(([k, b]) => `${k}(c${b.count}/t${b.tier}/${tps.layers?.[k] || 0}L)`);
+    const eng = prtsEngineState(m, tps);
+    const mates = (m.order || []).map((p) => {
+      const sig = p._botLeakSignal?.round === m.round ? (p._botLeakSignal.leak ? 'sigL' : 'sig0') : 'nosig';
+      const pf = m.lastResults?.get?.(p.playerId)?.perfect ? 1 : 0;
+      return `${p.name}:lp${p.lp}/${p.alive !== false ? 'A' : 'D'}/${sig}/p${pf}`;
+    });
     const row = {
       round: r,
+      phase: m.phase,
       role: `${designatedPrtsRole(m, tps)}/${effectivePrtsRole(m, tps)}`,
       lp: tps.lp,
       level: tps.shop.level,
@@ -503,7 +571,18 @@ function runCheckpoint(cfg) {
       refreshes: tps.stats?.refreshes || 0,
       totalLayers: sumLayers(tps.layers),
       topBonds: topBonds(tps.layers, 5),
+      activeBonds,
       board: boardPieces,
+      hand: handPieces,
+      judge: prtsJudgeOrder(m, tps),
+      quiet: prtsAnchorsQuiet(m, tps),
+      eng: {
+        act: eng.active,
+        lpd: eng.lpDanger,
+        tgt: eng.engine ? labelOf(eng.engine.id) : null,
+        ret: (eng.retriggers || []).map((x) => labelOf(x.id)),
+      },
+      mates,
       human: ref ? { lp: ref.lp, level: ref.level, funds: ref.funds, totalLayers: ref.layers } : null,
     };
     roundStats.set(r, row);
@@ -519,10 +598,11 @@ function runCheckpoint(cfg) {
   m.loneHuman = false;
   readyBefore = -1;
 
-  let lastSettleRound = -1;
+  let lastSnapRound = -1;
   drive(() => {
-    if (m.phase === 'SETTLE' && m.round >= cfg.until && m.round !== lastSettleRound) {
-      lastSettleRound = m.round;
+    const isSnapPhase = m.phase === 'SETTLE' || m.phase === 'FINAL_ASSAULT' || m.phase === 'HIDDEN_CORE';
+    if (isSnapPhase && m.round >= cfg.until && m.round !== lastSnapRound) {
+      lastSnapRound = m.round;
       snapRound(m.round);
     }
     return summary != null;
@@ -559,6 +639,7 @@ function runCheckpoint(cfg) {
     cfg,
     handoff,
     prtsRounds,
+    diagSells,
     final: {
       totalLayers: finalLayers,
       perBond: Object.fromEntries(Object.entries(tps.layers || {}).filter(([, v]) => (Number(v) || 0) > 0)),
