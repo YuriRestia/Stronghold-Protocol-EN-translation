@@ -2096,7 +2096,7 @@ function grantStreamFunds(m, ps, ctx, t, { perRound, rounds, counter, spentRate 
       const merges = mergeable ? Math.floor((owned + x) / need) : 0;
       const mergeCopies = Math.max(0, Math.min(x, merges * need - owned));
       const member = isMember ? Math.min(1, x) : 0;
-      const useful = Math.min(x, mergeCopies + member);
+      const useful = counter > 0 ? x : Math.min(x, mergeCopies + member);
       out.funds += pmf * (useful * (price + search) + (x - useful) * sale * (1 + spentRate) + merges * reward + x * counter);
       out.units += pmf * x;
       out.useful += pmf * useful;

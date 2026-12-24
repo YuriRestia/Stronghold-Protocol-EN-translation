@@ -24,6 +24,7 @@ import {
 import {
   activeRefreshDiscountProb,
   ASTGENNE_BASE,
+  canFieldActiveConverter,
   CIVILIGHT_BASE,
   closingUnlockGap,
   deckCountingBonds,
@@ -535,11 +536,16 @@ export function buyMissingInvestorMember(m, ps, { reserve = 0 } = {}) {
  * engines spinning without aborting on 3-roll foresight dry patches.
  */
 export function isHotInfinitePaidRoll(m, ps, { fallback = null } = {}) {
+  const gd = gdOf(m, ps);
   const inv = ps?.bonds?.investShip;
   const hotInv = !!inv?.active && (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100);
   const hotVisi = !!ps?.bonds?.visiShip?.active && (ps.layers?.visiShip || 0) >= 150;
   const hotMira = !!ps?.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 100;
-  if (hotInv || hotVisi || hotMira) return true;
+  const preUnlockInvPrinter = !!inv?.active
+    && !!gd
+    && hasRoundGainPrinter(gd, ps, 'investShip')
+    && (ps.funds ?? 0) >= (gd.refreshPrice ?? 1) + 4;
+  if (hotInv || hotVisi || hotMira || preUnlockInvPrinter) return true;
   return typeof fallback === 'function' ? !!fallback(m, ps) : true;
 }
 
@@ -651,7 +657,10 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     || tv.rewards.some((r) => r.on !== 'hold' && r.kind === 'stacks' && deckBonds.includes(r.bond))
   );
   const preUnlockPrinterRamp = hasOwnedRoundGain && !hasUnlockedEngine(m, ps, gd);
-  const minLeftFunds = feedsClosingBond ? (reserve + 1) : (preUnlockPrinterRamp ? (reserve + 3) : (reserve + 5));
+  const bossConvCashOut = m.round >= gd.bossRound && canFieldActiveConverter(gd, ps);
+  const minLeftFunds = bossConvCashOut
+    ? reserve
+    : (feedsClosingBond ? (reserve + 1) : (preUnlockPrinterRamp ? (reserve + 3) : (reserve + 5)));
   const cheapNetSpendOk = hasActiveEngineStackReward
     && basePrice - cashBack <= maxNetSpend + 1e-9
     && ps.funds - price >= minLeftFunds;
@@ -704,11 +713,20 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
   for (const q of pieces) {
     if (keepUids.has(q.uid) || saleLocked.has(q.uid)) continue;
     const isGolden = gd.isGolden(q.id);
-    if (isGolden) {
-      // Sell back cheap cycle-merged T1/T2 elites created from cheap-pair fodder once hand tightens.
-      if (!(cheapPairMode && (gd.tierOf(q.id) || 1) <= 2 && countFree(ps.hand) <= 3)) continue;
-    }
     const rec = gd.chess(q.id);
+    if (isGolden) {
+      const qTag = rec ? classifyEngineRole(gd, rec) : null;
+      const keepsDeckBond = (rec?.bonds || []).some((id) => gd.bond(id)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[id]?.active);
+      const tightHandLowGold = countFree(ps.hand) <= 1
+        && (gd.tierOf(q.id) || 1) <= 4
+        && !(q.items || []).length
+        && !rec?.diyFor
+        && !qTag?.isConverter
+        && !qTag?.isCopyPrepFin
+        && !keepsDeckBond;
+      // Sell back cheap cycle-merged T1/T2 elites once hand tightens, or expendable T<=4 elites at <=1 free slot.
+      if (!(cheapPairMode && (gd.tierOf(q.id) || 1) <= 2 && countFree(ps.hand) <= 3) && !tightHandLowGold) continue;
+    }
     const b = gd.baseIdOf(q.id);
     if (!isGolden && cheapPairMode && countFree(ps.hand) >= 4
       && gd.chessPrice(b) <= 2 && (counts.get(b) || 0) <= 2) {
@@ -1154,6 +1172,7 @@ export function* naturalInfiniteSteps(m, ps, {
     if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
       && (!needInvestFill || m.round >= 12)
       && (visiL >= 150 || invMul >= 3)
+      && (!visiOnlyNoInv || upPrice === 0)
       && ps.funds >= upPrice + midL6Spare + reserve
       && ps.funds - upPrice >= floor
       && prtsEffectivePolicy(m, ps).isLevelUpAllowed(m, ps)) {

@@ -55,6 +55,7 @@ import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
   canUseItemPiece,
+  equipPrtsItemsFull,
   readItemResults,
   scoreCombatShopItem,
   sustainNeedOf,
@@ -2776,6 +2777,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
     const v = unitStandAloneScore(m, ps, piece, ctx)
       + focusBonus
       + (isWantedConv ? 120 : 0)
+      + (pieceTag.isCopyPrepFin ? 120 : 0)
       + (helpsConvBond ? 95 : 0)
       + (gd.isGolden(piece.id) ? 500 : 0);
     if (v < worstScore) {
@@ -3131,10 +3133,30 @@ export function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps), chosenUids = 
   if (freeSlot(ps.hand) < 0) {
     useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
     if (freeSlot(ps.hand) >= 0) return true;
+    if (ps.hand.some((p) => p?.kind === 'item')) {
+      equipPrtsItemsFull(m, ps);
+      if (freeSlot(ps.hand) >= 0) return true;
+    }
   }
   const chosenSet = chosenUids ?? new Set(prtsChooseLineup(m, ps, ctx, { fast: true }).set.map((p) => p.uid));
   if (!sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, handOnly: true })) {
-    sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepEngine: false });
+    if (!sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepEngine: false })) {
+      if (!sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
+        keepPairs: false,
+        handOnly: true,
+        keepEngine: false,
+        allowPlanProtected: true,
+        allowBenchedGolden: false,
+      })) {
+        sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
+          keepPairs: false,
+          handOnly: true,
+          keepEngine: false,
+          allowPlanProtected: true,
+          allowBenchedGolden: true,
+        });
+      }
+    }
   }
   return freeSlot(ps.hand) >= 0;
 }

@@ -250,15 +250,13 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       && visiL >= 150
       && invL < 100
       && (!!gd?.leftoverKeptBands?.includes(ps?.bandId) || r >= 12);
+    if (visiOnlyNoInv && price > 0) {
+      return { allowed: false, allowFastL6: false, earlyReturn: -1 };
+    }
     let allowFastL6 = false;
     if (r >= 9 && r < bossRound) {
       if (investMissing && r <= 11 && !warmEngine) {
         allowFastL6 = false;
-      } else if (visiOnlyNoInv) {
-        if ((price <= 4 && ps.funds >= price + 6 + reserve)
-          || ((ps.lp >= 14 || unlocked) && ps.funds >= price + 18 + reserve)) {
-          allowFastL6 = true;
-        }
       } else if (r <= 11) {
         const l6Spare = (ctx.investActive && invL < 100) ? 16 : 8;
         if ((visiL >= 150 || invL >= 100 || warmEngine) && ps.lp >= 14 && ps.funds >= price + l6Spare + reserve) {
@@ -667,9 +665,13 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (round < 8 || round > lastRound || (ps?.lp ?? 0) < minLp) return 0;
 
     // Two-regime discipline: once any full infinite unlock is active, preserve rolling cash
-    // strictly for cash-neutral/profit units unless cash is overflowing (>= 25g pre-boss, >= 12g boss/hidden).
+    // strictly for cash-neutral/profit units unless overflowing (>= 25g pre-boss, >= 12g/4g R14, >= 0g R15).
     if (unlocked) {
-      const cashOutFloor = round >= bossRound ? 12 : 25;
+      const cashOutFloor = round >= lastRound
+        ? 0
+        : (round >= bossRound
+          ? (g.leftoverKeptBands?.includes(ps?.bandId) ? 12 : 4)
+          : 25);
       return (ps?.funds ?? 0) >= cashOutFloor ? 1 : 0;
     }
 

@@ -861,6 +861,12 @@ export function foresightHasCycleHit(m, ps, { maxDepth = 4, reserve = 0, profitO
       if (scoreCycleShopSlot(m, ps, gd, slot, invMul, neededReserve, profitOnly) > 0) {
         return true;
       }
+      if (!profitOnly && slot?.kind === 'chess' && ps.priceOf(slot) <= ps.funds - neededReserve) {
+        if (ps.completesChessMerge?.(slot.id)) return true;
+        const rec = gd.chess(slot.id);
+        const tag = rec ? classifyEngineRole(gd, rec) : null;
+        if (tag && (tag.isConverter || tag.isCopyPrepFin)) return true;
+      }
     }
   }
   return false;

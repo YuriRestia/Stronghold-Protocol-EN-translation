@@ -1926,6 +1926,8 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
         investActive,
         investMissing,
       });
+      if (l6Fast.earlyReturn !== null) return l6Fast.earlyReturn;
+      if (!l6Fast.allowed) return -1;
       let allowL6 = !!l6Fast.allowFastL6;
       if (!allowL6 && price <= 4 && ps.funds >= price + 3 + reserve && r >= 11) {
         allowL6 = true;

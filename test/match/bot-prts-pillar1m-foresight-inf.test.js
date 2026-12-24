@@ -24,7 +24,7 @@ import {
 } from '../../server/match/botPrtsRoles.js';
 import { classifyEngineRole, converterTargetBonds } from '../../server/match/botPrtsTraits.js';
 import { frontOf } from '../../server/sim/dir.js';
-import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
+import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { isBlockerRec } from '../../server/match/botPrtsEconomy.js';
 import { hitsFlyRec } from '../../server/match/botPrtsEconomy.js';
 import { give, legalTileFor, makeMatch } from './harness.js';
@@ -1030,7 +1030,7 @@ test('Pillar 1-m v7: pre-unlock inv=40 with Mountain allows -1g cycling and line
   }
 });
 
-test('Pillar 1-m v7: allowLevelSix guards visiShip>=150 without Investor while allowing invL>=100', () => {
+test('Pillar 1-m v8: allowLevelSix holds L5 on visiShip>=150 without Investor while allowing invL>=100', () => {
   const { m, ps } = makeHyper(107, { round: 12, lp: 12, funds: 16, level: 5 });
   try {
     const policy = new PrtsHyperPolicy();
@@ -1047,7 +1047,7 @@ test('Pillar 1-m v7: allowLevelSix guards visiShip>=150 without Investor while a
       investActive: false,
       investMissing: false,
     });
-    assert.equal(holdRes.allowFastL6, false, 'visiShip>=150 without Investor should not drain cash to L6 at price+8');
+    assert.deepEqual(holdRes, { allowed: false, allowFastL6: false, earlyReturn: -1 });
 
     const cheapRes = policy.allowLevelSix(m, ps, {
       r: 12,
@@ -1059,7 +1059,7 @@ test('Pillar 1-m v7: allowLevelSix guards visiShip>=150 without Investor while a
       investActive: false,
       investMissing: false,
     });
-    assert.equal(cheapRes.allowFastL6, true, 'cheap L6 upgrade (<=4g) allowed at funds>=price+6');
+    assert.deepEqual(cheapRes, { allowed: false, allowFastL6: false, earlyReturn: -1 });
 
     ps.funds = 26;
     const richRes = policy.allowLevelSix(m, ps, {
@@ -1072,7 +1072,7 @@ test('Pillar 1-m v7: allowLevelSix guards visiShip>=150 without Investor while a
       investActive: false,
       investMissing: false,
     });
-    assert.equal(richRes.allowFastL6, true, 'overflow funds>=price+18 allow L6 for visiOnlyNoInv');
+    assert.deepEqual(richRes, { allowed: false, allowFastL6: false, earlyReturn: -1 });
 
     ps.funds = 16;
     const invRes = policy.allowLevelSix(m, ps, {
@@ -1086,6 +1086,59 @@ test('Pillar 1-m v7: allowLevelSix guards visiShip>=150 without Investor while a
       investMissing: false,
     });
     assert.equal(invRes.allowFastL6, true, 'invL>=100 keeps normal L6 upgrade rule');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v8: makePrtsHandRoom Tier 4 sells benched non-DIY golden elite without breaking investShip', () => {
+  const { m, gd, ps } = makeHyper(108, { round: 12, lp: 15, funds: 20, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    const goldIds = [
+      'chess_char_1_01_a', 'chess_char_1_02_a', 'chess_char_1_03_a', 'chess_char_1_04_a',
+      'chess_char_1_05_a', 'chess_char_1_06_a', 'chess_char_1_07_a',
+    ].map((id) => gd.goldenIdOf(id));
+    const golds = goldIds.map((id) => give(m, ps, id, 'hand'));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 110;
+    }
+    assert.equal(freeSlot(ps.hand), -1, 'hand must start 10/10 full');
+    ps._advisorBought = { round: m.round, uids: new Set(golds.map((p) => p.uid)) };
+    const chosenUids = new Set(ps.allChess().map((p) => p.uid));
+    for (const g of golds) chosenUids.delete(g.uid);
+
+    const freed = makePrtsHandRoom(m, ps, undefined, chosenUids);
+    assert.equal(freed, true, 'Tier 4 must free 1 slot by selling a benched non-DIY golden elite');
+    assert.ok(freeSlot(ps.hand) >= 0, 'hand must now have a free slot');
+    assert.equal(ps.bonds?.investShip?.active, true, 'must never break active investShip');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v8: R15 cash-out drops maxCycleNetSpend floor to 0 and allows -1g converter fodder at funds=3', () => {
+  const { m, gd, ps } = makeHyper(109, { round: 15, lp: 15, funds: 2, level: 6 });
+  try {
+    const policy = new PrtsHyperPolicy();
+    setInvest(m, ps, 110);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a')); // Indigo -> arcaneShip
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 20 };
+
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 unlocked cash-out floor must be 0');
+    ps.funds = 3;
+    const t1Id = 'chess_char_1_01_a';
+    const price = gd.chessPrice(t1Id);
+    const slot = { kind: 'chess', id: t1Id, price, basePrice: price, sold: false, frozen: false };
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=3 must allow -1g fodder');
   } finally {
     m.dispose();
   }
