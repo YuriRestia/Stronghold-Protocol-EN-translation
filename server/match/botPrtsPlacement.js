@@ -59,7 +59,7 @@ import {
   prtsLpDanger,
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds } from './botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds, hasEconObtainTrait } from './botPrtsTraits.js';
 import {
   buildContext,
   hitsFlyRec,
@@ -950,7 +950,9 @@ function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
  */
 export function prtsPrepareTwoPicks(m, ps, job, limits) {
   const outcomes = () => (Array.isArray(job.outcomes) ? job.outcomes : limits.outcomes);
-  const isCombatAltPlan = (plan) => plan?.label?.k === 'combat' || plan?.label?.kind === 'combat';
+  const isCombatAltPlan = (plan) => plan?.label?.k === 'combat'
+    || plan?.label?.kind === 'combat'
+    || (plan?.label?.k === 'lineup' && plan?.label?.lu === 'combat');
   const pickOf = (order, { excludeCombat = false } = {}) => {
     const list = outcomes();
     if (!list.some(Boolean)) return null;
@@ -978,6 +980,27 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
       && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
     const rawOrder = (prtsJudgeOrder(m, ps) === 'hyper' || strongUniteCover) ? 'hyper' : 'anchor';
     if (rawOrder !== 'hyper') {
+      const canHoldMultiSourceEcon = !m?.isSolo
+        && !prtsLpDanger(m, ps)
+        && prtsHyperJudge(m) !== 'anchor'
+        && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
+      if (canHoldMultiSourceEcon) {
+        const engSt = prtsEngineState(m, ps);
+        const gd = gdOf(m, ps);
+        const hasMultiSourceEcon = !!(engSt?.active
+          && !engSt.lpDanger
+          && (engSt.plan?.sources?.length || 0) >= 2
+          && engSt.engine?.id
+          && hasEconObtainTrait(gd, engSt.engine.id));
+        if (hasMultiSourceEcon) {
+          const hPick = pickOf('hyper', { excludeCombat: true });
+          const curLp = ps.lp ?? 0;
+          if (hPick && curLp - lpLossAt(hPick.index) >= HYPER_WARM_MIN_LP && curLp - lpLossAt(hPick.index) > 0) {
+            ps._prtsAnchorFallback = false;
+            return hPick;
+          }
+        }
+      }
       ps._prtsAnchorFallback = false;
       return pickOf('anchor');
     }

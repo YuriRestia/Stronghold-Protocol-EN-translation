@@ -2209,6 +2209,18 @@ export function retriggerSources(m, ps, ctx, { add = null } = {}) {
  * obtainTriggerFunds. `add` (a chess id) is a buy to value: uid -1, and a copy that completes a merge stands for the
  * elite in place of the copies it merges. { sources, targets, fired, perRound, rounds, total } in funds.
  */
+export function hasEconObtainTrait(gd, chessId) {
+  if (!gd || !chessId) return false;
+  return traitsOf(gd, gd.chess(chessId)).some((t) => {
+    if (t.event !== 'obtain') return false;
+    if (t.kind === 'funds' || t.kind === 'refresh' || t.kind === 'unit') return true;
+    if (t.kind === 'item' && t.item) {
+      return (gd.item(t.item)?.buffs || []).some((b) => b?.key === 'equip_destory_gain_random_coin');
+    }
+    return false;
+  });
+}
+
 export function seatEngine(m, ps, ctx, { add = null } = {}) {
   const gd = ctx.gd;
   if (!add && ctx._seatEngine) return ctx._seatEngine;
@@ -2224,21 +2236,14 @@ export function seatEngine(m, ps, ctx, { add = null } = {}) {
     }
   }
   if (addId) pieces.push({ uid: -1, id: addId });
+  const sources = retriggerSources(m, ps, ctx, { add: addId });
   // every owned operator with an obtain reward is a target, one worth 0 now included (stacks on an alliance that is
   // off): any of them on the trigger tile beats an empty trigger (the top human Suzuran-strategy seats had one there
   // by round 3 in 19 of 22 seats, the coordinator's record dig 2026-12-19)
   const hasObtain = (id) => traitsOf(gd, gd.chess(id)).some((t) => t.event === 'obtain' && t.kind !== 'none' && t.kind !== 'trigger');
-  const hasEconObtain = (id) => traitsOf(gd, gd.chess(id)).some((t) => {
-    if (t.event !== 'obtain') return false;
-    if (t.kind === 'funds' || t.kind === 'refresh' || t.kind === 'unit') return true;
-    if (t.kind === 'item' && t.item) {
-      return (gd.item(t.item)?.buffs || []).some((b) => b?.key === 'equip_destory_gain_random_coin');
-    }
-    return false;
-  });
-  const preferEconTarget = prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
+  const preferEconTarget = sources.length >= 2 && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
   const targets = pieces.filter((p) => hasObtain(p.id))
-    .map((p) => ({ ...p, v: Math.max(0, obtainTriggerFunds(m, ps, ctx, gd.chess(p.id)).funds), econ: hasEconObtain(p.id) }))
+    .map((p) => ({ ...p, v: Math.max(0, obtainTriggerFunds(m, ps, ctx, gd.chess(p.id)).funds), econ: hasEconObtainTrait(gd, p.id) }))
     .sort((a, b) => {
       if (preferEconTarget) {
         const ae = a.econ && a.v > 0 ? 1 : 0;
@@ -2247,7 +2252,6 @@ export function seatEngine(m, ps, ctx, { add = null } = {}) {
       }
       return (b.v - a.v) || (a.uid - b.uid);
     });
-  const sources = retriggerSources(m, ps, ctx, { add: addId });
   const fired = [];
   const hits = new Map();
   for (const s of sources) {

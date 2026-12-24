@@ -1648,3 +1648,160 @@ test('Pillar 1-m v12: room-scaled converter bonus chooses 3 Yan (*Dusk + Swire A
     m.dispose();
   }
 });
+
+test('Pillar 1-m v13: 1-source band_justin + Suzuran does not trigger preferEconTarget or econPin', () => {
+  const { m, gd, ps } = makeHyper(122, { round: 11, lp: 17, funds: 15, level: 5 });
+  try {
+    ps.bandId = 'band_justin';
+    setInvest(m, ps, 35);
+    const swire = give(m, ps, 'chess_char_3_03_b', 'hand'); // *Swire (econ obtain, v=2)
+    const stacker = give(m, ps, 'chess_char_6_19_b', 'hand'); // non-econ obtain (v > 2 when alliance active)
+    const suz = give(m, ps, 'chess_char_5_10_a', 'hand'); // single Suzuran source
+    give(m, ps, 'chess_char_6_11_a', 'board', legalTileFor(m, ps, 'chess_char_6_11_a')); // Muelsyse T6
+    give(m, ps, 'chess_char_5_14_a', 'board', legalTileFor(m, ps, 'chess_char_5_14_a')); // SilverAsh Alter T5
+    give(m, ps, 'chess_char_4_10_a', 'board', legalTileFor(m, ps, 'chess_char_4_10_a')); // Aroma
+    give(m, ps, 'chess_char_3_21_b', 'board', legalTileFor(m, ps, 'chess_char_3_21_b')); // *Archetto
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, gd.goldenIdOf(MOUNTAIN_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(MOUNTAIN_BASE)));
+    give(m, ps, gd.goldenIdOf(SARIA_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(SARIA_BASE)));
+    give(m, ps, gd.goldenIdOf(SWIRE_ALTER_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(SWIRE_ALTER_BASE)));
+    ps.recompute();
+    ps.layers.investShip = 35;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 35 };
+    ps.layers.kjeragShip = 50;
+    ps.bonds.kjeragShip = { count: 3, active: true, tier: 1, layers: 50 };
+    ps.layers.kazimierzShip = 50;
+    ps.bonds.kazimierzShip = { count: 3, active: true, tier: 1, layers: 50 };
+    ps.layers.swiftShip = 50;
+    ps.bonds.swiftShip = { count: 3, active: true, tier: 1, layers: 50 };
+
+    const ctx = buildContext(m, ps);
+    const plan = seatEngine(m, ps, ctx);
+    assert.equal(plan.sources.length, 1, 'band_justin + 1x Suzuran should be exactly 1 retrigger source');
+    assert.equal(plan.targets[0]?.uid, stacker.uid, `1-source seat must not force econ target (${swire.uid}) ahead of higher-value stacker`);
+
+    ps.shop.level = 5;
+    const lineup = prtsChooseLineup(m, ps, ctx).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    assert.equal(uids.has(suz.uid) && uids.has(swire.uid), false, '1-source seat must not econPin *Swire + Suzuran onto full board');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v13: prtsPrepareTwoPicks excludes { k: lineup, lu: combat } from hyper pick', () => {
+  const { m, ps } = makeHyper(123, { round: 11, lp: 15, funds: 20, level: 5 });
+  try {
+    setInvest(m, ps, 65);
+    m.isSolo = false;
+    m.order[1].lp = 29;
+    m.order[2].lp = 19;
+    m.order[3].lp = 21;
+    m.lastResults = new Map([
+      [m.order[1].playerId, { perfect: true, leaked: [] }],
+      [m.order[2].playerId, { perfect: true, leaked: [] }],
+      [m.order[3].playerId, { perfect: true, leaked: [] }],
+    ]);
+    const hyperPlan = new Map();
+    hyperPlan.label = { k: 'default' };
+    const combatLineupAlt = new Map();
+    combatLineupAlt.label = { k: 'lineup', lu: 'combat' };
+    const mkOutcome = (leaks, gain, kills, time) => ({
+      kind: 'normal',
+      timeLimit: 60,
+      result: {
+        reason: 'cleared',
+        time,
+        synthetic: false,
+        perPlayer: {
+          [ps.playerId]: {
+            leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+            bossDamage: 0,
+            killed: kills,
+            deaths: 0,
+            layerGains: { investShip: gain },
+            down: [],
+            active: [],
+          },
+        },
+      },
+    });
+    const job = {
+      plans: [hyperPlan, combatLineupAlt],
+      best: hyperPlan,
+      outcomes: [
+        mkOutcome(4, 0, 10, 30),
+        mkOutcome(0, 0, 18, 25),
+      ],
+    };
+    prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+    assert.deepEqual(job.twoPicks(), { hyper: 0, anchor: 1 }, 'addAlt combat label must be excluded from hyper pick only');
+    assert.equal(job.fieldedIndex(), 0, 'hyper pick must keep default engine plan instead of { k: lineup, lu: combat }');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v13: prtsPrepareTwoPicks keeps LP-safe multi-source econ hyper pick when anchor mates forecast leaks', () => {
+  const mkOutcome = (pid, leaks, gain, kills, time) => ({
+    kind: 'normal',
+    timeLimit: 60,
+    result: {
+      reason: 'cleared',
+      time,
+      synthetic: false,
+      perPlayer: {
+        [pid]: {
+          leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+          bossDamage: 0,
+          killed: kills,
+          deaths: 0,
+          layerGains: { investShip: gain },
+          down: [],
+          active: [],
+        },
+      },
+    },
+  });
+
+  for (const [seed, leaks, expectIdx, msg] of [
+    [124, 4, 0, 'keep LP-safe multi-source econ hyper pick when LP stays >= HYPER_WARM_MIN_LP'],
+    [125, 6, 1, 'fall back to anchor when multi-source econ hyper pick would drop LP below HYPER_WARM_MIN_LP'],
+  ]) {
+    const { m, ps } = makeHyper(seed, { round: 12, lp: 15, funds: 20, level: 5 });
+    try {
+      ps.bandId = 'band_lisa';
+      setInvest(m, ps, 65);
+      give(m, ps, 'chess_char_3_03_b', 'hand'); // *Swire (econ obtain)
+      give(m, ps, 'chess_char_5_10_a', 'hand'); // Suzuran #1
+      give(m, ps, 'chess_char_5_10_a', 'hand'); // Suzuran #2
+      ps.recompute();
+      m.isSolo = false;
+      m.order[1].lp = 25;
+      m.order[2].lp = 20;
+      m.order[3].lp = 21;
+      // 2 anchor mates leaked so rawOrder is 'anchor' (not 'hyper' via strongUniteCover).
+      m.lastResults = new Map([
+        [m.order[1].playerId, { perfect: false, leaked: [{ counted: true }] }],
+        [m.order[2].playerId, { perfect: true, leaked: [] }],
+        [m.order[3].playerId, { perfect: false, leaked: [{ counted: true }] }],
+      ]);
+      const hyperPlan = new Map();
+      hyperPlan.label = { k: 'default' };
+      const combatLineupAlt = new Map();
+      combatLineupAlt.label = { k: 'lineup', lu: 'combat' };
+      const job = {
+        plans: [hyperPlan, combatLineupAlt],
+        best: hyperPlan,
+        outcomes: [
+          mkOutcome(ps.playerId, leaks, 0, 10, 30),
+          mkOutcome(ps.playerId, 0, 0, 18, 25),
+        ],
+      };
+      prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+      assert.equal(job.fieldedIndex(), expectIdx, msg);
+    } finally {
+      m.dispose();
+    }
+  }
+});

@@ -149,6 +149,7 @@ import {
   engineBuyValue,
   engineLineupPoints,
   engineTarget,
+  hasEconObtainTrait,
   itemWorthOnBoard,
   ownedSupplyMap,
   POINTS_PER_FUND,
@@ -2318,18 +2319,11 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       best = { ...best, set: nextSet, bench: nextBench };
     }
   }
-  // Pin an active cash/coin/unit re-trigger engine target + up to 2 re-triggers on Hyper seats
+  // Pin an active multi-source cash/coin/unit re-trigger engine target + up to 2 re-triggers on Hyper seats
   // so climbLineup cannot swap them out for high-tier splash units (combatAlt uses ignoreHyperRig: true).
-  if (!ignoreHyperRig && m.round < gd.bossRound && engSt?.active && !engSt.lpDanger) {
+  if (!ignoreHyperRig && m.round < gd.bossRound && engSt?.active && !engSt.lpDanger && (engSt.plan?.sources?.length || 0) >= 2) {
     const targetPiece = all.find((p) => p?.uid === engSt.engine?.uid);
-    const hasEconObtain = !!targetPiece && traitsOf(gd, gd.chess(targetPiece.id)).some((t) => {
-      if (t.event !== 'obtain') return false;
-      if (t.kind === 'funds' || t.kind === 'refresh' || t.kind === 'unit') return true;
-      if (t.kind === 'item' && t.item) {
-        return (gd.item(t.item)?.buffs || []).some((b) => b?.key === 'equip_destory_gain_random_coin');
-      }
-      return false;
-    });
+    const hasEconObtain = !!targetPiece && hasEconObtainTrait(gd, targetPiece.id);
     if (hasEconObtain) {
       const deckBonds = deckCountingBonds(gd);
       const econPin = [targetPiece];
