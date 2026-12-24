@@ -492,7 +492,7 @@ function runCheckpoint(cfg) {
     const ref = recRoundMap.get(r);
     const boardPieces = [...tps.board.values()]
       .filter((p) => p?.kind === 'chess')
-      .map((p) => `${gd.isGolden(p.id) ? '*' : ''}${gd.chess(p.id)?.name || p.id}`);
+      .map((p) => `${m.gd.isGolden(p.id) ? '*' : ''}${m.gd.chess(p.id)?.name || p.id}`);
     const row = {
       round: r,
       role: `${designatedPrtsRole(m, tps)}/${effectivePrtsRole(m, tps)}`,
