@@ -545,17 +545,19 @@ export const NEED_JOB_WORTH = 16;
 export const TRAIT_ANSWER_WORTH = 16;
 /** Jobs whose short need is a value term of a buy (heals: see the header above; control and support have no need). */
 const NEED_VALUE_JOBS = Object.freeze(['holds', 'deals', 'reaches']);
-/** Jobs whose short need the lineup keeps filled (reaches is already in unitStandAloneScore; deals ensures carries stay fielded). */
-const NEED_LINEUP_JOBS = Object.freeze(['holds', 'deals']);
+/** Jobs whose short need the lineup keeps filled (deals uses the bounded starved-only floor below; reaches is in unitStandAloneScore). */
+const NEED_LINEUP_JOBS = Object.freeze(['holds']);
 /**
- * Bot tuning (UV4 / J3 #3): lineup points per unit of deals deficit filled — kept below core alliance thresholds
- * (+40..+120) so carries beat excess tanks/healers without breaking chosen bonds.
+ * Bot tuning (UV4 / J3 #3): bounded lineup points per unit of deals filled only on R7+ starved boards so
+ * pure defenders-and-healers boards field a carry without double-counting DPS or breaking core bonds (+28..+140).
  */
-export const NEED_LINEUP_DEALS_WORTH = 12;
+export const NEED_LINEUP_DEALS_WORTH = 6;
+const NEED_LINEUP_DEALS_CAP = 8;
 /** Wave HP share at which DEF/RES armour matching starts adjusting operator deals (J3 #3). */
 const WAVE_ARMOUR_MIN_SHARE = 0.30;
-/** Fraction of needed deals below which a board is starved and deals-filling cards bypass full-board gate. */
-const DEALS_STARVED_RATIO = 0.45;
+/** Fraction of needed deals below which an R7+ board is starved and deals-filling cards bypass full-board gate. */
+const DEALS_STARVED_RATIO = 0.25;
+const DEALS_STARVED_MIN_ROUND = 7;
 /** Wave traits whose missing answer is a need (UV16; keys of botPrtsUnitProfile.js prtsWaveTraits). */
 const NEED_TRAITS = Object.freeze(['stealth', 'fly', 'unblockable']);
 /**
@@ -594,7 +596,7 @@ function bandDealsScale(gd, band) {
   }
   vals.sort((a, b) => a - b);
   const p90 = vals.length ? vals[Math.floor(vals.length * 0.9)] : 0;
-  const scale = p90 > 0 && p90 < 0.35 ? Math.min(3.5, 0.50 / p90) : 1;
+  const scale = p90 > 0 && p90 < 0.35 ? Math.min(2.5, 0.35 / p90) : 1;
   memo.set(band, scale);
   return scale;
 }
@@ -993,7 +995,9 @@ export function prtsNeedGain(m, ps, ctx, id) {
     points += TRAIT_ANSWER_WORTH * Math.min(c, t.deficit) / target;
     fills.push(k);
   }
-  const dealsStarved = nd.need.deals > 0 && nd.supply.deals < nd.need.deals * DEALS_STARVED_RATIO;
+  const dealsStarved = nd.round >= DEALS_STARVED_MIN_ROUND
+    && nd.need.deals > 0
+    && nd.supply.deals < nd.need.deals * DEALS_STARVED_RATIO;
   return {
     points,
     fills,
@@ -1004,23 +1008,27 @@ export function prtsNeedGain(m, ps, ctx, id) {
 
 /**
  * The lineup's share of the needs (only while a need of her fielded board is short): for holding, NEED_JOB_WORTH x the
- * set's holding up to its need (the ceiling, UV17); for deals, NEED_LINEUP_DEALS_WORTH x the set's deals up to its need;
- * for each unanswered wave trait, TRAIT_ANSWER_WORTH x the set's answer up to target over target. So a unit bought for a
- * short need is not left on the bench while that need is short; with every need enough this adds nothing. 0 without a table.
+ * set's holding up to its need (the ceiling, UV17); for deals, a bounded floor only on R7+ starved boards so normal boards
+ * never double-count DPS or break core bonds; for each unanswered wave trait, TRAIT_ANSWER_WORTH x the set's answer up to
+ * target over target. So a unit bought for a short need is not left on the bench while it is short; 0 without a table.
  */
 function needLineupPoints(m, ps, ctx, set) {
   const nd = ctx.needs;
   if (!nd) return 0;
   const shortJobs = NEED_LINEUP_JOBS.filter((k) => nd.grade[k] === 'short');
   const shortTraits = Object.keys(nd.traits).filter((k) => nd.traits[k].grade === 'short');
+  const dealsStarved = nd.round >= DEALS_STARVED_MIN_ROUND
+    && nd.grade.deals === 'short'
+    && nd.need.deals > 0
+    && nd.supply.deals < nd.need.deals * DEALS_STARVED_RATIO;
   // the grown need itself (not the fielded board's deficit), so a healer fielded for it is not benched once it covers it
   const bleeding = (nd.bleed?.extra || 0) > 0;
-  if (!shortJobs.length && !shortTraits.length && !bleeding) return 0;
+  if (!shortJobs.length && !shortTraits.length && !bleeding && !dealsStarved) return 0;
   const s = needSupplyOf(ctx.gd, ps, set, nd.round, (p) => allianceDamageMul(m, ps, ctx, p.id).mul, nd.armour);
   let v = 0;
-  for (const k of shortJobs) {
-    const worth = k === 'deals' ? NEED_LINEUP_DEALS_WORTH : NEED_JOB_WORTH;
-    v += worth * Math.min(s[k], nd.need[k]);
+  for (const k of shortJobs) v += NEED_JOB_WORTH * Math.min(s[k], nd.need[k]);
+  if (dealsStarved) {
+    v += Math.min(NEED_LINEUP_DEALS_CAP, NEED_LINEUP_DEALS_WORTH * Math.min(s.deals, nd.need.deals));
   }
   for (const k of shortTraits) {
     const target = nd.traits[k].target || ANSWERED_AT;

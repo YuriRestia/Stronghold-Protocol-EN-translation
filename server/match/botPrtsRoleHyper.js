@@ -833,14 +833,14 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   }
 
   /**
-   * Mild R4-R8 laneholder restraint while assembling engine; full multi-lane holding from R9+ (J3 #5).
+   * Mild R4-R7 laneholder restraint for healthy Hypers (lp >= 24) while assembling engine; full lanes on R8+ or hurt seats (J3 #5).
    * @param {any} _m
-   * @param {any} _ps
+   * @param {any} ps
    * @param {number} round
    * @returns {number}
    */
-  maxHoldsLanes(_m, _ps, round) {
-    return round >= 4 && round <= 8 ? 1 : Infinity;
+  maxHoldsLanes(_m, ps, round) {
+    return round >= 4 && round <= 7 && (ps?.lp ?? 0) >= 24 ? 1 : Infinity;
   }
 
   /** @returns {number} */

@@ -326,20 +326,30 @@ test('PRTS UV4 (J3 #3): Band 3 deals calibration lifts top carries above NEED_EQ
   const gTop = prtsNeedGain(empty.m, empty.ps, empty.ctx, top.c.chessId);
   assert.ok(gTop.fills.includes('deals'), `band 3 top dealer (${top.row.jobs.dealsRank}) should fill deals after calibration`);
   assert.ok(gTop.deals.own >= NEED_EQUAL, `calibrated deals ${gTop.deals.own} >= ${NEED_EQUAL}`);
-  // Check lineup selection prefers keeping a benched high-deals carry over an extra low-deals blocker when deals is short
+  // Check lineup selection prefers keeping a benched high-deals carry over a 3rd redundant low-deals blocker when deals is starved
   const ps = h.m.order[0];
-  Object.defineProperty(ps, 'deployCap', { value: 2, configurable: true });
+  Object.defineProperty(ps, 'deployCap', { value: 3, configurable: true });
   ps.board.clear();
   ps.hand.fill(null);
   const lowHolders = rowsWhere(gd, round, (c, r) => melee(c) && r.shelter === 0 && (r.jobs?.dealsRank || 0) < 0.04 && (r.jobs?.holds || 0) >= 0.4)
     .sort((a, b) => b.row.jobs.holds - a.row.jobs.holds);
-  assert.ok(lowHolders.length >= 2, 'expected 2 low-DPS blockers');
+  assert.ok(lowHolders.length >= 3, 'expected 3 low-DPS blockers');
   ps.board.set('0,0', { uid: 901, kind: 'chess', id: lowHolders[0].c.chessId, items: [] });
   ps.board.set('0,1', { uid: 902, kind: 'chess', id: lowHolders[1].c.chessId, items: [] });
-  ps.hand[0] = { uid: 903, kind: 'chess', id: top.c.chessId, items: [] };
+  ps.board.set('0,2', { uid: 903, kind: 'chess', id: lowHolders[2].c.chessId, items: [] });
+  ps.hand[0] = { uid: 904, kind: 'chess', id: top.c.chessId, items: [] };
   const m = Object.create(h.m, { round: { value: round }, wave: { value: null } });
   const chosen = prtsChooseLineup(m, ps);
-  assert.ok(chosen.set.some((p) => p.uid === 903), 'top band 3 carry should be fielded when board deals is short');
+  assert.ok(chosen.set.some((p) => p.uid === 904), 'top band 3 carry should replace a 3rd redundant blocker when board deals is starved');
+  // Non-starved board (supply.deals >= 0.25 * need.deals): off-plan deals candidate does not set role = true
+  const nonStarved = needsCtx(h, [top.c.chessId], round);
+  nonStarved.ctx.needs.supply.deals = nonStarved.ctx.needs.need.deals * 0.30;
+  nonStarved.ctx.needs.deficit.holds = 0;
+  nonStarved.ctx.needs.deficit.reaches = 0;
+  nonStarved.ctx.needs.traits = {};
+  nonStarved.ctx.owned.bases = new Set();
+  const gNonStarved = prtsNeedGain(nonStarved.m, nonStarved.ps, nonStarved.ctx, dealers[1].c.chessId);
+  assert.equal(gNonStarved.role, false, 'non-starved deals fill must not bypass full-board gate');
   h.m.dispose();
 });
 
@@ -395,14 +405,16 @@ test('PRTS UV4 (J3 #4): real anti-air uses v11 airDps and marksmen get air-prior
   h.m.dispose();
 });
 
-test('PRTS UV4 (J3 #5): PrtsRoleHyper restrains holds to 1 lane on R4-R8 while PrtsRoleBase holds all lanes', () => {
+test('PRTS UV4 (J3 #5): PrtsRoleHyper restrains holds to 1 lane on R4-R7 when healthy (lp >= 24) while PrtsRoleBase holds all lanes', () => {
   const base = new PrtsRoleBase();
   const hyper = new PrtsHyperPolicy();
-  assert.equal(base.maxHoldsLanes({}, {}, 5), Infinity);
-  assert.equal(base.maxHoldsLanes({}, {}, 10), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, {}, 3), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, {}, 4), 1);
-  assert.equal(hyper.maxHoldsLanes({}, {}, 8), 1);
-  assert.equal(hyper.maxHoldsLanes({}, {}, 9), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, {}, 12), Infinity);
+  assert.equal(base.maxHoldsLanes({}, { lp: 28 }, 5), Infinity);
+  assert.equal(base.maxHoldsLanes({}, { lp: 28 }, 10), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 3), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 4), 1);
+  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 7), 1);
+  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 8), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, { lp: 18 }, 6), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 9), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 12), Infinity);
 });
