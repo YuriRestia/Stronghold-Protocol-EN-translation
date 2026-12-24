@@ -79,6 +79,7 @@ import { ROOM_PASSWORD_RE } from '../../../shared/largeRoom.js';
 import { RegionPing } from '../ui/regionPicker.js';
 import { contentSet, retryContentSet } from '../content.js';
 import { ChallengesPlate } from '../ui/challenges.js';
+import { ChallengeEditorPlate } from '../ui/challengeEditor.js';
 import { DEFAULT_VERSION, lobbyVersion, offeredDifficulties, fallbackDifficulty, seasonOf, soloTimedOf, soloTimeMsgid, versionLabel } from '../versions.js';
 
 /** Official mode texts (activity_table act2autochess.modeDataDict), fallback when config.json is absent. */
@@ -1005,6 +1006,7 @@ export function LobbyScreen() {
         <${LoadoutButton} from="lobby" size="lg" class="hub-plate hub-plate--loadout lobby-loadout" label=${t('干员调配')} />
         <${AchievementPlate} onOpen=${() => setAchOpen(true)} />
         <${ChallengesPlate} />
+        <${ChallengeEditorPlate} />
       </aside>
       <div class="hub-entries-area">
         <${ModsPrefButton} class="hub-mods-pref" />

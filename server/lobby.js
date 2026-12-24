@@ -265,6 +265,7 @@ import { ruleOption } from '../shared/plugins/rules.js';
 import { msg, wireMessage } from '../shared/i18n.js';
 import { DEFAULT_VERSION } from '../shared/versions.js';
 import { DEFAULT_ROOM_BOT, FILL_PRESETS, isRoomBot } from '../shared/botProfiles.js';
+import { validateCustomChallenge } from '../shared/customChallenge.js';
 import { parseTestModeEnv, testModeGate, unrecognizedTestMode } from './testMode.js';
 
 export { CODE_ALPHABET };
@@ -487,6 +488,8 @@ export class Room {
      * opts.soloUnlimited. room.state omits the key unless this is true.
      */
     this.soloUnlimited = false;
+    /** (fork, YuriRestia#122) solo vanilla custom challenge definition, else null */
+    this.customChallenge = null;
     /** @type {string | null} */
     this.hostId = null;
     /** (fork) seats of the room: MAX_SEATS, or LARGE_ROOM_SEATS for a large room (shared/largeRoom.js), fixed at create */
@@ -678,6 +681,7 @@ export class Room {
       ...(this.test ? { test: true } : {}),
       // 「不限时」 (header): omitted unless on, so a default room.state stays identical
       ...(this.soloUnlimited === true ? { soloUnlimited: true } : {}),
+      ...(this.customChallenge ? { customChallenge: { id: this.customChallenge.id, rev: this.customChallenge.rev, name: this.customChallenge.name, description: this.customChallenge.description, start: this.customChallenge.start, endAt: this.customChallenge.endAt, goals: this.customChallenge.goals } } : {}),
     };
   }
 }
@@ -1215,7 +1219,20 @@ export class Lobby {
   // room.* handlers
   // ---------------------------------------------------------------------------------------------------
 
-  create(session, { mode, difficulty: asked, test, version: askedVersion, soloUnlimited, capacity, password, oneForAll } = {}) {
+  create(session, { mode, difficulty: asked, test, version: askedVersion, soloUnlimited, capacity, password, oneForAll, customChallenge } = {}) {
+    let challenge = null;
+    if (customChallenge != null) {
+      const checked = validateCustomChallenge(customChallenge, this.getData());
+      if (!checked.ok) return fail(ERR.BAD_MSG, `customChallenge: ${checked.error}`);
+      challenge = checked.challenge;
+      mode = 'solo';
+      askedVersion = DEFAULT_VERSION;
+      test = undefined;
+      capacity = undefined;
+      password = undefined;
+      oneForAll = undefined;
+      if (challenge.start.difficulty) asked = challenge.start.difficulty;
+    }
     // A test room exists only when the process switch allowed it. The check runs before the room is built.
     if (test === true && this.testEnabled !== true) return fail(ERR.TEST_DISABLED);
     // (fork) an 8-seat room (shared/largeRoom.js): co-op on the default version, only while the server allows them
@@ -1270,7 +1287,7 @@ export class Lobby {
     // before the creator leaves the old room (a refusal keeps them there), so a set that room alone holds counts as freed
     // (limits.maxSets), as when the room went first before M1
     let initial = this.baseContent(version);
-    const defaults = this.plugins?.defaults?.() || [];
+    const defaults = challenge ? [] : (this.plugins?.defaults?.() || []);
     if (defaults.length) {
       const r = this.resolveContent(null, defaults, {}, version, leaving ? cur.content : null);
       if ('error' in r) {
@@ -1283,6 +1300,7 @@ export class Lobby {
     this.unqueue(session);
     const room = new Room(code, mode, difficulty, this.now(), version);
     room.test = test === true;
+    room.customChallenge = challenge;
     if (large) { room.capacity = LARGE_ROOM_SEATS; room.seats = new Array(LARGE_ROOM_SEATS).fill(null); }
     // (fork) a Grand Alliance opens private: a password (the host's, else 4 random letters) until the host makes it public
     // (setLock on false, with the choice vanilla / modded); the browser lists it, locked
@@ -1424,6 +1442,7 @@ export class Lobby {
     if (!room) return fail(ERR.NOT_IN_ROOM);
     if (room.hostId !== session.playerId) return fail(ERR.NOT_HOST);
     if (room.match) return fail(ERR.ROOM_STARTED);
+    if (room.customChallenge?.start?.difficulty) return fail(ERR.CUSTOM_RULES, 'custom challenge locks difficulty');
     // the room's version offers it (header "Official versions": 第二期上半 / 第一期 have no 终极)
     if (!this.offered(room.version, room.mode).includes(difficulty)) return fail(ERR.BAD_TARGET, 'not a mode of this version');
     this.dropReplay(room, session.playerId);
@@ -1476,6 +1495,7 @@ export class Lobby {
     if (!room) return fail(ERR.NOT_IN_ROOM);
     if (room.hostId !== session.playerId) return fail(ERR.NOT_HOST);
     if (room.match) return fail(ERR.ROOM_STARTED);
+    if (room.customChallenge) return fail(ERR.CUSTOM_RULES, 'custom challenge enforces vanilla rules');
     const next = normalizeRules(rules, room.rules);
     // a vanilla room (it searches, is a public Grand Alliance, or has a stranger seated) plays the original game
     // (shared/rules.js); a room that searches as 'modded' may still change its rules
@@ -1521,6 +1541,7 @@ export class Lobby {
     if (!room) return fail(ERR.NOT_IN_ROOM);
     if (room.hostId !== session.playerId) return fail(ERR.NOT_HOST);
     if (room.match) return fail(ERR.ROOM_STARTED);
+    if (room.customChallenge) return fail(ERR.CUSTOM_RULES, 'custom challenge enforces vanilla content');
     if (room.versionVote) return fail(ERR.VERSION_VOTE);
     const ids = [...new Set(plugins.map((p) => p.id))];
     /** @type {Record<string, Record<string, unknown>>} */
@@ -2759,7 +2780,8 @@ export class Lobby {
         // 「AI 队友最后选择」 (GitHub #338): fixed for the match
         aiPicksLast: room.mode !== 'solo' && room.aiPicksLast === true,
         // lobby rules (Fish Edition): fixed for the match
-        lobbyRules: room.rules,
+        lobbyRules: room.customChallenge ? normalizeRules(null) : room.rules,
+        ...(room.customChallenge ? { customChallenge: room.customChallenge } : {}),
         // (fork, GitHub #107) the AI seats' bot profiles over SP_BOT_STRATEGY_SEATS; only when some seat has one
         ...roomBotSeats(room),
         seats,

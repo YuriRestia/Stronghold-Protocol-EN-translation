@@ -118,6 +118,7 @@ export function makeMatch(o = {}) {
     lobbyRules: o.lobbyRules,
     ...(o.largeRoom !== undefined ? { largeRoom: o.largeRoom } : {}),
     ...(o.oneForAll !== undefined ? { oneForAll: o.oneForAll } : {}),
+    ...(o.customChallenge !== undefined ? { customChallenge: o.customChallenge } : {}),
     ...(o.rerollLock !== undefined ? { rerollLock: o.rerollLock } : {}),
   });
   const m = h.m;

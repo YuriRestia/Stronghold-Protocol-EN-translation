@@ -9,6 +9,7 @@ import { PHASE, ERR } from '../../../shared/constants.js';
 import { FLOW_TICKER_PRIORITY, OK, fail } from './common.js';
 import { msg, playerParam } from '../../../shared/i18n.js';
 import { ruleOption } from '../../../shared/plugins/rules.js';
+import { enforceChallengeLoadout } from '../customChallenge.js';
 
 /** Intents a page sends by itself (a watcher's field switch, the unit-stat query): not an action by the player (AFK watch, #193). */
 const PASSIVE_TYPES = new Set(['g.watch', 'g.unitStats']);
@@ -105,6 +106,7 @@ export class MatchPlatform {
     this.guard(() => {
       const before = prep ? ps.allChess().map((owner) => ({ owner, loadout: ps.loadoutFor(ps.gd.chess(owner.id)) })) : [];
       if (!ps.setLoadout(loadout, ops, prep ? { merge: true } : undefined)) { res = fail(ERR.BAD_TARGET, 'loadout does not match the game data'); return; }
+      if (this.customChallenge) enforceChallengeLoadout(ps, this.customChallenge);
       if (prep) {
         for (const { owner, loadout: previous } of before) {
           const next = ps.loadoutFor(ps.gd.chess(owner.id));

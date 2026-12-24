@@ -325,7 +325,19 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     if (!records) { sendJson(req, res, 404, { error: 'SP_RECORDS is not set — there is nothing to download' }); return; }
     const days = daysFromQuery(query);
     if (!days) { sendJson(req, res, 400, { error: 'invalid days parameter' }); return; }
-    const entries = await records.filesForDays(days);
+    let entries = await records.filesForDays(days);
+    const onlyChallenges = queryParam(query, 'only') === 'challenges';
+    if (onlyChallenges) {
+      const filtered = [];
+      for (const e of entries) {
+        try {
+          const gz = await fsp.readFile(e.file);
+          const parsed = JSON.parse((await gunzipAsync(gz)).toString('utf8'));
+          if (parsed?.customChallenge) filtered.push(e);
+        } catch { /* ignore unreadable record */ }
+      }
+      entries = filtered;
+    }
     if (entries.length > DOWNLOAD_MAX_FILES) {
       sendJson(req, res, 413, { error: `that is ${entries.length} records, over this dashboard's ${DOWNLOAD_MAX_FILES} files limit per download — pick fewer days` });
       return;
@@ -335,8 +347,9 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
       sendJson(req, res, 413, { error: `that is ${Math.round(bytes / 1048576)} MB, over this dashboard's ${Math.round(DOWNLOAD_MAX_BYTES / 1048576)} MB limit per download — pick fewer days` });
       return;
     }
-    if (!entries.length) { sendJson(req, res, 404, { error: 'no records for that range' }); return; }
-    const label = days === 'all' ? 'all-time' : days.length === 1 ? days[0] : `${days.length}-days`;
+    if (!entries.length) { sendJson(req, res, 404, { error: onlyChallenges ? 'no custom challenge records for that range' : 'no records for that range' }); return; }
+    const labelBase = days === 'all' ? 'all-time' : days.length === 1 ? days[0] : `${days.length}-days`;
+    const label = onlyChallenges ? `challenges-${labelBase}` : labelBase;
     if (req.method === 'HEAD') { res.writeHead(200, { 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' }); res.end(); return; }
     const downloadId = state.createDownload(session.id, entries.map((e) => e.file));
     res.writeHead(200, {

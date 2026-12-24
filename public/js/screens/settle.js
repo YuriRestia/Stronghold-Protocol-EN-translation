@@ -33,6 +33,7 @@ import { HScroll } from '../ui/hScroll.js';
 import { ResultView, resultBonds } from './result.js';
 import { DIFFICULTY_NAMES, DIFFICULTY_COLORS } from '../../../shared/constants.js';
 import { t, shownName } from '../../../shared/i18n.js';
+import { formatGoalCheck } from '../ui/challengeEditor.js';
 import { aceOf } from '../../../shared/resultAce.js';
 import { IllustArt, resultCardArt, cardAnimates, useDynIllustMode, useMatchCards, startResultLoad, endResultLoad, makeEntranceGate, releaseIllusts, resultGateStore, resultWaitMs, gateWaitStore } from '../ui/dynCards.js';
 import { settingsStore } from '../ui/settingsStore.js';
@@ -683,6 +684,10 @@ function TeamPage({ r, res, gd, myId, at: when, content, backLabel, onBack, onDe
         <${SettleTitle} as="b" class="steam__title">${r.victory ? t('模拟完成') : t('模拟中断')}</${SettleTitle}>
       </div>
       <div class="steam__rounds"><span>${t('同盟通过回合')}</span><b class="num">${rounds}</b></div>
+      ${res?.challengeResult ? html`<div class="settle-ced" data-testid="settle-custom-challenge">
+        <b>${res.challengeResult.name || res.challengeResult.id}: ${res.challengeResult.victory ? t('挑战成功') : t('挑战失败')}</b>
+        <ul>${(res.challengeResult.checks || []).map((ck, i) => html`<li key=${i}>${ck.ok ? '✓' : '✗'} ${formatGoalCheck(ck, gd?.raw?.bonds)}</li>`)}</ul>
+      </div>` : null}
       <div class="steam__when">
         <span class="steam__row"><${Sprite} k="settle/date_time_bg" class="steam__rowbg" /><${Sprite} k="settle/time_icon" class="steam__ico" />${fmtDuration(r.durationMs)}</span>
         <span class="steam__row"><${Sprite} k="settle/date_time_bg" class="steam__rowbg" /><${Sprite} k="settle/date_icon" class="steam__ico" />${fmtDate(when)}</span>

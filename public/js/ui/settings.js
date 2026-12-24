@@ -650,6 +650,7 @@ export function SettingsModal({ open, onClose }) {
       <${CosmeticSection} />
       <${PublicNameSection} />
       <${ChallengeSettings} Toggle=${Toggle} />
+      <${Toggle} label=${t('挑战编辑器')} micro="CHALLENGE EDITOR" value=${s.challengeEditor} onChange=${(v) => updateSettings({ challengeEditor: !!v })} />
       <${UiPluginSection} />
       <${StorageSection} />
       <${DiagSection} />

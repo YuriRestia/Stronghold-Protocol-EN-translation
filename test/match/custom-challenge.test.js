@@ -1,0 +1,156 @@
+// (fork, YuriRestia#122) Match-level integration tests for Custom Challenges.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { getData } from '../../server/data.js';
+import { validateCustomChallenge } from '../../shared/customChallenge.js';
+import { loadoutOptions, MODULE_NONE } from '../../shared/protocol.js';
+import { finishRecord } from '../../server/match/records.js';
+import { makeMatch } from './harness.js';
+
+const QUIET = { info() {}, debug() {}, warn() {}, error() {} };
+const DATA = getData({ log: QUIET });
+
+test('Match customChallenge: enforces bans/unbans, bossId, startRound jump, gifts, forcedDiy, forcedLoadouts, and prep endAt', () => {
+  const raw = {
+    id: 'ch_prep_stop',
+    name: 'Ascalon R5 Prep Stop',
+    start: {
+      difficulty: 'NORMAL',
+      startRound: 4,
+      bannedAlliances: ['kjeragShip'],
+      unbannedAlliances: ['yanShip'],
+      bossId: 'boss_5',
+      hiddenBossId: 'boss_9',
+      giftChess: [{ id: 'chess_char_6_11_a', count: 1 }],
+      giftItems: [{ id: 'chess_item_6_09_e_a', count: 1 }],
+      giftStacks: [{ bondId: 'yanShip', count: 40 }],
+      giftFunds: 15,
+      forcedDiy: {
+        banTier5: false,
+        banTier6: true,
+        slots: { chess_char_5_diy1_a: { charId: 'char_4132_ascln', skillIndex: 1, uniEquipId: 'uniequip_002_ascln' } },
+      },
+      forcedLoadouts: {
+        chess_char_6_11_a: { skill: 2, module: null },
+      },
+    },
+    endAt: { kind: 'prep', round: 5 },
+    goals: {
+      stacks: [{ bondId: 'yanShip', count: 40 }],
+      surviveToPrepRound: 5,
+    },
+  };
+  const checked = validateCustomChallenge(raw, DATA);
+  assert.equal(checked.ok, true);
+
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'NORMAL',
+    fake: true,
+    record: true,
+    customChallenge: checked.challenge,
+    seats: [{
+      seat: 0, playerId: 'p_1', name: 'Tester', isBot: false, connected: true,
+      loadout: { chess_char_6_11_a: { skill: 0 } },
+    }],
+  });
+  try {
+    assert.ok(h.m.disabledBonds.includes('kjeragShip'), 'kjeragShip must be banned');
+    assert.ok(!h.m.disabledBonds.includes('yanShip'), 'yanShip must remain unbanned');
+    assert.equal(h.m.bossId, 'boss_5');
+    assert.equal(h.m.hiddenBossId, 'boss_9');
+
+    const ps = h.m.order[0];
+    assert.equal(ps.diy.chess_char_5_diy1_a.charId, 'char_4132_ascln');
+    assert.equal(ps.loadout.chess_char_6_11_a.skill, 2);
+    assert.equal(ps.loadout.chess_char_6_11_a.module, MODULE_NONE);
+
+    h.start();
+    assert.ok(h.drive(() => h.ended != null), 'match must end cleanly at start of round 5 prep');
+    const ended = h.ended;
+    assert.ok(ended, 'match must end cleanly at start of round 5 prep');
+    assert.equal(h.m.round, 5);
+    assert.equal(h.m.outcome?.reason, 'challenge_end');
+    assert.equal(h.m.challengeResult?.victory, true);
+    assert.ok(ps.allChess().some((q) => q.id === 'chess_char_6_11_a'), 'gifted Muelsyse must be present');
+    assert.ok((ps.layers.yanShip || 0) >= 40, 'gifted Yan stacks must be present');
+
+    const rec = finishRecord(h.m, { victory: h.m.outcome.victory, reason: h.m.outcome.reason, roundsPassed: 4, players: [{ playerId: 'p_1', roundsPassed: 4, stats: ps.stats }], challengeResult: h.m.challengeResult });
+    assert.equal(rec.customChallenge.challenge.id, 'ch_prep_stop');
+    assert.equal(rec.customChallenge.evaluation.victory, true);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Match customChallenge: endAt battle round stops cleanly after battle settlement', () => {
+  const checked = validateCustomChallenge({
+    id: 'ch_r2_battle',
+    name: 'R2 Battle Stop',
+    start: { startRound: 1 },
+    endAt: { kind: 'battle', round: 2 },
+    goals: { maxLeaks: 5 },
+  }, DATA);
+  assert.equal(checked.ok, true);
+
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'NORMAL',
+    fake: true,
+    customChallenge: checked.challenge,
+    seats: [{ seat: 0, playerId: 'p_1', name: 'Tester', isBot: false, connected: true }],
+  });
+  try {
+    h.start();
+    assert.ok(h.drive(() => h.ended != null));
+    assert.ok(h.ended);
+    assert.equal(h.m.round, 2);
+    assert.equal(h.m.outcome?.reason, 'challenge_end');
+    assert.equal(h.m.challengeResult?.victory, true);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Match customChallenge: forcing default skill/module overrides player loadout and survives INFO_CHECK setLoadout', () => {
+  const base = DATA.chess.chess_char_6_11_a;
+  const golden = base?.goldenId ? DATA.chess[base.goldenId] : null;
+  const opt = loadoutOptions(base, golden);
+  const altSkill = opt.skills.find((s) => s !== opt.defaultSkill) ?? opt.defaultSkill;
+  assert.notEqual(altSkill, opt.defaultSkill, 'need an operator with >= 2 skills');
+
+  const checked = validateCustomChallenge({
+    id: 'ch_force_default',
+    name: 'Force Default Loadout',
+    start: {
+      startRound: 1,
+      forcedLoadouts: {
+        chess_char_6_11_a: { skill: opt.defaultSkill, module: opt.defaultModule },
+      },
+    },
+    endAt: { kind: 'prep', round: 2 },
+  }, DATA);
+  assert.equal(checked.ok, true);
+
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'NORMAL',
+    fake: true,
+    customChallenge: checked.challenge,
+    seats: [{
+      seat: 0, playerId: 'p_1', name: 'Tester', isBot: false, connected: true,
+      loadout: { chess_char_6_11_a: { skill: altSkill } },
+    }],
+  });
+  try {
+    const ps = h.m.order[0];
+    assert.equal(ps.loadout.chess_char_6_11_a, undefined, 'forced default clears non-default seat loadout');
+
+    h.start();
+    const res = h.m.setLoadout('p_1', { chess_char_6_11_a: { skill: altSkill } });
+    assert.equal(res.ok, true);
+    assert.equal(ps.loadout.chess_char_6_11_a, undefined, 'forced default re-applied after INFO_CHECK setLoadout');
+  } finally {
+    h.m.dispose();
+  }
+});
