@@ -71,7 +71,7 @@ test('PRTS bleed: the first rehearsal\'s facts are kept, operators only', () => 
       unitStats: [{ kind: 'op', taken: 1000 }, { kind: 'op', taken: 500 }, { kind: 'token', taken: 7000 }],
     },
   });
-  assert.deepEqual(ps.botStrategyState.prts.bleed, { round: ROUND, deaths: 3, leaks: null, taken: 1500, healed: 900, time: 42, fallen: 700 });
+  assert.deepEqual(ps.botStrategyState.prts.bleed, { round: ROUND, deaths: 3, taken: 1500, healed: 900, time: 42, fallen: 700 });
   prtsNoteBleed({ round: ROUND }, ps, { pp: null });
   assert.equal(ps.botStrategyState.prts.bleed, null, 'no battle result: no reading');
 });

@@ -9,16 +9,12 @@ import {
   isRealAntiAir,
   prtsBoardNeedGrades,
   prtsBuyScore,
-  prtsChooseLineup,
   prtsLineupScore,
   prtsNeedGain,
-  prtsNoteBleed,
   prtsSpendPlan,
 } from '../../server/match/botPrtsEconomy.js';
 import { basePositionClass } from '../../server/match/board.js';
 import { PRTS_DIY_POOL, isHealerRec, isUtilityHealerRec } from '../../server/match/botPrtsMacro.js';
-import { PrtsRoleBase } from '../../server/match/botPrtsRoleBase.js';
-import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
 import { prtsWaveArmour, recRevealsStealth } from '../../server/match/botPrtsWave.js';
 import {
   PRTS_UNIT_PROFILE_VERSION,
@@ -264,32 +260,14 @@ test('PRTS UV4 (J3 #1): summoners contribute holdsBySummons credit to holding ne
   h.m.dispose();
 });
 
-test('PRTS UV4 (J3 #1): clean rehearsed hold caps holding need to 1 lane', () => {
-  const h = prepMatch();
-  const ps = h.m.order[0];
-  const m = Object.create(h.m, { round: { value: 8 }, wave: { value: null } });
-  const before = prtsBoardNeedGrades(m, ps, h.m.gd);
-  assert.equal(before.cleanHold, false);
-  assert.equal(before.need.holds, 1.0, 'default 2 lanes -> 1.0 hold need');
-  prtsNoteBleed(m, ps, {
-    leaks: 0,
-    time: 30,
-    fallenHp: 0,
-    pp: { deaths: 0, healingDone: 100, unitStats: [{ kind: 'op', taken: 200 }] },
-  });
-  const after = prtsBoardNeedGrades(m, ps, h.m.gd);
-  assert.equal(after.cleanHold, true);
-  assert.equal(after.need.holds, 0.5, 'clean hold caps holding need to 1 lane (0.5)');
-  h.m.dispose();
-});
-
-test('PRTS UV4 (J3 #2): utility healers are distinguished from pure healers and avoid excess-healer penalty', () => {
+test('PRTS UV4 (J3 #2): utility healers are strictly SP-aura healers or Bards and avoid excess-healer penalty', () => {
   const h = prepMatch();
   const ps = h.m.order[0];
   const healers = pool().filter((c) => isHealerRec(c)).sort(byId);
   const pure = healers.filter((c) => !isUtilityHealerRec(c));
   const utility = healers.filter((c) => isUtilityHealerRec(c));
-  assert.ok(pure.length >= 2 && utility.length >= 1, `expected >=2 pure (${pure.length}) and >=1 utility (${utility.length}) healers`);
+  assert.ok(pure.length >= 4 && utility.length >= 3, `expected >=4 pure (${pure.length}) and >=3 utility (${utility.length}) healers`);
+  assert.ok(utility.length <= 6, `utility regex must stay strict (got ${utility.length})`);
   const m = Object.create(h.m, { round: { value: 8 }, bossId: { value: null }, isSolo: { value: true } });
   const ctx = {
     ...buildContext(m, ps),
@@ -305,51 +283,18 @@ test('PRTS UV4 (J3 #2): utility healers are distinguished from pure healers and 
     { uid: 1, kind: 'chess', id: pure[0].chessId, items: [] },
     { uid: 2, kind: 'chess', id: utility[0].chessId, items: [] },
   ];
-  const scoreTwoPure = prtsLineupScore(m, ps, setTwoPure, ctx);
-  const scorePureAndUtil = prtsLineupScore(m, ps, setPureAndUtil, ctx);
-  assert.ok(scorePureAndUtil > scoreTwoPure - 100, 'scores computed cleanly');
-  // Pure healer count difference directly removes the 12-point excess penalty (isolate via identical synthetic bonds check)
+  assert.ok(Number.isFinite(prtsLineupScore(m, ps, setTwoPure, ctx)));
+  assert.ok(Number.isFinite(prtsLineupScore(m, ps, setPureAndUtil, ctx)));
   assert.equal(isUtilityHealerRec(pure[0]), false);
   assert.equal(isUtilityHealerRec(utility[0]), true);
-  h.m.dispose();
-});
-
-test('PRTS UV4 (J3 #3): Band 3 deals calibration lifts top carries above NEED_EQUAL and lineup keeps carry fielded', () => {
-  const h = prepMatch();
-  const gd = h.m.gd;
-  const round = 12;
-  const dealers = rowsWhere(gd, round, (c, r) => (r.jobs?.dealsRank || 0) > 0)
-    .sort((a, b) => b.row.jobs.dealsRank - a.row.jobs.dealsRank);
-  assert.ok(dealers.length >= 2, 'expected band 3 dealers');
-  const top = dealers[0];
-  const empty = needsCtx(h, [], round);
-  const gTop = prtsNeedGain(empty.m, empty.ps, empty.ctx, top.c.chessId);
-  assert.ok(gTop.fills.includes('deals'), `band 3 top dealer (${top.row.jobs.dealsRank}) should fill deals after calibration`);
-  assert.ok(gTop.deals.own >= NEED_EQUAL, `calibrated deals ${gTop.deals.own} >= ${NEED_EQUAL}`);
-  // Check lineup selection prefers keeping a benched high-deals carry over a 3rd redundant low-deals blocker when deals is starved
-  const ps = h.m.order[0];
-  Object.defineProperty(ps, 'deployCap', { value: 3, configurable: true });
-  ps.board.clear();
-  ps.hand.fill(null);
-  const lowHolders = rowsWhere(gd, round, (c, r) => melee(c) && r.shelter === 0 && (r.jobs?.dealsRank || 0) < 0.04 && (r.jobs?.holds || 0) >= 0.4)
-    .sort((a, b) => b.row.jobs.holds - a.row.jobs.holds);
-  assert.ok(lowHolders.length >= 3, 'expected 3 low-DPS blockers');
-  ps.board.set('0,0', { uid: 901, kind: 'chess', id: lowHolders[0].c.chessId, items: [] });
-  ps.board.set('0,1', { uid: 902, kind: 'chess', id: lowHolders[1].c.chessId, items: [] });
-  ps.board.set('0,2', { uid: 903, kind: 'chess', id: lowHolders[2].c.chessId, items: [] });
-  ps.hand[0] = { uid: 904, kind: 'chess', id: top.c.chessId, items: [] };
-  const m = Object.create(h.m, { round: { value: round }, wave: { value: null } });
-  const chosen = prtsChooseLineup(m, ps);
-  assert.ok(chosen.set.some((p) => p.uid === 904), 'top band 3 carry should replace a 3rd redundant blocker when board deals is starved');
-  // Non-starved board (supply.deals >= 0.25 * need.deals): off-plan deals candidate does not set role = true
-  const nonStarved = needsCtx(h, [top.c.chessId], round);
-  nonStarved.ctx.needs.supply.deals = nonStarved.ctx.needs.need.deals * 0.30;
-  nonStarved.ctx.needs.deficit.holds = 0;
-  nonStarved.ctx.needs.deficit.reaches = 0;
-  nonStarved.ctx.needs.traits = {};
-  nonStarved.ctx.owned.bases = new Set();
-  const gNonStarved = prtsNeedGain(nonStarved.m, nonStarved.ps, nonStarved.ctx, dealers[1].c.chessId);
-  assert.equal(gNonStarved.role, false, 'non-starved deals fill must not bypass full-board gate');
+  // prtsBuyScore: pure healer gets -14 at healers >= 2, utility healer does not
+  const buyCtx = { ...ctx, owned: { bases: new Set(), counts: new Map() }, pairs: 0 };
+  const sPure = prtsBuyScore(m, ps, pure[0].chessId, buyCtx);
+  const sUtil = prtsBuyScore(m, ps, utility[0].chessId, buyCtx);
+  const sPureFew = prtsBuyScore(m, ps, pure[0].chessId, { ...buyCtx, roles: { ...buyCtx.roles, healers: 1 } });
+  const sUtilFew = prtsBuyScore(m, ps, utility[0].chessId, { ...buyCtx, roles: { ...buyCtx.roles, healers: 1 } });
+  assert.equal(sPureFew - sPure, 14, 'pure healer takes -14 excess penalty at healers >= 2');
+  assert.equal(sUtilFew - sUtil, 0, 'SP-utility healer/Bard is exempt from excess penalty');
   h.m.dispose();
 });
 
@@ -403,18 +348,4 @@ test('PRTS UV4 (J3 #4): real anti-air uses v11 airDps and marksmen get air-prior
   const expectedBoost = Math.min(1, marksman.row.answers.fly * 1.35);
   assert.ok(Math.abs(boosted - expectedBoost) < 1e-6, `got ${boosted}, want ${expectedBoost}`);
   h.m.dispose();
-});
-
-test('PRTS UV4 (J3 #5): PrtsRoleHyper restrains holds to 1 lane on R4-R7 when healthy (lp >= 24) while PrtsRoleBase holds all lanes', () => {
-  const base = new PrtsRoleBase();
-  const hyper = new PrtsHyperPolicy();
-  assert.equal(base.maxHoldsLanes({}, { lp: 28 }, 5), Infinity);
-  assert.equal(base.maxHoldsLanes({}, { lp: 28 }, 10), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 3), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 4), 1);
-  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 7), 1);
-  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 8), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, { lp: 18 }, 6), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 9), Infinity);
-  assert.equal(hyper.maxHoldsLanes({}, { lp: 28 }, 12), Infinity);
 });

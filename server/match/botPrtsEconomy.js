@@ -545,19 +545,10 @@ export const NEED_JOB_WORTH = 16;
 export const TRAIT_ANSWER_WORTH = 16;
 /** Jobs whose short need is a value term of a buy (heals: see the header above; control and support have no need). */
 const NEED_VALUE_JOBS = Object.freeze(['holds', 'deals', 'reaches']);
-/** Jobs whose short need the lineup keeps filled (deals uses the bounded starved-only floor below; reaches is in unitStandAloneScore). */
+/** Jobs whose short need the lineup keeps filled (deals and reaches are already in unitStandAloneScore: DPS, range). */
 const NEED_LINEUP_JOBS = Object.freeze(['holds']);
-/**
- * Bot tuning (UV4 / J3 #3): bounded lineup points per unit of deals filled only on R7+ starved boards so
- * pure defenders-and-healers boards field a carry without double-counting DPS or breaking core bonds (+28..+140).
- */
-export const NEED_LINEUP_DEALS_WORTH = 6;
-const NEED_LINEUP_DEALS_CAP = 8;
 /** Wave HP share at which DEF/RES armour matching starts adjusting operator deals (J3 #3). */
 const WAVE_ARMOUR_MIN_SHARE = 0.30;
-/** Fraction of needed deals below which an R7+ board is starved and deals-filling cards bypass full-board gate. */
-const DEALS_STARVED_RATIO = 0.25;
-const DEALS_STARVED_MIN_ROUND = 7;
 /** Wave traits whose missing answer is a need (UV16; keys of botPrtsUnitProfile.js prtsWaveTraits). */
 const NEED_TRAITS = Object.freeze(['stealth', 'fly', 'unblockable']);
 /**
@@ -569,51 +560,20 @@ const HOLD_BINARY_BAND = 0;
 const DEFAULT_GROUND_LANES = 2;
 
 const needRowMemo = new WeakMap();
-const bandDealsScaleMemo = new WeakMap();
 
 /**
- * Per profile table and band: scale factor lifting compressed late-band un-stacked `dealsRank`
- * (e.g. Band 3 p90 ~ 0.14 -> 3.5x so top carries read ~0.49; Bands 0-2 stay at 1.0x).
- */
-function bandDealsScale(gd, band) {
-  const t = prtsUnitTable(gd);
-  if (!t) return 1;
-  let memo = bandDealsScaleMemo.get(t);
-  if (!memo) {
-    memo = new Map();
-    bandDealsScaleMemo.set(t, memo);
-  }
-  if (memo.has(band)) return memo.get(band);
-  const ix = Object.fromEntries(t.cols.map((c, i) => [c, i]));
-  const vals = [];
-  for (const r of t.table.rows) {
-    if (r[ix.band] !== band) continue;
-    if (r[ix.elite]) continue;
-    if (String(r[ix.id] || '').includes(':')) continue;
-    const jobs = r[ix.jobs] || {};
-    const v = Number(jobs.dealsRank) || Number(jobs.deals) || 0;
-    if (v >= 0) vals.push(v);
-  }
-  vals.sort((a, b) => a - b);
-  const p90 = vals.length ? vals[Math.floor(vals.length * 0.9)] : 0;
-  const scale = p90 > 0 && p90 < 0.35 ? Math.min(2.5, 0.35 / p90) : 1;
-  memo.set(band, scale);
-  return scale;
-}
-
-/**
- * Multiplier scaling an operator's deals against the coming wave's high-DEF / high-RES HP share (J3 #3).
+ * Multiplier scaling an operator's deals gently against the coming wave's high-DEF / high-RES HP share (J3 #3).
  */
 function armourFit(row, waveArmour) {
   if (!row || !waveArmour) return 1;
   let fit = 1;
   if (waveArmour.highDefShare >= WAVE_ARMOUR_MIN_SHARE) {
     const ansDef = Math.max(0, Math.min(1, Number(row.answers?.def) || 0));
-    fit *= (1 - waveArmour.highDefShare) + waveArmour.highDefShare * (0.45 + 0.55 * ansDef);
+    fit *= (1 - waveArmour.highDefShare) + waveArmour.highDefShare * (0.65 + 0.35 * ansDef);
   }
   if (waveArmour.highResShare >= WAVE_ARMOUR_MIN_SHARE) {
     const ansRes = Math.max(0, Math.min(1, Number(row.answers?.res) || 0));
-    fit *= (1 - waveArmour.highResShare) + waveArmour.highResShare * (0.45 + 0.55 * ansRes);
+    fit *= (1 - waveArmour.highResShare) + waveArmour.highResShare * (0.65 + 0.35 * ansRes);
   }
   return fit;
 }
@@ -677,9 +637,7 @@ function needUnitOf(gd, id, round, diy = null, dealsMul = 1, waveArmour = null) 
   const meleeHolds = !canHold ? 0 : binary ? 1 : Number(jobs.holds) || 0;
   const summonHolds = Number(jobs.holdsBySummons) || 0;
   const holds = binary ? (canHold || summonHolds >= 0.2 ? 1 : 0) : Math.min(1, Math.max(meleeHolds, summonHolds));
-  const bandScale = bandDealsScale(gd, prtsProfileBand(round));
-  const rawDeals = Number(jobs.dealsRank) || Number(jobs.deals) || 0;
-  const deals = rawDeals * bandScale * (dealsMul > 0 ? dealsMul : 1) * armourFit(row, waveArmour);
+  const deals = (Number(jobs.deals) || 0) * (dealsMul > 0 ? dealsMul : 1) * armourFit(row, waveArmour);
   const rawAnswers = row.answers || {};
   const airPriority = row.targetPriority === 'fly';
   const rawFly = Number(rawAnswers.fly) || 0;
@@ -749,11 +707,8 @@ export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
   const lanes = ground > 0 ? ground : DEFAULT_GROUND_LANES;
   const present = m?.wave ? prtsWaveTraits(m, round) : {};
   const armour = m?.wave ? prtsWaveArmour(m, gd) : { highDefShare: 0, highResShare: 0 };
-  const cleanHold = rehearsedCleanHold(ps, round);
-  const maxHoldsLanes = ps?.botStrategyState ? prtsDesignatedPolicy(m, ps).maxHoldsLanes(m, ps, round) : Infinity;
-  const holdsLanes = Math.max(1, Math.min(lanes, cleanHold ? 1 : lanes, maxHoldsLanes));
   const need = {
-    holds: band === HOLD_BINARY_BAND ? 1 : PRTS_JOB_NEED.holds * holdsLanes,
+    holds: band === HOLD_BINARY_BAND ? 1 : PRTS_JOB_NEED.holds * lanes,
     deals: PRTS_JOB_NEED.deals * lanes,
     reaches: PRTS_JOB_NEED.reaches * lanes + (present.fly > 0 ? 1 : 0),
     heals: PRTS_JOB_NEED.heals * lanes,
@@ -798,7 +753,6 @@ export function prtsBoardNeedGrades(m, ps, gd = gdOf(m, ps)) {
     traits,
     bleed: bleed ? { ...bleed, base: baseHeals } : null,
     armour,
-    cleanHold,
   };
 }
 
@@ -858,19 +812,12 @@ function bleedReading(round, sim) {
   return {
     round,
     deaths: Math.max(0, Number(pp.deaths) || 0),
-    leaks: Number.isFinite(sim?.leaks) ? Math.max(0, Number(sim.leaks)) : null,
     taken: ops.reduce((s, u) => s + (Number(u.taken) || 0), 0),
     healed: Math.max(0, Number(pp.healingDone) || 0),
     time: Math.max(0, Number(sim.time) || 0),
     // botPrtsPlanner.js fallenOperatorHp: the HP of the operators that ended knocked out (absent: not measured)
     fallen: Number.isFinite(sim.fallenHp) ? Math.max(0, sim.fallenHp) : null,
   };
-}
-
-/** True when this round's base rehearsal held with zero leaks and zero operator deaths (J3 #1). */
-function rehearsedCleanHold(ps, round) {
-  const b = ps?.botStrategyState?.prts?.bleed;
-  return !!b && b.round === round && b.leaks === 0 && b.deaths === 0 && b.time > 0;
 }
 
 /**
@@ -995,41 +942,31 @@ export function prtsNeedGain(m, ps, ctx, id) {
     points += TRAIT_ANSWER_WORTH * Math.min(c, t.deficit) / target;
     fills.push(k);
   }
-  const dealsStarved = nd.round >= DEALS_STARVED_MIN_ROUND
-    && nd.need.deals > 0
-    && nd.supply.deals < nd.need.deals * DEALS_STARVED_RATIO;
   return {
     points,
     fills,
-    role: fills.some((k) => k === 'holds' || NEED_TRAITS.includes(k) || (k === 'deals' && dealsStarved)),
+    role: fills.some((k) => k === 'holds' || NEED_TRAITS.includes(k)),
     deals: { own: u.deals, mul, enables: enables.deals, parts: enables.parts },
   };
 }
 
 /**
  * The lineup's share of the needs (only while a need of her fielded board is short): for holding, NEED_JOB_WORTH x the
- * set's holding up to its need (the ceiling, UV17); for deals, a bounded floor only on R7+ starved boards so normal boards
- * never double-count DPS or break core bonds; for each unanswered wave trait, TRAIT_ANSWER_WORTH x the set's answer up to
- * target over target. So a unit bought for a short need is not left on the bench while it is short; 0 without a table.
+ * set's holding up to its need (the ceiling, UV17); for each unanswered wave trait, TRAIT_ANSWER_WORTH x the set's answer
+ * up to target over target. So a unit bought for a short need is not left on the bench while that need is short; with
+ * every need enough this adds nothing. 0 without a table.
  */
-function needLineupPoints(m, ps, ctx, set) {
+function needLineupPoints(ps, ctx, set) {
   const nd = ctx.needs;
   if (!nd) return 0;
   const shortJobs = NEED_LINEUP_JOBS.filter((k) => nd.grade[k] === 'short');
   const shortTraits = Object.keys(nd.traits).filter((k) => nd.traits[k].grade === 'short');
-  const dealsStarved = nd.round >= DEALS_STARVED_MIN_ROUND
-    && nd.grade.deals === 'short'
-    && nd.need.deals > 0
-    && nd.supply.deals < nd.need.deals * DEALS_STARVED_RATIO;
   // the grown need itself (not the fielded board's deficit), so a healer fielded for it is not benched once it covers it
   const bleeding = (nd.bleed?.extra || 0) > 0;
-  if (!shortJobs.length && !shortTraits.length && !bleeding && !dealsStarved) return 0;
-  const s = needSupplyOf(ctx.gd, ps, set, nd.round, (p) => allianceDamageMul(m, ps, ctx, p.id).mul, nd.armour);
+  if (!shortJobs.length && !shortTraits.length && !bleeding) return 0;
+  const s = needSupplyOf(ctx.gd, ps, set, nd.round);
   let v = 0;
   for (const k of shortJobs) v += NEED_JOB_WORTH * Math.min(s[k], nd.need[k]);
-  if (dealsStarved) {
-    v += Math.min(NEED_LINEUP_DEALS_CAP, NEED_LINEUP_DEALS_WORTH * Math.min(s.deals, nd.need.deals));
-  }
   for (const k of shortTraits) {
     const target = nd.traits[k].target || ANSWERED_AT;
     v += TRAIT_ANSWER_WORTH * Math.min(s.answered[k], target) / target;
@@ -1337,8 +1274,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
 
   if (!isBoss) {
     const duckLobby = hasDuckLordLobby(m, ctx.gd) && m.round >= 5;
-    const cleanHoldCap = !duckLobby && ctx.needs?.cleanHold ? 1 : 2;
-    const minBlockers = duckLobby ? 2 : Math.min(cleanHoldCap, ctx.roles.blockers);
+    const minBlockers = duckLobby ? 2 : Math.min(2, ctx.roles.blockers);
     v -= Math.max(0, minBlockers - blockers) * (duckLobby ? 26 : 18);
     if (duckLobby) {
       let revealers = 0;
@@ -1354,7 +1290,6 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     }
   }
 
-  const bleeding = (ctx.needs?.bleed?.extra || 0) > 0;
   if (!ctx.hasTeamMedic && (!isBoss || m.bossId === 'boss_2')) {
     const isInfection = Object.values(m.stage?.tiles || {}).some(
       (t) => t?.special === 'infection' || t?.tileKey === 'tile_infection',
@@ -1364,14 +1299,14 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
       v += Math.min(sustain, 1) * (isInfection ? 32 : 26);
       if (needSustain >= 2 && sustain >= 2) v += 18;
     }
-    v -= Math.max(0, pureHealers - Math.max(1, needSustain, bleeding ? 2 : 1)) * 12;
+    v -= Math.max(0, pureHealers - Math.max(2, needSustain)) * 12;
   } else {
     v += Math.min(healers, 1) * 4;
     v -= Math.max(0, pureHealers - 1) * 10;
   }
 
   // the board's short needs (profile table): a unit bought for one is not left on the bench while it is short
-  v += needLineupPoints(m, ps, ctx, set);
+  v += needLineupPoints(ps, ctx, set);
 
   if (offPlanActive) {
     const needBlockers = isBoss ? 0 : (hasDuckLordLobby(m, ctx.gd) ? 2 : Math.min(2, ctx.roles.blockers));
@@ -2401,11 +2336,13 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
     if (hitsFlyRec(rec) && ctx.fly > 0 && ctx.roles.antiAir < 2) s += 16;
   }
   if (isHealerRec(rec) && !ctx.hasTeamMedic) {
-    if (ctx.roles.healers === 0 && m.round >= 4) {
-      s += 20;
-    } else if (!isUtilityHealerRec(rec) && ctx.roles.pureHealers >= 2 && !(ctx.needs?.bleed?.deficit > 0)) {
-      s -= 14;
-    }
+    s += ctx.roles.healers === 0 && m.round >= 4
+      ? 20
+      : ctx.roles.healers >= 2 && !isUtilityHealerRec(rec)
+        ? -14
+        : ctx.roles.healers === 1 && m.round >= 9
+          ? 6
+          : 0;
   }
 
   if (offPlanActive) {

@@ -795,18 +795,6 @@ export class PrtsRoleBase {
   }
 
   /**
-   * Maximum number of ground lanes this role demands laneholders for in `round`.
-   * Default is Infinity (Anchor and Support hold every active ground lane; J3 #5).
-   * @param {any} _m
-   * @param {any} _ps
-   * @param {number} _round
-   * @returns {number}
-   */
-  maxHoldsLanes(_m, _ps, _round) {
-    return Infinity;
-  }
-
-  /**
    * Maximum number of unactivated `BOARD_AND_DECK` alliances allowed in `seconds` at once.
    * Default is Infinity (non-hyper roles already pay full board slots for deck-counting bonds).
    * @param {any} _m
