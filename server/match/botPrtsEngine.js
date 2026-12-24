@@ -734,9 +734,10 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
       || (highYieldLayers >= 10
         && basePrice - cashBack <= 1 + 1e-9
         && ps.funds - price >= (bossConvCashOut ? reserve : (reserve + 5)))
-      || (highYieldLayers >= 24
+      || (bossConvCashOut
+        && highYieldLayers >= 24
         && basePrice - cashBack <= 2 + 1e-9
-        && ps.funds - price >= (bossConvCashOut ? Math.max(reserve, 2) : (reserve + 5)))
+        && ps.funds - price >= Math.max(reserve, 2))
       || (isFinalRound
         && highYieldLayers >= 48
         && basePrice - cashBack <= 3 + 1e-9
@@ -774,8 +775,8 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   let requiredReserve = withinCashBack
     ? 0
     : (bossConvCashOut ? reserve : ((cheapNetSpendOk || highYieldStackCycleOk) ? reserve + 1 : reserve));
-  if (withinCashBack && !immediatelyCovered) {
-    // Pending next-round gold (SERVER_ONCE_GOLD) must not drain live rolling cash below 2g.
+  if (m.round >= gd.bossRound && withinCashBack && !immediatelyCovered) {
+    // Pending next-round gold (SERVER_ONCE_GOLD) must not drain live rolling cash below 2g on boss rounds.
     requiredReserve = Math.max(requiredReserve, Math.max(reserve, 2));
   }
   if (price > ps.funds - requiredReserve) return -1;

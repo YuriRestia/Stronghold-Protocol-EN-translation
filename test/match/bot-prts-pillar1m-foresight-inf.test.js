@@ -2469,7 +2469,7 @@ test('Pillar 1-m v21: buyInfiniteCycleItem buys Mimicry with poolLeft=0 and buys
   }
 });
 
-test('Pillar 1-m v21: liquidateHiddenRoundDeadPieces sells R15-dead pieces while keeping active Investor, converters, and Saria', () => {
+test('Pillar 1-m v21: liquidateHiddenRoundDeadPieces sells R15-dead pieces while keeping active Investor, converters, Saria, and active combat bond', () => {
   const { m, gd, ps } = makeHyper(150, { round: 15, lp: 15, funds: 10, level: 6 });
   try {
     setInvest(m, ps, 111);
@@ -2480,6 +2480,11 @@ test('Pillar 1-m v21: liquidateHiddenRoundDeadPieces sells R15-dead pieces while
     const swire = give(m, ps, 'chess_char_3_03_b', 'hand');
     const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
     const saria = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const yanMate = give(m, ps, SWIRE_ALTER_BASE, 'board', legalTileFor(m, ps, SWIRE_ALTER_BASE));
+    const yanMate2 = give(m, ps, 'chess_char_5_23_a', 'board', legalTileFor(m, ps, 'chess_char_5_23_a'));
+    // Add an active non-deck combat bond pair (swiftShip: Fang + Wild Mane) that exercises wouldDropActiveBondTier.
+    const fang = give(m, ps, 'chess_char_1_01_a', 'board', legalTileFor(m, ps, 'chess_char_1_01_a'));
+    const swiftMate = give(m, ps, 'chess_char_1_19_a', 'board', legalTileFor(m, ps, 'chess_char_1_19_a'));
     ps.recompute();
     ps.layers.investShip = 111;
     ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
@@ -2491,6 +2496,8 @@ test('Pillar 1-m v21: liquidateHiddenRoundDeadPieces sells R15-dead pieces while
     assert.ok(ps.find(inv1.uid) && ps.find(inv2.uid) && ps.find(inv3.uid), 'active Investor bench members must stay for R15 spin');
     assert.ok(ps.find(dusk.uid), 'converter *Dusk must stay');
     assert.ok(ps.find(saria.uid), 'Saria (isCopyPrepFin) must stay');
+    assert.ok(ps.find(yanMate.uid) && ps.find(yanMate2.uid), 'active yanShip combat members must stay');
+    assert.ok(ps.find(fang.uid) && ps.find(swiftMate.uid), 'active swiftShip pair checked by wouldDropActiveBondTier must stay');
   } finally {
     m.dispose();
   }

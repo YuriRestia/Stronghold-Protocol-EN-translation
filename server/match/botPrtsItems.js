@@ -676,7 +676,7 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
         const effKey = itemEffectKey(rec);
         if (effKey === 'equip_round_start_upgrade_char'
           && !isLastMatchRound(m, gd)
-          && ps.funds - price >= Math.max(floor, reserve + 1)
+          && ps.funds - price >= Math.max(floor, reserve + (m.round >= gd.bossRound ? 2 : 4))
           && hasProjectionCarrier(m, ps, gd, rec, m.round >= 11 ? 5 : 6)) {
           prio = 94;
           kind = 'projection';
@@ -723,7 +723,7 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
           prio = 82;
           kind = 'consume';
         } else if (effKey === 'use_equip_reward_special_goods_char_chess'
-          && m.round >= 10 && ps.funds - price >= Math.max(floor, reserve + (m.round >= 11 ? 4 : 8))
+          && m.round >= 10 && ps.funds - price >= Math.max(floor, reserve + (m.round >= gd.bossRound ? 4 : 8))
           && pickPagingCarrier(m, ps, rec, focus)) {
           prio = 76;
           kind = 'consume';
@@ -2343,16 +2343,24 @@ function wouldDropActiveBondTier(m, ps, gd, piece) {
   const rec = gd.chess(piece.id);
   if (!rec) return false;
   const pBonds = pieceBonds(gd, piece, m.rules);
-  for (const b of pBonds) {
+  const activeToCheck = pBonds.filter((b) => {
     const bRec = gd.bond(b);
-    if (!bRec || bRec.countMode === 'BOARD_AND_DECK') continue;
-    const state = ps.bonds?.[b];
-    if (!state?.active) continue;
-    const tier = state.tier || 1;
-    const need = bRec.thresholds?.[tier - 1] ?? bRec.thresholds?.[0] ?? 1;
-    const remaining = [...ps.board.values()].filter((q) => q && q.kind === 'chess' && q.uid !== piece.uid);
-    const nextCounts = computeBonds(gd, remaining, m.rules);
-    if ((nextCounts[b]?.count ?? 0) < need) return true;
+    return bRec && bRec.countMode !== 'BOARD_AND_DECK' && !!ps.bonds?.[b]?.active;
+  });
+  if (!activeToCheck.length) return false;
+  const remainingBoard = new Map(
+    [...ps.board.entries()].filter(([, q]) => q && q.uid !== piece.uid),
+  );
+  const nextBonds = computeBonds(gd, {
+    board: remainingBoard,
+    hand: ps.hand || [],
+    m: ps.m || m,
+    layers: ps.layers || {},
+    bondCountBonus: ps.bondCountBonus || {},
+  });
+  for (const b of activeToCheck) {
+    const curTier = ps.bonds?.[b]?.tier || 1;
+    if ((nextBonds[b]?.tier ?? 0) < curTier) return true;
   }
   return false;
 }
