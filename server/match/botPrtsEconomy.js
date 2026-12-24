@@ -1933,29 +1933,43 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           addOne(SARIA_BASE);
         }
       }
-      // Allow pulling a single 1-away activator for an owned converter when LP has margin.
+      // Allow pulling owned activators (up to th0<=3, uncapped <999) for an owned converter when LP has margin.
       if (!ignoreHyperRig && (unlocked || (ps.lp ?? 0) >= 16) && rigPick.length < cap) {
         const convBonds = new Set();
         for (const p of rigPick) {
           const rec = gd.chess(p.id);
           if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
           for (const cb of converterTargetBonds(gd, rec)) {
-            if (!isBondBlocked(m, gd, cb) && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK') convBonds.add(cb);
+            if (!isBondBlocked(m, gd, cb)
+              && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP
+              && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK') {
+              convBonds.add(cb);
+            }
           }
         }
-        let pulledOne = false;
+        let pulledBond = false;
         for (const cb of convBonds) {
-          if (pulledOne) break;
+          if (pulledBond) break;
           const th0 = gd.bond(cb)?.thresholds?.[0] ?? 99;
           if (th0 > 3) continue;
           const haveBases = new Set(rigPick.filter((p) => (gd.chess(p.id)?.bonds || []).includes(cb)).map((p) => gd.baseIdOf(p.id)));
-          if (haveBases.size !== th0 - 1) continue;
-          const cand = seed
-            .filter((p) => !rigPick.some((r) => r.uid === p.uid) && !haveBases.has(gd.baseIdOf(p.id)) && (gd.chess(p.id)?.bonds || []).includes(cb))
-            .sort((a, b) => (standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0) || a.uid - b.uid)[0];
-          if (cand) {
-            rigPick.push(cand);
-            pulledOne = true;
+          const need = th0 - haveBases.size;
+          if (need <= 0 || need > 2 || rigPick.length + need > cap) continue;
+          const cands = [];
+          const pickedBases = new Set(haveBases);
+          const pool = seed
+            .filter((p) => !rigPick.some((r) => r.uid === p.uid) && (gd.chess(p.id)?.bonds || []).includes(cb))
+            .sort((a, b) => (standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0) || a.uid - b.uid);
+          for (const p of pool) {
+            const pb = gd.baseIdOf(p.id);
+            if (pickedBases.has(pb)) continue;
+            pickedBases.add(pb);
+            cands.push(p);
+            if (cands.length >= need) break;
+          }
+          if (cands.length === need) {
+            for (const c of cands) rigPick.push(c);
+            pulledBond = true;
           }
         }
       }

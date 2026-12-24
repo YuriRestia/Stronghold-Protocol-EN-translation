@@ -1014,7 +1014,7 @@ export function* naturalInfiniteSteps(m, ps, {
         if (qTag?.isConverter) {
           hasConverter = true;
           for (const cb of converterTargetBonds(gd, qRec)) {
-            if (!isBondBlocked(m, gd, cb) && !ps.bonds?.[cb]?.active) {
+            if (!isBondBlocked(m, gd, cb) && !ps.bonds?.[cb]?.active && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP) {
               convTargetBonds.add(cb);
             }
           }
@@ -1061,13 +1061,16 @@ export function* naturalInfiniteSteps(m, ps, {
       const wantSwireBank = m.round <= 11
         && (!investBlocked || !isBondBlocked(m, gd, 'yanShip'))
         && swire304Count < 4;
+      const hasUncappedConvTarget = (targets) => targets.some(
+        (cb) => !isBondBlocked(m, gd, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP,
+      );
       const wantDusk = m.round >= 8
         && (investActive || visiActive || swire304Count >= 2)
-        && (!isBondBlocked(m, gd, 'yanShip') || !isBondBlocked(m, gd, 'arcaneShip'))
+        && hasUncappedConvTarget(['yanShip', 'arcaneShip'])
         && (unlockedNow ? !hasGoldenDusk : !ownedBases.has(DUSK_BASE));
       const wantAstgenne = m.round >= 8
         && (investActive || visiActive || swire304Count >= 2)
-        && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip'))
+        && hasUncappedConvTarget(['arcaneShip', 'skillfulShip'])
         && (unlockedNow ? !hasGoldenAstgenne : !ownedBases.has(ASTGENNE_BASE));
       const wantMtnPreUnlock = !isFinalRound && !unlockedNow && investActive && !investBlocked && invLNow < 100
         && !hasGoldenMtn && mtnCount < 2;
@@ -1099,7 +1102,9 @@ export function* naturalInfiniteSteps(m, ps, {
           && m.round >= 8
           && !goldenBases.has(base)
           && (unlockedNow ? true : !ownedBases.has(base))
-          && convTargets.some((cb) => !isBondBlocked(m, gd, cb) && (ps.bonds?.[cb]?.active || investActive || visiActive));
+          && convTargets.some((cb) => !isBondBlocked(m, gd, cb)
+            && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP
+            && (ps.bonds?.[cb]?.active || investActive || visiActive));
         const wantsConverter = (base === DUSK_BASE && wantDusk)
           || (base === ASTGENNE_BASE && wantAstgenne)
           || wantsGenericConv;
@@ -1108,7 +1113,7 @@ export function* naturalInfiniteSteps(m, ps, {
         const wantsCopyEnd = huntExtras && !ownedBases.has(base) && copyPrepEndBases.has(base) && hasPrinter;
         const isQualifiedPrinter = roleTag.isEnginePrinter && (
           roleTag.isConverter
-            ? converterTargetBonds(gd, rec).some((cb) => !isBondBlocked(m, gd, cb))
+            ? converterTargetBonds(gd, rec).some((cb) => !isBondBlocked(m, gd, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP)
             : roleTag.targetEngineBonds.some((bondId) => {
               if (!deckCountingBonds(gd).includes(bondId) || isBondBlocked(m, gd, bondId) || !ps.bonds?.[bondId]?.active) {
                 return false;
@@ -1130,26 +1135,30 @@ export function* naturalInfiniteSteps(m, ps, {
           (b) => (ownedByBond.get(b) || 0) + 1 >= (gd.bond(b)?.thresholds?.[0] ?? 2),
         );
         let completesConvBond = false;
+        let advancesConvBond = false;
         if ((unlockedNow || (m.round >= 8 && anyDeckActiveNow)) && !ownedBases.has(base) && convTargetBonds.size > 0) {
           for (const cb of rec.bonds || []) {
             if (!convTargetBonds.has(cb)) continue;
             const th0 = gd.bond(cb)?.thresholds?.[0] ?? 2;
             const cur = ownedConvByBond.get(cb) || 0;
             if (th0 <= 3 && cur + 1 >= th0) completesConvBond = true;
+            else if (unlockedNow && th0 === 3 && cur >= 1 && cur < th0) advancesConvBond = true;
           }
         }
         const freeHandNow = countFree(ps.hand);
         const hotSpin = invMul >= 3 || visiHot || miraHot;
-        if (!merges && !isPrinter && !fillsBridge && !completesConvBond) return;
+        if (!merges && !isPrinter && !fillsBridge && !completesConvBond && !advancesConvBond) return;
         if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !completesConvBond
           && (freeHandNow < 5 || ps.funds - price < reserve + 8)) return;
         const convMinFunds = (wantsConverter && (unlockedNow || isBossRound)) ? (reserve + 1) : (reserve + 2);
         if ((wantsConverter || wantsSaria || completesConvBond) && !merges && !completesBridge
           && (freeHandNow < 1 || ps.funds - price < convMinFunds)) return;
-        if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd && !completesConvBond
+        if (advancesConvBond && !merges && !completesBridge && !wantsConverter && !wantsSaria && !completesConvBond
+          && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
+        if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd && !completesConvBond && !advancesConvBond
           && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
         const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsMtn ? 165 : 0) + (wantsEx501 ? 155 : 0)
-          + (completesConvBond ? 156 : 0)
+          + (completesConvBond ? 156 : 0) + (advancesConvBond ? 136 : 0)
           + (wantsRetrigger ? 158 : 0) + (wantsCopyStart ? 148 : 0) + (wantsCopyEnd ? 146 : 0)
           + (wantsSwire ? 145 : 0) + (base === ASTGENNE_BASE && wantAstgenne ? 150 : 0)
           + (base === DUSK_BASE && wantDusk ? 142 : 0)
@@ -1158,7 +1167,7 @@ export function* naturalInfiniteSteps(m, ps, {
         if (sc > engineScore) {
           engineScore = sc;
           engineIdx = idx;
-          engineLockBuy = merges || isPrinter || fillsBridge || completesConvBond;
+          engineLockBuy = merges || isPrinter || fillsBridge || completesConvBond || advancesConvBond;
         }
       });
       if (engineIdx >= 0) {

@@ -56,6 +56,7 @@ import {
   HYPER_WARM_MIN_LP,
   isSaleLocked,
   MOUNTAIN_BASE,
+  prtsLpDanger,
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
 import { classifyEngineRole, converterTargetBonds } from './botPrtsTraits.js';
@@ -949,10 +950,15 @@ function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
  */
 export function prtsPrepareTwoPicks(m, ps, job, limits) {
   const outcomes = () => (Array.isArray(job.outcomes) ? job.outcomes : limits.outcomes);
-  const pickOf = (order) => {
+  const pickOf = (order, { excludeCombat = false } = {}) => {
     const list = outcomes();
     if (!list.some(Boolean)) return null;
-    return pickOutcomes(list, ps.playerId, order, limits?.lossExempt ?? null);
+    let view = list;
+    if (excludeCombat && Array.isArray(job.plans)) {
+      const filtered = list.map((o, idx) => (job.plans[idx]?.label?.kind === 'combat' ? null : o));
+      if (filtered.some(Boolean)) view = filtered;
+    }
+    return pickOutcomes(view, ps.playerId, order, limits?.lossExempt ?? null);
   };
   const lpCap = gdOf(m, ps)?.lpCapPerRound ?? 10;
   const lpLossAt = (idx) => {
@@ -966,7 +972,7 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
       ps._prtsAnchorFallback = false;
       return pickOf('anchor');
     }
-    const hPick = pickOf('hyper');
+    const hPick = pickOf('hyper', { excludeCombat: true });
     if (!hPick) return null;
     const aPick = pickOf('anchor');
     const unlocked = hasUnlockedEngine(m, ps, gdOf(m, ps));
@@ -976,7 +982,10 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
     const aLoss = aPick ? lpLossAt(aPick.index) : hLoss;
     const anchorMates = (Array.isArray(m?.order) ? m.order : [])
       .filter((p) => p && p !== ps && p.alive !== false && !prtsDesignatedPolicy(m, p).isPrimaryCarryRole());
-    const uniteSafe = !m?.isSolo && anchorMates.length > 0 && prtsAnchorsQuiet(m, ps);
+    const uniteSafe = !m?.isSolo
+      && !prtsLpDanger(m, ps)
+      && anchorMates.length > 0
+      && prtsAnchorsQuiet(m, ps);
     // Prevent a 'hyper' layout pick from leaking enough LP to self-demote Hyper or eliminate the seat
     // when an 'anchor' layout from the same rehearsal keeps strictly more LP.
     // When co-op anchor teammates are forecast quiet (Unite rescue active), leaks are intercepted in Unite,
@@ -992,7 +1001,7 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
   };
   /** what the rehearsal itself picked (the 'hyper' order): the layout while no outcome is in */
   let ran = job.best;
-  job.twoPicks = () => ({ hyper: pickOf('hyper')?.index ?? null, anchor: pickOf('anchor')?.index ?? null });
+  job.twoPicks = () => ({ hyper: pickOf('hyper', { excludeCombat: true })?.index ?? null, anchor: pickOf('anchor')?.index ?? null });
   job.fieldedIndex = () => {
     const picked = choosePick();
     const index = picked ? picked.index : null;
@@ -4408,7 +4417,7 @@ export function prtsFinishLayout(m, ps) {
   fillUnusedDeploySlots(m, ps);
   optimizeLisaGainTrigger(m, ps);
   const skipRig = m.round < gd.bossRound
-    && (!!ps._prtsAnchorFallback || ((ps.lp ?? 0) < 18 && !hasUnlockedEngine(m, ps, gd)));
+    && (!!ps._prtsAnchorFallback || ((ps.lp ?? 0) < HYPER_WARM_MIN_LP && !hasUnlockedEngine(m, ps, gd)));
   ps._prtsAnchorFallback = false;
   if (!skipRig) applyHyperMultiplierRig(m, ps);
 }

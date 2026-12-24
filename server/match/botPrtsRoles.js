@@ -3,6 +3,8 @@
 // and support (Touch utility) isolated without cross-role rule interference.
 // Pure ESM (browser Worker safe): no imports from other botPrts* modules, no Math.random, no Node built-ins.
 
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
+
 export const EXECUTOR_ALTER_BASE = 'chess_char_5_01_a';
 export const CIVILIGHT_BASE = 'chess_char_4_25_a';
 export const SARIA_BASE = 'chess_char_5_11_a';
@@ -225,7 +227,9 @@ export function hasActiveConverter(gd, ps) {
         .map((s) => s.trim())
         .filter(Boolean);
       for (const b of targets) {
-        if (gd.bond?.(b)?.countMode !== 'BOARD_AND_DECK' && !!ps.bonds?.[b]?.active) {
+        if (gd.bond?.(b)?.countMode !== 'BOARD_AND_DECK'
+          && !!ps.bonds?.[b]?.active
+          && (ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP) {
           return true;
         }
       }
@@ -267,6 +271,7 @@ export function canFieldActiveConverter(gd, ps) {
       for (const b of targets) {
         const bRec = gd.bond?.(b);
         if (!bRec || bRec.countMode === 'BOARD_AND_DECK') continue;
+        if ((ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0) >= BOND_LAYER_CAP) continue;
         const th0 = bRec.thresholds?.[0] ?? 99;
         if ((ownedByBond.get(b) || 0) >= th0) return true;
       }

@@ -666,11 +666,10 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     // Two-regime discipline: once any full infinite unlock is active, preserve rolling cash
     // strictly for cash-neutral/profit units unless overflowing (>= 25g pre-boss, >= 12g/4g R14, >= 0g R15).
     if (unlocked) {
-      const cashOutFloor = round >= lastRound
-        ? 0
-        : (round >= bossRound
-          ? (g.leftoverKeptBands?.includes(ps?.bandId) ? 12 : 4)
-          : 25);
+      const bossConverterLive = round >= bossRound && canFieldActiveConverter(g, ps);
+      const cashOutFloor = bossConverterLive
+        ? (round >= lastRound ? 0 : (g.leftoverKeptBands?.includes(ps?.bandId) ? 12 : 4))
+        : 25;
       return (ps?.funds ?? 0) >= cashOutFloor ? 1 : 0;
     }
 

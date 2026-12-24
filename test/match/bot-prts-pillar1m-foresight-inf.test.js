@@ -11,6 +11,7 @@ import { enforceEngineLayout, prtsEngineSync } from '../../server/match/botPrtsR
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
 import {
   ASTGENNE_BASE,
+  canFieldActiveConverter,
   CIVILIGHT_BASE,
   closingUnlockGap,
   DUSK_BASE,
@@ -1309,6 +1310,166 @@ test('Pillar 1-m v9: scoreCycleShopSlot accepts discounted 2g Gnosis (+20L/1g) a
     const sc = scoreCycleShopSlot(m, ps, gd, discSlot, 2, 0, false, 0);
     assert.ok(discSlot.price <= 2, `expected discounted T4 price <= 2, got ${discSlot.price}`);
     assert.ok(sc > 0, `discounted ${discSlot.price}g Gnosis (+20L/1g) must be accepted, got ${sc}`);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v10: prtsPrepareTwoPicks excludes combat alt from hyper pick while anchor keeps it', () => {
+  const { m, ps } = makeHyper(114, { round: 11, lp: 15, funds: 20, level: 5 });
+  try {
+    setInvest(m, ps, 35);
+    m.isSolo = false;
+    m.order[1].lp = 29;
+    m.order[2].lp = 19;
+    m.order[3].lp = 21;
+    m.lastResults = new Map([
+      [m.order[1].playerId, { perfect: true, leaked: [] }],
+      [m.order[2].playerId, { perfect: true, leaked: [] }],
+      [m.order[3].playerId, { perfect: true, leaked: [] }],
+    ]);
+    m.prtsHyperJudge = 'always';
+    const hyperPlan = new Map();
+    hyperPlan.label = { kind: 'default' };
+    const combatAlt = new Map();
+    combatAlt.label = { kind: 'combat' };
+    const mkOutcome = (leaks, gain, kills, time) => ({
+      kind: 'normal',
+      timeLimit: 60,
+      result: {
+        reason: 'cleared',
+        time,
+        synthetic: false,
+        perPlayer: {
+          [ps.playerId]: {
+            leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+            bossDamage: 0,
+            killed: kills,
+            deaths: 0,
+            layerGains: { investShip: gain },
+            down: [],
+            active: [],
+          },
+        },
+      },
+    });
+    const job = {
+      plans: [hyperPlan, combatAlt],
+      best: hyperPlan,
+      outcomes: [
+        // Candidate 0 (Hyper 2x Suzuran board): 6 leaks, same combat layerGains.
+        mkOutcome(6, 0, 10, 30),
+        // Candidate 1 (combat alt, strips 2x Suzuran): 0 leaks, same combat layerGains.
+        mkOutcome(0, 0, 18, 25),
+      ],
+    };
+    prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+    assert.equal(job.fieldedIndex(), 0, 'hyper pick must exclude combat alt so 2x Suzuran stays fielded');
+    assert.equal(job.twoPicks().anchor, 1, 'anchor pick must still be able to choose combat alt');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v10: prtsPrepareTwoPicks disables uniteSafe when prtsLpDanger is true (5601840b R11 safety)', () => {
+  const { m, ps } = makeHyper(115, { round: 11, lp: 12, funds: 20, level: 5 });
+  try {
+    setInvest(m, ps, 35);
+    m.isSolo = false;
+    m.order[1].alive = false;
+    m.order[2].lp = 2;
+    m.order[3].lp = 11;
+    m.lastResults = new Map([
+      [m.order[2].playerId, { perfect: true, leaked: [] }],
+      [m.order[3].playerId, { perfect: true, leaked: [] }],
+    ]);
+    m.prtsHyperJudge = 'always';
+    const hyperPlan = new Map();
+    hyperPlan.label = { kind: 'default' };
+    const safePlan = new Map();
+    safePlan.label = { kind: 'variant' };
+    const mkOutcome = (leaks, gain, kills, time) => ({
+      kind: 'normal',
+      timeLimit: 60,
+      result: {
+        reason: 'cleared',
+        time,
+        synthetic: false,
+        perPlayer: {
+          [ps.playerId]: {
+            leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+            bossDamage: 0,
+            killed: kills,
+            deaths: 0,
+            layerGains: { investShip: gain },
+            down: [],
+            active: [],
+          },
+        },
+      },
+    });
+    const job = {
+      plans: [hyperPlan, safePlan],
+      best: hyperPlan,
+      outcomes: [
+        // Candidate 0 leaks 10 LP -> LP 12 - 10 = 2 < HYPER_WARM_MIN_LP (10)
+        mkOutcome(10, 40, 8, 30),
+        // Candidate 1 leaks 0 LP
+        mkOutcome(0, 5, 18, 25),
+      ],
+    };
+    prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+    assert.equal(job.fieldedIndex(), 1, 'low-LP/low-teamLp seat must not waive warm-floor anchor fallback');
+    assert.equal(ps._prtsAnchorFallback, true, 'must flag _prtsAnchorFallback under prtsLpDanger');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v10: capped-999 converter disables R14-R15 cash-out floor below 25g', () => {
+  const { m, gd, ps } = makeHyper(116, { round: 15, lp: 15, funds: 18, level: 6 });
+  try {
+    const policy = new PrtsHyperPolicy();
+    setInvest(m, ps, 110);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 999;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 999 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+
+    assert.equal(canFieldActiveConverter(gd, ps), false, 'all-999 converter targets must not count as live');
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R15 with only capped-999 converter must keep 25g cash-out floor');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v10: naturalInfiniteSteps Pass 2 advances th0=3 converter bond from 1/3 to 2/3', () => {
+  const { m, gd, ps } = makeHyper(117, { round: 12, lp: 15, funds: 25, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.layers.yanShip = 42;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+
+    const yanRec = gd.bond('yanShip');
+    const yanPick = yanRec.members.find(
+      (id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && gd.baseIdOf(id) !== DUSK_BASE && !gd.chess(id)?.bonds?.includes('investShip'),
+    );
+    assert.ok(yanPick, 'found non-Dusk Yan member');
+    const price = gd.chessPrice(yanPick);
+    ps.shop.slots = [
+      { kind: 'chess', id: yanPick, price, basePrice: price, sold: false, frozen: false },
+    ];
+    const gen = naturalInfiniteSteps(m, ps, { maxActions: 1, reserve: 0 });
+    gen.next();
+    assert.equal(ps.shop.slots[0].sold, true, 'unlocked seat with *Dusk (1/3 yanShip) must buy 2nd Yan member (2/3)');
   } finally {
     m.dispose();
   }
