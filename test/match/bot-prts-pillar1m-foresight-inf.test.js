@@ -2092,14 +2092,25 @@ test('Pillar 1-m v16: multi-retrigger seat hunts & locks Flametail, relaxes R10+
     b.m.dispose();
   }
 
-  // 3. Bug C: scoreCycleShopSlot on R14 bossConvCashOut respects 20g floor even for high-yield obtain stackers.
+  // 3. Bug C / v17: R14 bossConvCashOut keeps high-yield obtain stacker cycling enabled (v15 85cc8284 6,030L).
+  //    And econPin keeps Flametail + 2x Suzuran on board on R14 when keepForHidden is active (0abc7250 R14).
   const c = makeHyper(134, { round: 14, lp: 15, funds: 15, level: 6 });
   try {
     const { m, gd, ps } = c;
     ps.bandId = 'band_lisa';
     setInvest(m, ps, 121);
+    const ft = give(m, ps, 'chess_char_4_19_a', 'hand');
+    const s1 = give(m, ps, 'chess_char_5_10_a', 'hand');
+    const s2 = give(m, ps, 'chess_char_5_10_a', 'hand');
     give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
     give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_15_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_6_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_19_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_5_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_15_a')));
+    give(m, ps, 'chess_char_6_11_a', 'board', legalTileFor(m, ps, 'chess_char_6_11_a'));
+    give(m, ps, 'chess_char_5_14_a', 'board', legalTileFor(m, ps, 'chess_char_5_14_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_5_21_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_21_a')));
+    give(m, ps, 'chess_char_4_21_a', 'board', legalTileFor(m, ps, 'chess_char_4_21_a'));
     ps.recompute();
     ps.layers.investShip = 121;
     ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
@@ -2107,9 +2118,10 @@ test('Pillar 1-m v16: multi-retrigger seat hunts & locks Flametail, relaxes R10+
 
     const gnosisId = 'chess_char_4_13_a'; // T4 high-yield obtain stacker
     const slot = { kind: 'chess', id: gnosisId, price: 2, basePrice: 2, sold: false, frozen: false };
-    assert.equal(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0), -1, 'R14 funds=15 < 20g must block -1g high-yield cycle');
-    ps.funds = 22;
-    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R14 funds=22 >= 20g must allow -1g high-yield cycle');
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R14 with live converter must keep high-yield cycling enabled');
+
+    const uids = new Set(prtsChooseLineup(m, ps, buildContext(m, ps)).set.map((p) => p.uid));
+    assert.ok(uids.has(ft.uid) && uids.has(s1.uid) && uids.has(s2.uid), 'R14 econPin must retain Flametail + 2x Suzuran when keepForHidden is active');
   } finally {
     c.m.dispose();
   }

@@ -698,7 +698,6 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   const highYieldStackCycleOk = !profitOnly
     && highYieldLayers >= 10
     && basePrice - cashBack <= 1 + 1e-9
-    && (!bossConvCashOut || maxNetSpend > 0)
     && ps.funds - price >= (bossConvCashOut ? reserve : (reserve + 5))
     && hasUnlockedEngine(m, ps, gd);
   const minLeftFunds = bossConvCashOut
