@@ -110,6 +110,7 @@ import {
   DUSK_BASE,
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
+  hasActiveEngineBond,
   hasUnlockedEngine,
   HYPER_UNLOCKED_MIN_LP,
   INES_BASE,
@@ -139,6 +140,7 @@ import {
   allianceDamageMul,
   classifyEngineRole,
   COMBAT_ITEM_CATEGORIES,
+  converterTargetBonds,
   copyFrontOperators,
   enablerDeals,
   engineBuyValue,
@@ -338,8 +340,14 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
 
   const invMul = investorMultiplier(ps);
   const inFocusOrSecond = (rec.bonds || []).some(named);
-  const activeBonds = new Set(Object.entries(ps.bonds || {}).filter(([, b]) => b && b.active).map(([id]) => id));
-  if (focus) activeBonds.add(focus);
+  const realActiveBonds = new Set(Object.entries(ps.bonds || {}).filter(([, b]) => b && b.active).map(([id]) => id));
+  const activeBonds = new Set(realActiveBonds);
+  const preUnlockHyperFocus = hasActiveEngineBond(m, ps, gd)
+    && !hasUnlockedEngine(m, ps, gd)
+    && prtsDesignatedPolicy(m, ps).isDesignatedEngineSeat(m, ps);
+  if (focus && (!preUnlockHyperFocus || realActiveBonds.has(focus) || (ps.layers?.[focus] || 0) > 0)) {
+    activeBonds.add(focus);
+  }
   for (const b of seconds) activeBonds.add(b);
 
   for (const [b, n] of acquireLayers(m, ps, rec)) {
@@ -371,8 +379,10 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
       else if (g.effectKey === 'SERVER_SELL_CHESS_GAIN_SPECIAL_GOODS') out.sellRecruit = true;
     } else if (g.eventType === 'SERVER_REFRESH_SHOP') {
       if (g.effectKey === 'SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT') {
-        out.isRefreshEngine = true;
-        out.benchPassive = true;
+        if (bondList(bs.bond).some((b) => realActiveBonds.has(b))) {
+          out.isRefreshEngine = true;
+          out.benchPassive = true;
+        }
         const hits = bondList(bs.bond).some((b) => activeBonds.has(b));
         if (hits) out.recurringEngine += 2;
       }
@@ -397,8 +407,13 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
           (15 / Math.max(1, Number(bb.count) || 3)) * (Number(bb.layer) || 2) * (hits ? 2 : 1),
         );
       } else if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && bs.add_method === 'round_gain_char') {
+        const rawTargets = bondList(bs.bond);
+        const usefulTargets = rawTargets.filter(
+          (b) => gd.bond(b)?.countMode !== 'BOARD_AND_DECK' || hasUnreachedBondMilestone(gd, ps, b),
+        );
+        if (rawTargets.length > 0 && usefulTargets.length === 0) continue;
         out.isGainCountEngine = true;
-        const hits = bondList(bs.bond).some((b) => activeBonds.has(b));
+        const hits = usefulTargets.some((b) => activeBonds.has(b));
         // the trait stacks only an active alliance (Grain Buds, garrison_31_a: "已激活的【炎】层数+1"): row 6j
         if (hits) out.gainCountLive = true;
         out.recurringEngine += hits ? 3 : 1;
@@ -417,7 +432,9 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
       } else if (g.effectKey === 'SERVER_MOST_BOND') {
         out.estLayersPerRound += 14;
       } else if (g.effectKey === 'SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER') {
-        out.isRefreshEngine = true;
+        if (bondList(bs.bond).some((b) => realActiveBonds.has(b))) {
+          out.isRefreshEngine = true;
+        }
         const hits = bondList(bs.bond).some((b) => activeBonds.has(b));
         out.recurringEngine += hits ? 3 : 1;
       } else if (/BOND|LAYER|GOLD|EQUIP|REFRESH|TRIGGER|FRONT|MOST_BOND/.test(g.effectKey || '')) {
@@ -981,7 +998,7 @@ function needLineupPoints(ps, ctx, set) {
   return v;
 }
 
-function unitStandAloneScore(m, ps, piece, ctx) {
+function unitStandAloneScore(m, ps, piece, ctx, { ignoreHyperRig = false } = {}) {
   const gd = ctx.gd;
   const rec = gd.chess(piece.id);
   if (!rec) return 0;
@@ -1014,7 +1031,7 @@ function unitStandAloneScore(m, ps, piece, ctx) {
     if (gd.item(it.id)?.canGiveBond) v += 10;
   }
 
-  if (m.round < gd.bossRound) {
+  if (!ignoreHyperRig && m.round < gd.bossRound) {
     const econ = analyzeChessGarrisons(m, ps, rec, ctx.focus, ctx.seconds);
     const engineHits = econ.recurringEngine > 0 || (ctx.focus && engineFor(m, rec, ctx.focus));
     if (engineHits) v += rec.isGolden ? 30 : 18;
@@ -1049,7 +1066,27 @@ function hasUnreachedBondMilestone(gd, ps, bondId) {
   return milestones.some((ms) => curLayers < (ms?.layer ?? Infinity));
 }
 
-function buildHyperEngineFieldInfo(gd, allPieces) {
+function computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGolden = false) {
+  if (!bonds || !(round >= 8 || (ps.round?.gainedChess || 0) > 0 || (ps.round?.spent || 0) > 0)) return 0;
+  const activeOwn = converterTargetBonds(gd, rec).filter((b) => !!bonds?.[b]?.active).length;
+  if (activeOwn <= 0) return 0;
+  const goldMul = gd.isGolden(piece.id) ? 2 : 1;
+  let estStacks = 0;
+  for (const gid of rec.garrisonIds || []) {
+    const g = gd.garrison(gid);
+    if (!g) continue;
+    if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && g.bbStr?.add_method === 'round_gain_char') {
+      estStacks += (ps.round?.gainedChess || 0) * Math.max(1, Number(g.bb?.multi ?? 1));
+    } else if (g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST') {
+      const per = Math.max(1, Number(g.bb?.count ?? 3));
+      estStacks += Math.floor((ps.round?.spent || 0) / per) * Math.max(1, Number(g.bb?.layer ?? 1));
+    }
+  }
+  const val = 55 * activeOwn * goldMul + Math.min(180, estStacks * activeOwn * goldMul * 1.5);
+  return isDupNonGolden ? val * 0.6 : val;
+}
+
+function buildHyperEngineFieldInfo(gd, pieces, ps = null, bonds = null, round = 0) {
   const table = retriggerTable(gd);
   const retriggerBases = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
   const prepStartTriggerBases = new Set(
@@ -1065,7 +1102,8 @@ function buildHyperEngineFieldInfo(gd, allPieces) {
   let hasObtain = false;
   let hasPrepStartTrigger = false;
   let hasInBoardPrepEndPrinter = false;
-  for (const p of allPieces) {
+  let bestPrepEndCopyBonus = 0;
+  for (const p of pieces) {
     if (!p || p.kind !== 'chess') continue;
     const base = gd.baseIdOf(p.id);
     if (obtainBases.has(base)) hasObtain = true;
@@ -1078,16 +1116,32 @@ function buildHyperEngineFieldInfo(gd, allPieces) {
     ) {
       hasPrepStartTrigger = true;
     }
+    let pieceCopyVal = 0;
     if (rec && classifyEngineRole(gd, rec).isConverter) {
-      hasInBoardPrepEndPrinter = true;
+      pieceCopyVal = Math.max(
+        pieceCopyVal,
+        computeConverterPieceBonus(gd, ps || {}, p, rec, bonds, round, false),
+      );
+      if (!bonds) hasInBoardPrepEndPrinter = true;
     }
     if (
       rec
       && traitsOf(gd, rec).some(
-        (t) => t.kind === 'stacks' && t.event === 'prepEnd' && t.counter === 'obtained' && t.inBoard,
+        (t) => t.kind === 'stacks'
+          && t.event === 'prepEnd'
+          && t.counter === 'obtained'
+          && t.inBoard
+          && (!ps || (t.bonds || []).some((b) => !!ps.bonds?.[b]?.active && hasUnreachedBondMilestone(gd, ps, b))),
       )
     ) {
+      const goldMul = gd.isGolden(p.id) ? 2 : 1;
+      const gained = ps?.round?.gainedChess || 0;
+      pieceCopyVal = Math.max(pieceCopyVal, 120 + Math.min(140, gained * goldMul * 2));
       hasInBoardPrepEndPrinter = true;
+    }
+    if (pieceCopyVal > 0) {
+      hasInBoardPrepEndPrinter = true;
+      if (pieceCopyVal > bestPrepEndCopyBonus) bestPrepEndCopyBonus = pieceCopyVal;
     }
   }
   return {
@@ -1097,10 +1151,11 @@ function buildHyperEngineFieldInfo(gd, allPieces) {
     hasObtain,
     hasPrepStartTrigger,
     hasInBoardPrepEndPrinter,
+    bestPrepEndCopyBonus,
   };
 }
 
-function hyperEnginePieceBonus(gd, ps, piece, info, bonds = null, round = 0) {
+function hyperEnginePieceBonus(gd, ps, piece, info, bonds = null, round = 0, { isDupNonGolden = false } = {}) {
   const rec = typeof gd.chess === 'function' ? gd.chess(piece.id) : null;
   if (!rec) return 0;
   let bonus = 0;
@@ -1113,29 +1168,29 @@ function hyperEnginePieceBonus(gd, ps, piece, info, bonds = null, round = 0) {
       && (t.bonds || []).some((b) => !!ps.bonds?.[b]?.active && hasUnreachedBondMilestone(gd, ps, b)),
   );
   if (isUnreachedPrinter) bonus += 120;
-  if (tag.isConverter && bonds && (round >= 8 || (ps.round?.gainedChess || 0) > 0 || (ps.round?.spent || 0) > 0)) {
-    const activeOwn = (rec.bonds || []).filter((b) => !!bonds?.[b]?.active).length;
-    if (activeOwn > 0) {
-      const goldMul = gd.isGolden(piece.id) ? 2 : 1;
-      let estStacks = 0;
-      for (const gid of rec.garrisonIds || []) {
-        const g = gd.garrison(gid);
-        if (!g) continue;
-        if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && g.bbStr?.add_method === 'round_gain_char') {
-          estStacks += (ps.round?.gainedChess || 0) * Math.max(1, Number(g.bb?.multi ?? 1));
-        } else if (g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST') {
-          const per = Math.max(1, Number(g.bb?.count ?? 3));
-          estStacks += Math.floor((ps.round?.spent || 0) / per) * Math.max(1, Number(g.bb?.layer ?? 1));
-        }
-      }
-      bonus += 55 * activeOwn * goldMul + Math.min(180, estStacks * activeOwn * goldMul * 1.5);
-    }
+  const isCappedDeckRoundGainPrinter = tag.isEnginePrinter
+    && !tag.isConverter
+    && tag.isPrepFin
+    && tag.targetEngineBonds.length > 0
+    && tag.targetEngineBonds.every(
+      (b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && !hasUnreachedBondMilestone(gd, ps, b),
+    );
+  if (isCappedDeckRoundGainPrinter && hasUnlockedEngine(null, ps, gd)) {
+    const yieldSlot = info.hasInBoardPrepEndPrinter || info.bestPrepEndCopyBonus > 0;
+    bonus -= yieldSlot ? 90 : 45;
+  }
+  if (tag.isConverter) {
+    bonus += computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGolden);
   }
   const base = gd.baseIdOf(piece.id);
-  const isRetriggerOrCopier = (info.retriggerBases.has(base) && info.hasObtain)
+  if (info.copyEndBases.has(base) && info.hasInBoardPrepEndPrinter) {
+    bonus += 90;
+  } else if (
+    (info.retriggerBases.has(base) && info.hasObtain)
     || (info.copyStartBases.has(base) && info.hasPrepStartTrigger)
-    || (info.copyEndBases.has(base) && info.hasInBoardPrepEndPrinter);
-  if (isRetriggerOrCopier) bonus += 90;
+  ) {
+    bonus += 90;
+  }
   return bonus;
 }
 
@@ -1158,7 +1213,9 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   let v = 0;
   const seenBoardBases = new Set();
   for (const p of set) {
-    v += standalone?.get(p.uid) ?? unitStandAloneScore(m, ps, p, ctx);
+    v += ignoreHyperRig
+      ? unitStandAloneScore(m, ps, p, ctx, { ignoreHyperRig: true })
+      : (standalone?.get(p.uid) ?? unitStandAloneScore(m, ps, p, ctx));
     const b = gd.baseIdOf(p.id);
     if (!gd.isGolden(p.id) && seenBoardBases.has(b)) {
       if (isBoss || m.round > 12) {
@@ -1216,7 +1273,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
   let sustain = 0;
   let exCount = 0;
   let hasCiv = false;
-  let hasMtn = false;
+  let mtnCount = 0;
   let hasInes = false;
   let hasSantalla = false;
   let hasSilence = false;
@@ -1239,7 +1296,7 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     if (isTeamSustainRec(rec)) sustain++;
     if (b === EXECUTOR_ALTER_BASE) exCount++;
     else if (b === CIVILIGHT_BASE) hasCiv = true;
-    else if (b === MOUNTAIN_BASE) hasMtn = true;
+    else if (b === MOUNTAIN_BASE) mtnCount++;
     else if (b === INES_BASE) hasInes = true;
     else if (b === SANTALLA_BASE) hasSantalla = true;
     else if (b === SILENCE_BASE) {
@@ -1252,6 +1309,8 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     else if (b === VINA_BASE) hasVina = true;
   }
 
+  let legacyRigBonus = 0;
+  let genericRigBonus = 0;
   if (!ignoreHyperRig && hyperFarm) {
     const visiAct = !!bonds.visiShip?.active;
     const invAct = !!bonds.investShip?.active;
@@ -1273,31 +1332,40 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     const miraPrimary = !isBondBlocked(m, gd, 'miraShip') && miraAct && (ps.layers?.miraShip || 0) < 100;
 
     if (!safeToFarm) {
-      if (visiPrimary && exCount >= 1) v += 45;
-      if (invPrimary && hasMtn) v += 45;
-      if (visiPrimary && hasSantalla) v += 30;
+      if (visiPrimary && exCount >= 1) legacyRigBonus += 45;
+      if (invPrimary && mtnCount > 0) legacyRigBonus += 45;
+      if (visiPrimary && hasSantalla) legacyRigBonus += 30;
     } else {
       if (visiPrimary) {
-        if (exCount >= 1) v += 70;
-        if (exCount >= 2) v += 45;
-        if (hasCiv && exCount >= 1) v += 45;
-        if (hasSantalla) v += 50;
-        if (hasInes) v += 35;
-        if (hasBagpipe) v += 20;
-        if (hasSilence && (m.round <= 9 || hasGoldenSilence)) v += 15;
+        if (exCount >= 1) legacyRigBonus += 70;
+        if (exCount >= 2) legacyRigBonus += 45;
+        if (hasCiv && exCount >= 1) legacyRigBonus += 45;
+        if (hasSantalla) legacyRigBonus += 50;
+        if (hasInes) legacyRigBonus += 35;
+        if (hasBagpipe) legacyRigBonus += 20;
+        if (hasSilence && (m.round <= 9 || hasGoldenSilence)) legacyRigBonus += 15;
       }
-      if (invPrimary && hasMtn) v += 70;
-      if (miraPrimary && hasVina) v += 40;
+      if (invPrimary && mtnCount > 0) {
+        legacyRigBonus += 70;
+        if (mtnCount >= 2) legacyRigBonus += 55;
+      }
+      if (miraPrimary && hasVina) legacyRigBonus += 40;
       const anyEngineAct = invAct || visiAct || miraAct;
-      if (m.round >= 9 && astAct && anyEngineAct && hasAstgenne) v += 45;
-      if (m.round >= 8 && duskAct && anyEngineAct && hasDusk) v += 40;
-      const hasActivePrepFinPrinter = (hasMtn && invPrimary)
+      if (m.round >= 9 && astAct && anyEngineAct && hasAstgenne) legacyRigBonus += 45;
+      if (m.round >= 8 && duskAct && anyEngineAct && hasDusk) legacyRigBonus += 40;
+      const hasAnyActiveConverter = set.some((p) => {
+        const rec = gd.chess(p.id);
+        return !!rec && classifyEngineRole(gd, rec).isConverter
+          && converterTargetBonds(gd, rec).some((b) => !!bonds[b]?.active);
+      });
+      const hasActivePrepFinPrinter = (mtnCount > 0 && invPrimary)
         || ((hasSantalla || hasInes) && visiPrimary)
         || (hasDusk && m.round >= 8 && duskAct && anyEngineAct)
-        || (hasAstgenne && m.round >= 9 && astAct && anyEngineAct);
+        || (hasAstgenne && m.round >= 9 && astAct && anyEngineAct)
+        || (hasAnyActiveConverter && m.round >= 8);
       if (sariaCount > 0 && hasActivePrepFinPrinter) {
-        v += 40;
-        if (sariaCount >= 2) v += 35;
+        legacyRigBonus += 40;
+        if (sariaCount >= 2) legacyRigBonus += 35;
       }
     }
   }
@@ -1307,11 +1375,19 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     && m.round < gd.bossRound
     && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps)
   ) {
-    const info = buildHyperEngineFieldInfo(gd, ps.allChess());
+    const info = buildHyperEngineFieldInfo(gd, set, ps, bonds, m.round);
+    const seenConvBases = new Set();
     for (const p of set) {
-      v += hyperEnginePieceBonus(gd, ps, p, info, bonds, m.round);
+      const rec = gd.chess(p.id);
+      const base = gd.baseIdOf(p.id);
+      const isConv = !!rec && classifyEngineRole(gd, rec).isConverter;
+      const isDupNonGolden = isConv && !gd.isGolden(p.id) && seenConvBases.has(base);
+      genericRigBonus += hyperEnginePieceBonus(gd, ps, p, info, bonds, m.round, { isDupNonGolden });
+      if (isConv) seenConvBases.add(base);
     }
   }
+  // Avoid double-counting legacy hyperFarm rig points on top of generic hyperEnginePieceBonus.
+  v += Math.max(legacyRigBonus, genericRigBonus);
 
   if (!isBoss) {
     const duckLobby = hasDuckLordLobby(m, ctx.gd) && m.round >= 5;
@@ -1697,7 +1773,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       else pv += offPlanActive ? 0 : 2;
     }
     if (hyperInfo && !ignoreHyperRig) {
-      pv += hyperEnginePieceBonus(gd, ps, p, hyperInfo);
+      pv += hyperEnginePieceBonus(gd, ps, p, hyperInfo, ps.bonds, m.round);
     }
     pieceVal.set(p.uid, pv);
   }
@@ -1727,8 +1803,6 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     const visiAct = !!ps.bonds?.visiShip?.active;
     const invAct = !!ps.bonds?.investShip?.active;
     const miraAct = !!ps.bonds?.miraShip?.active;
-    const yanArcAct = !!ps.bonds?.yanShip?.active || !!ps.bonds?.arcaneShip?.active;
-    const skillArcAct = !!ps.bonds?.skillfulShip?.active || !!ps.bonds?.arcaneShip?.active;
     const visiNeed = !isBondBlocked(m, gd, 'visiShip') && visiAct && (ps.layers?.visiShip || 0) < 150;
     const invNeed = !isBondBlocked(m, gd, 'investShip') && invAct && (ps.layers?.investShip || 0) < 100;
     const miraNeed = !isBondBlocked(m, gd, 'miraShip') && miraAct && (ps.layers?.miraShip || 0) < 100;
@@ -1737,16 +1811,26 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     const minRigLp = keepMulti ? (unlocked ? HYPER_UNLOCKED_MIN_LP : 12) : 20;
     const duckOrFragile = (hasDuckLordLobby(m, gd) && m.round >= 5) || (ps.lp ?? 0) < minRigLp;
     const anyPrimary = visiAct || invAct || miraAct;
-    const hasBothArcConv = seed.some((p) => gd.baseIdOf(p.id) === DUSK_BASE)
-      && seed.some((p) => gd.baseIdOf(p.id) === ASTGENNE_BASE);
-    const duskNeed = !duckOrFragile && m.round >= 8 && (yanArcAct || hasBothArcConv) && anyPrimary;
-    const astNeed = !duckOrFragile && m.round >= 8 && (skillArcAct || hasBothArcConv) && anyPrimary;
-    const hasActivePrinter = seed.some((p) => {
+    const seedBasesByBond = new Map();
+    for (const p of seed) {
+      const b = gd.baseIdOf(p.id);
+      for (const cb of gd.chess(p.id)?.bonds || []) {
+        if (!seedBasesByBond.has(cb)) seedBasesByBond.set(cb, new Set());
+        seedBasesByBond.get(cb).add(b);
+      }
+    }
+    const canActivateBondInSeed = (cb) => !isBondBlocked(m, gd, cb)
+      && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK'
+      && (seedBasesByBond.get(cb)?.size || 0) >= (gd.bond(cb)?.thresholds?.[0] ?? 99);
+    const hasSeedConv = !duckOrFragile && m.round >= 8 && anyPrimary && seed.some((p) => {
+      const rec = gd.chess(p.id);
+      return !!rec && classifyEngineRole(gd, rec).isConverter
+        && converterTargetBonds(gd, rec).some((cb) => !!ps.bonds?.[cb]?.active || canActivateBondInSeed(cb));
+    });
+    const hasActivePrinter = hasSeedConv || seed.some((p) => {
       const b = gd.baseIdOf(p.id);
       if (b === MOUNTAIN_BASE) return invNeed;
       if (b === SANTALLA_BASE || b === INES_BASE) return visiNeed;
-      if (b === DUSK_BASE) return duskNeed;
-      if (b === ASTGENNE_BASE) return astNeed;
       return false;
     });
     const exUnits = visiNeed
@@ -1763,12 +1847,36 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       if (visiNeed && exUnits.length) addOne(CIVILIGHT_BASE);
       if (visiNeed) addOne(INES_BASE);
       if (miraNeed) addOne(VINA_BASE);
-      if (duskNeed) addOne(DUSK_BASE);
-      if (astNeed) addOne(ASTGENNE_BASE);
       if (hasActivePrinter) {
         addOne(SARIA_BASE);
         if (unlocked || rigPick.some((p) => classifyEngineRole(gd, gd.chess(p.id)).isConverter)) {
           addOne(SARIA_BASE);
+        }
+      }
+      // Allow pulling a single 1-away activator for an owned converter when LP has margin.
+      if (!ignoreHyperRig && (unlocked || (ps.lp ?? 0) >= 16) && rigPick.length < cap) {
+        const convBonds = new Set();
+        for (const p of rigPick) {
+          const rec = gd.chess(p.id);
+          if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
+          for (const cb of converterTargetBonds(gd, rec)) {
+            if (!isBondBlocked(m, gd, cb) && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK') convBonds.add(cb);
+          }
+        }
+        let pulledOne = false;
+        for (const cb of convBonds) {
+          if (pulledOne) break;
+          const th0 = gd.bond(cb)?.thresholds?.[0] ?? 99;
+          if (th0 > 3) continue;
+          const haveBases = new Set(rigPick.filter((p) => (gd.chess(p.id)?.bonds || []).includes(cb)).map((p) => gd.baseIdOf(p.id)));
+          if (haveBases.size !== th0 - 1) continue;
+          const cand = seed
+            .filter((p) => !rigPick.some((r) => r.uid === p.uid) && !haveBases.has(gd.baseIdOf(p.id)) && (gd.chess(p.id)?.bonds || []).includes(cb))
+            .sort((a, b) => (standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0) || a.uid - b.uid)[0];
+          if (cand) {
+            rigPick.push(cand);
+            pulledOne = true;
+          }
         }
       }
     }
@@ -1859,7 +1967,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
           const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
           const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
-          if (cur < topMs || (ps.round?.gainedChess || 0) >= 3) {
+          if (cur < topMs) {
             live = true;
             break;
           }
@@ -2295,7 +2403,10 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
       const qTag = classifyEngineRole(gd, qRec);
       if (qTag.isEnginePrinter) hasOwnedPrinter = true;
       if (qTag.isInBattle && qTag.targetEngineBonds.length > 0) hasInBattleEngineStacker = true;
-      if (qTag.isPrepStart || traitsOf(gd, qRec).some((t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront')) {
+      if ((qTag.isEnginePrinter && qTag.isPrepStart)
+        || (!qTag.isRetrigger && traitsOf(gd, qRec).some(
+          (t) => t.event === 'prepStart' && t.rule !== 'copyFront' && t.kind !== 'none' && t.kind !== 'stacks',
+        ))) {
         hasPrepStartTrigger = true;
       }
     }
@@ -2345,12 +2456,19 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
   if (!ctx.owned.bases.has(base)) {
     const focusCount = focus ? (ctx.owned.counts.get(focus) || 0) : 0;
     const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
+    const deadFocusPreUnlock = !!focus
+      && prtsDesignatedPolicy(m, ps).isDesignatedEngineSeat(m, ps)
+      && hasActiveEngineBond(m, ps, gd)
+      && !hasUnlockedEngine(m, ps, gd)
+      && !ps.bonds?.[focus]?.active
+      && (ps.layers?.[focus] || 0) === 0;
     if (inFocus && focusCount < focusTop) {
       const nextTh = nextReachableBondThreshold(gd, ps, focus, focusCount);
       const stepBonus = nextTh > 0 && focusCount >= 3
         ? Math.round(8 * ((focusCount + 1) / nextTh))
         : 0;
-      s += 36 + stepBonus + (m.round < gd.bossRound && engineFor(m, rec, focus) ? 10 : 0);
+      const rawFocusBonus = 36 + stepBonus + (m.round < gd.bossRound && engineFor(m, rec, focus) ? 10 : 0);
+      s += deadFocusPreUnlock ? Math.round(rawFocusBonus * 0.35) : rawFocusBonus;
     }
     for (const b of rec.bonds || []) {
       const bond = gd.bond(b);
@@ -2422,7 +2540,14 @@ function unseenSincePrepEnd(ps, piece) {
   return Array.isArray(seen) && !seen.includes(piece.uid);
 }
 
-function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly = false, keepFresh = false, keepEngine = true } = {}) {
+function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
+  keepPairs = true,
+  handOnly = false,
+  keepFresh = false,
+  keepEngine = true,
+  allowPlanProtected = false,
+  allowBenchedGolden = false,
+} = {}) {
   const gd = ctx.gd;
   const focus = ctx.focus;
   const focusTop = focus ? topBondThreshold(gd, focus) : Infinity;
@@ -2433,6 +2558,23 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
   const candidates = handOnly ? ps.hand : [...(ps.temp || []), ...ps.hand];
   const investorKeep = prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps);
   const pagerKeep = pagerKeepUids(m, ps);
+  const hyperActive = prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps)
+    && m.round >= 8
+    && m.round < gd.bossRound
+    && hasActiveEngineBond(m, ps, gd);
+  const ownedConvTargetBonds = new Set();
+  if (hyperActive) {
+    for (const q of ps.allChess()) {
+      const qr = gd.chess(q.id);
+      if (!qr || !classifyEngineRole(gd, qr).isConverter) continue;
+      for (const cb of converterTargetBonds(gd, qr)) {
+        if (!isBondBlocked(m, gd, cb) && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK' && !ps.bonds?.[cb]?.active) {
+          ownedConvTargetBonds.add(cb);
+        }
+      }
+    }
+  }
+  const focusActiveNow = !!focus && !!ps.bonds?.[focus]?.active;
 
   for (const piece of candidates) {
     if (!piece || piece.kind !== 'chess') continue;
@@ -2440,9 +2582,10 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
     if (isSaleLocked(m, ps, piece)) continue;
     // (PRTS split) the pieces this prep protects (planProtected: the round plan's keeps and the protected uids) are
     // never the weakest piece sold for room
-    if (planProtected(m, ps, piece)) continue;
+    if (!allowPlanProtected && planProtected(m, ps, piece)) continue;
     if ((piece.items || []).length > 0) continue;
-    if (gd.isGolden(piece.id)) continue;
+    if (!allowBenchedGolden && gd.isGolden(piece.id)) continue;
+    if ((allowPlanProtected || allowBenchedGolden) && activeBoardAndDeckDrop(gd, ps, piece)) continue;
     if (keepFresh && (piece.boughtRound === m.round || unseenSincePrepEnd(ps, piece))) continue;
     const rec = gd.chess(piece.id);
     if (!rec || rec.diyFor) continue;
@@ -2453,10 +2596,28 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs = true, handOnly
     const econ = analyzeChessGarrisons(m, ps, rec, focus, ctx.seconds);
     if (keepEngine && m.round < gd.bossRound && (econ.benchPassive || econ.isGainCountEngine || econ.isRefreshEngine)) continue;
 
-    const inFocus = !!focus && (rec.bonds || []).includes(focus);
-    if (keepEngine && focusIncomplete && inFocus) continue;
+    const pieceTag = classifyEngineRole(gd, rec);
+    const isWantedConv = hyperActive
+      && pieceTag.isConverter
+      && converterTargetBonds(gd, rec).some(
+        (cb) => !isBondBlocked(m, gd, cb)
+          && (!!ps.bonds?.[cb]?.active || (gd.tierOf(piece.id) || 1) >= 5 || ownedConvTargetBonds.has(cb)),
+      );
+    const helpsConvBond = hyperActive
+      && ownedConvTargetBonds.size > 0
+      && (rec.bonds || []).some((cb) => ownedConvTargetBonds.has(cb));
+    if (keepEngine && (isWantedConv || helpsConvBond)) continue;
 
-    const v = unitStandAloneScore(m, ps, piece, ctx) + (inFocus ? 25 : 0);
+    const inFocus = !!focus && (rec.bonds || []).includes(focus);
+    const keepFocusSingle = focusIncomplete && inFocus && (!hyperActive || focusActiveNow);
+    if (keepEngine && keepFocusSingle) continue;
+
+    const focusBonus = (inFocus && (!hyperActive || focusActiveNow)) ? 25 : 0;
+    const v = unitStandAloneScore(m, ps, piece, ctx)
+      + focusBonus
+      + (isWantedConv ? 120 : 0)
+      + (helpsConvBond ? 95 : 0)
+      + (gd.isGolden(piece.id) ? 500 : 0);
     if (v < worstScore) {
       worstScore = v;
       worst = piece;
@@ -2807,6 +2968,10 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
  * `chosenUids`: the lineup's uids when the caller has already chosen one (else the fast lineup is taken).
  */
 export function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps), chosenUids = null) {
+  if (freeSlot(ps.hand) < 0) {
+    useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+    if (freeSlot(ps.hand) >= 0) return true;
+  }
   const chosenSet = chosenUids ?? new Set(prtsChooseLineup(m, ps, ctx, { fast: true }).set.map((p) => p.uid));
   if (!sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: true, handOnly: true })) {
     sellWeakestPrtsHand(m, ps, chosenSet, ctx, { keepPairs: false, handOnly: true, keepEngine: false });
@@ -3157,6 +3322,8 @@ export function prtsSellJunk(m, ps) {
   const has501 = ps.allChess().some((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE);
   const owned501 = ps.allChess().filter((p) => gd.baseIdOf(p.id) === EXECUTOR_ALTER_BASE && !gd.isGolden(p.id)).length;
   const owned304 = ps.allChess().filter((p) => gd.baseIdOf(p.id) === SWIRE_ALTER_BASE).length;
+  const ownedMtn = ps.allChess().filter((p) => gd.baseIdOf(p.id) === MOUNTAIN_BASE && !gd.isGolden(p.id)).length;
+  const hasGoldenMtn = ps.allChess().some((p) => gd.baseIdOf(p.id) === MOUNTAIN_BASE && gd.isGolden(p.id));
   const ownedDusk = ps.allChess().filter((p) => gd.baseIdOf(p.id) === DUSK_BASE && !gd.isGolden(p.id)).length;
   const hasGoldenDusk = ps.allChess().some((p) => gd.baseIdOf(p.id) === DUSK_BASE && gd.isGolden(p.id));
   const ownedAstgenne = ps.allChess().filter((p) => gd.baseIdOf(p.id) === ASTGENNE_BASE && !gd.isGolden(p.id)).length;
@@ -3224,7 +3391,7 @@ export function prtsSellJunk(m, ps) {
     const keepHyperRig = hyperFarm && m.round >= 7 && (
       needInvBridge
       || needVisiBridge
-      || (!isBondBlocked(m, gd, 'investShip') && invL < 100 && base === MOUNTAIN_BASE && isUniqueBase)
+      || (!isBondBlocked(m, gd, 'investShip') && invL < 100 && base === MOUNTAIN_BASE && (isUniqueBase || (!hasGoldenMtn && ownedMtn <= 2)))
       || (m.round <= 11 && (!isBondBlocked(m, gd, 'investShip') || !isBondBlocked(m, gd, 'yanShip'))
         && base === SWIRE_ALTER_BASE && owned304 <= 3)
       || (!isBondBlocked(m, gd, 'visiShip') && visiL < 150 && (
@@ -3500,10 +3667,16 @@ function evalShopChess(m, ps, slot, ctx, {
   const at = copyOfferAt(ctx, slot.id, shopAt);
   const parts = {};
   let sc = prtsBuyScore(m, ps, slot.id, ctx, { offerAt: at, parts }) - netPrice;
+  const deadFocusPreUnlock = !!ctx.focus
+    && prtsDesignatedPolicy(m, ps).isDesignatedEngineSeat(m, ps)
+    && hasActiveEngineBond(m, ps, gd)
+    && !hasUnlockedEngine(m, ps, gd)
+    && !ps.bonds?.[ctx.focus]?.active
+    && (ps.layers?.[ctx.focus] || 0) === 0;
   const focusNextTh = ctx.focus ? nextReachableBondThreshold(gd, ps, ctx.focus, focusCount) : 0;
   const forceBuy = merges
-    || (focusNew && (focusCount < 3 || focusNextTh > 0))
-    || (isFocusDiy && ownedCopies === 0 && funds >= price + 4)
+    || (focusNew && !deadFocusPreUnlock && (focusCount < 3 || focusNextTh > 0))
+    || (isFocusDiy && !deadFocusPreUnlock && ownedCopies === 0 && funds >= price + 4)
     || (m.round < gd.bossRound && econ.gainMorph > 0);
 
   const onBoardBase = cur.set.some((p) => gd.baseIdOf(p.id) === base);
@@ -4126,7 +4299,9 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     }
     const tokenIdx = tokenCard ? tokenCard.idx : -1;
     if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask, held: cost, tokenIdx };
-    if (depth === 0) continue;
+    // player/economy.js rejects every buy (including merges) when the hand is full, so never plan a future refresh
+    // horizon when zero hand slots are free.
+    if (depth === 0 || handFree <= 0) continue;
 
     const taken = new Map(chain?.taken || []);
     for (const c of picked) {
@@ -4666,26 +4841,31 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     const refreshLayerGain = m.round < gd.bossRound ? refreshLayers(m, ps) : 0;
     const wantRefresh = plan ? plan.horizon >= 1 : ps.funds - refreshCost >= 1;
 
-    if (ps.shop.freeRefreshes > 0 && freeRefreshesTaken < 24 && (wantRefresh || plan?.freezeLook)) {
+    const hasHandSpace = freeSlot(ps.hand) >= 0;
+    const preUnlockHyperRefresh = prtsDesignatedPolicy(m, ps).isDesignatedEngineSeat(m, ps)
+      && hasActiveEngineBond(m, ps, gd)
+      && !hasUnlockedEngine(m, ps, gd);
+
+    if (ps.shop.freeRefreshes > 0 && freeRefreshesTaken < 24 && hasHandSpace && (wantRefresh || plan?.freezeLook)) {
       if (!tryAction(() => ps.refresh())) return;
       freeRefreshesTaken++;
       continue;
     }
 
     const canTakePaid = refreshCost === 0 || paidRefreshes < maxPaidRefreshes;
-    if (bandRigged && canTakePaid && ps.funds >= refreshCost + 2 + reserve) {
+    if (bandRigged && canTakePaid && hasHandSpace && ps.funds >= refreshCost + 2 + reserve) {
       if (!tryAction(() => ps.refresh())) return;
       if (refreshCost > 0) paidRefreshes++;
       continue;
     }
 
-    if (!fillOnly && canTakePaid && refreshLayerGain >= 2 && ps.funds >= refreshCost + 2 + reserve) {
+    if (!fillOnly && canTakePaid && hasHandSpace && !preUnlockHyperRefresh && refreshLayerGain >= 2 && ps.funds >= refreshCost + 2 + reserve) {
       if (!tryAction(() => ps.refresh())) return;
       if (refreshCost > 0) paidRefreshes++;
       continue;
     }
 
-    if (canPaidRefresh && wantRefresh && (!ps.shop.frozen || paidRefreshes === 0) && !prtsHandStuck(m, ps)) {
+    if (canPaidRefresh && hasHandSpace && wantRefresh && (!ps.shop.frozen || paidRefreshes === 0) && !prtsHandStuck(m, ps)) {
       if (!tryAction(() => ps.refresh())) return;
       paidRefreshes++;
       continue;

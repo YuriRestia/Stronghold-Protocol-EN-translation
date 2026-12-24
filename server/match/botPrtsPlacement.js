@@ -52,10 +52,12 @@ import {
   customKeepUids,
   deckCountingBonds,
   hasUnlockedEngine,
+  HYPER_WARM_MIN_LP,
+  isSaleLocked,
   MOUNTAIN_BASE,
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
-import { classifyEngineRole } from './botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds } from './botPrtsTraits.js';
 import {
   buildContext,
   hitsFlyRec,
@@ -791,6 +793,10 @@ export function prtsPrepEndState(m, ps, board) {
         tryAction(() => sps.move(p.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'));
       }
     }
+    if (hasPositionalPrepEnd(gd, placed)
+      && prtsEffectivePolicy(sm, sps, { rawRole: prtsState(sps).role }).isHyperFarmingActive(sm, sps)) {
+      applyHyperMultiplierRig(sm, sps);
+    }
     sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
     sps.endPrep();
     post = { layers: { ...(sps.layers || {}) }, funds: Number(sps.funds) || 0 };
@@ -944,13 +950,43 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
   const pickOf = (order) => {
     const list = outcomes();
     if (!list.some(Boolean)) return null;
-    return pickOutcomes(list, ps.playerId, order, limits?.lossExempt ?? null).index;
+    return pickOutcomes(list, ps.playerId, order, limits?.lossExempt ?? null);
+  };
+  const lpCap = gdOf(m, ps)?.lpCapPerRound ?? 10;
+  const lpLossAt = (idx) => {
+    const pp = outcomes()[idx]?.result?.perPlayer?.[ps.playerId];
+    const leaks = Array.isArray(pp?.leaked) ? pp.leaked.filter((l) => l && l.counted !== false).length : 0;
+    return Math.min(leaks, lpCap);
+  };
+  const choosePick = () => {
+    const rawOrder = prtsJudgeOrder(m, ps) === 'hyper' ? 'hyper' : 'anchor';
+    if (rawOrder !== 'hyper') {
+      ps._prtsAnchorFallback = false;
+      return pickOf('anchor');
+    }
+    const hPick = pickOf('hyper');
+    if (!hPick) return null;
+    const aPick = pickOf('anchor');
+    const unlocked = hasUnlockedEngine(m, ps, gdOf(m, ps));
+    const minStayLp = unlocked ? 4 : HYPER_WARM_MIN_LP;
+    const curLp = ps.lp ?? 0;
+    const hLoss = lpLossAt(hPick.index);
+    const aLoss = aPick ? lpLossAt(aPick.index) : hLoss;
+    // Prevent a 'hyper' layout pick from leaking enough LP to self-demote Hyper or eliminate the seat
+    // when an 'anchor' layout from the same rehearsal keeps strictly more LP.
+    if (aPick && (curLp - hLoss <= 0 || (curLp >= minStayLp && curLp - hLoss < minStayLp)) && aLoss < hLoss) {
+      ps._prtsAnchorFallback = true;
+      return aPick;
+    }
+    ps._prtsAnchorFallback = false;
+    return hPick;
   };
   /** what the rehearsal itself picked (the 'hyper' order): the layout while no outcome is in */
   let ran = job.best;
-  job.twoPicks = () => ({ hyper: pickOf('hyper'), anchor: pickOf('anchor') });
+  job.twoPicks = () => ({ hyper: pickOf('hyper')?.index ?? null, anchor: pickOf('anchor')?.index ?? null });
   job.fieldedIndex = () => {
-    const index = pickOf(prtsJudgeOrder(m, ps) === 'hyper' ? 'hyper' : 'anchor');
+    const picked = choosePick();
+    const index = picked ? picked.index : null;
     return index != null && job.plans[index] ? index : null;
   };
   Object.defineProperty(job, 'best', {
@@ -2997,7 +3033,7 @@ export function optimizeLisaGainTrigger(m, ps) {
  */
 function sellUnchosenBoardPiece(m, ps, piece, chosenUids) {
   if (prtsDesignatedPolicy(m, ps).assemblyKeepUids(m, ps).has(piece.uid)) return;
-  if (!customKeepUids(m, ps).has(piece.uid)) {
+  if (!customKeepUids(m, ps).has(piece.uid) && !isSaleLocked(m, ps, piece)) {
     tryAction(() => ps.sell(piece.uid));
     return;
   }
@@ -3077,6 +3113,7 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
   /** pieces a lineup candidate brings in (row RH4), rehearsed and applied with the chosen ones, and its plan */
   const shortIns = [];
   let shortPlan = null;
+  let combatPlan = null;
   const bossWave = !m.wave && m.round >= gd.bossRound && !!m.bossGroupOf?.(ps)?.wave;
   if (bossWave) {
     const leadInfo = fieldModel(m, ps, true).lead;
@@ -3260,16 +3297,40 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
     if (!addedBase && basePlan) addPlan(basePlan, 'default');
   }
 
-  // a lineup candidate (row RH4) rehearses and applies with the pieces it brings in; every other plan keeps her lineup
-  const rehChosen = shortIns.length ? [...chosen, ...shortIns] : chosen;
-  if (shortIns.length) {
+  let rehChosen = shortIns.length ? [...chosen, ...shortIns] : chosen;
+  if (final && m.wave && prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).shouldIncludeCombatAltLineup()) {
+    const ownLineup = new Set(chosen.map((p) => p.uid));
+    const combatSet = prtsChooseLineup(m, ps, undefined, { ignoreHyperRig: true }).set;
+    const combatUids = new Set(combatSet.map((p) => p.uid));
+    const outs = chosen.filter((p) => !combatUids.has(p.uid));
+    const ins = combatSet.filter((p) => !ownLineup.has(p.uid));
+    if (ins.length > 0 && ins.length === outs.length) {
+      const alt = { set: combatSet, ins, swaps: outs.map((o, idx) => [o.uid, ins[idx].uid]) };
+      const cPlan = yield* prtsPlanLayoutSteps(m, ps, combatSet, LAYOUT_PARAMS);
+      if (cPlan && cPlan.size === combatSet.length) {
+        cPlan.lineup = new Set(combatSet.map((p) => p.uid));
+        cPlan.label = { kind: 'combat', swaps: alt.swaps };
+        combatPlan = cPlan;
+        const rehIds = new Set(rehChosen.map((p) => p.uid));
+        for (const p of ins) {
+          if (!rehIds.has(p.uid)) {
+            rehChosen.push(p);
+            rehIds.add(p.uid);
+          }
+        }
+        plans.push(cPlan);
+      }
+    }
+  }
+  if (rehChosen.length > chosen.length) {
     const ownLineup = new Set(chosen.map((p) => p.uid));
     for (const pl of plans) {
       if (!pl.lineup) pl.lineup = ownLineup;
     }
   }
   const ranked = final && m.wave && m.botRehearsal > 0 ? withRefinedPlans(m, ps, rehChosen, plans, budget) : plans;
-  const candidatePlans = keepCandidate(ranked.slice(0, budget), shortPlan, budget);
+  let candidatePlans = keepCandidate(ranked.slice(0, budget), shortPlan, budget);
+  if (combatPlan) candidatePlans = keepCandidate(candidatePlans, combatPlan, budget);
   if (final && (m.wave || bossWave) && m.botRehearsal > 0 && candidatePlans.length > 1) {
     if (defer) {
       const job = yield* prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, {
@@ -4050,110 +4111,6 @@ function findPriorityBoardTarget(gd, boardPieces, baseOrder) {
 }
 
 /**
- * Active `round_gain_char` printers targeting an active deck-counting bond with an unreached milestone
- * (at most one copy per distinct base, highest tier first). Pure data-driven lookup.
- */
-function activeRoundGainPrinterPieces(gd, ps, pieces) {
-  const deckBonds = deckCountingBonds(gd);
-  const byBase = new Map();
-  for (const p of pieces) {
-    if (!p || p.kind !== 'chess') continue;
-    const rec = gd.chess(p.id);
-    if (!rec) continue;
-    let live = false;
-    for (const gid of rec.garrisonIds || []) {
-      const gar = gd.garrison(gid);
-      if (
-        gar?.eventType !== 'SERVER_PREP_FIN'
-        || gar?.effectType !== 'SERVER_ADD_BOND_METHOD'
-        || gar?.bbStr?.add_method !== 'round_gain_char'
-      ) continue;
-      const targets = String(gar.bbStr.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-      for (const b of targets) {
-        if (!deckBonds.includes(b) || !ps.bonds?.[b]?.active) continue;
-        const bondRec = typeof gd.bond === 'function' ? gd.bond(b) : gd.bonds?.[b];
-        const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
-        const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
-        const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
-        if (cur < topMs) {
-          live = true;
-          break;
-        }
-      }
-      if (live) break;
-    }
-    if (!live) continue;
-    const base = gd.baseIdOf(p.id);
-    const prev = byBase.get(base);
-    if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
-      byBase.set(base, p);
-    }
-  }
-  const hasConvActivity = (ps.round?.gainedChess || 0) >= 3
-    || (ps.round?.spent || 0) >= 9
-    || hasUnlockedEngine(null, ps, gd);
-  if (hasConvActivity) {
-    for (const p of pieces) {
-      if (!p || p.kind !== 'chess') continue;
-      const rec = gd.chess(p.id);
-      if (!rec) continue;
-      const tag = classifyEngineRole(gd, rec);
-      if (!tag.isConverter || !(rec.bonds || []).some((b) => !!ps.bonds?.[b]?.active)) continue;
-      const base = gd.baseIdOf(p.id);
-      const prev = byBase.get(base);
-      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
-        byBase.set(base, p);
-      }
-    }
-  }
-  if (byBase.size > 0) {
-    const finCopiers = pieces
-      .filter((p) => p?.kind === 'chess' && classifyEngineRole(gd, gd.chess(p.id)).isCopyPrepFin)
-      .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid);
-    for (const s of finCopiers.slice(0, 2)) {
-      byBase.set(`${gd.baseIdOf(s.id)}#${s.uid}`, s);
-    }
-  }
-  const activeInBattle = [];
-  for (const p of pieces) {
-    if (!p || p.kind !== 'chess') continue;
-    const rec = gd.chess(p.id);
-    if (!rec) continue;
-    const tag = classifyEngineRole(gd, rec);
-    if (!tag.isInBattle) continue;
-    const belowTop = tag.targetEngineBonds.some((b) => {
-      if (!deckBonds.includes(b) || !ps.bonds?.[b]?.active) return false;
-      const bondRec = typeof gd.bond === 'function' ? gd.bond(b) : gd.bonds?.[b];
-      const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
-      const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
-      const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
-      return cur < topMs;
-    });
-    if (belowTop) activeInBattle.push(p);
-  }
-  if (activeInBattle.length) {
-    for (const p of activeInBattle) {
-      const base = gd.baseIdOf(p.id);
-      const prev = byBase.get(base);
-      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
-        byBase.set(base, p);
-      }
-    }
-    for (const p of pieces) {
-      if (!p || p.kind !== 'chess') continue;
-      const rec = gd.chess(p.id);
-      if (!rec || !classifyEngineRole(gd, rec).isBattleStackDoubler) continue;
-      const base = gd.baseIdOf(p.id);
-      const prev = byBase.get(base);
-      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
-        byBase.set(base, p);
-      }
-    }
-  }
-  return [...byBase.values()];
-}
-
-/**
  * Pairs multiplier supporters generically via `classifyEngineRole`:
  * - battle-stack doublers (e.g. Civilight Eterna) behind active in-battle engine stackers (e.g. Executor Alter, Warfarin),
  * - prep-end copiers (e.g. Saria) behind active prep-end engine printers (e.g. Mountain, Santalla, Thorns Alter, Ines),
@@ -4269,7 +4226,8 @@ export function applyHyperMultiplierRig(m, ps) {
 
     const activeConverters = sortBest(pool.filter((p) => {
       const t = tagOf(p);
-      return !!t?.isConverter && t.isPrepFin && hasActiveOwnBond(p);
+      const rec = gd.chess(p.id);
+      return !!t?.isConverter && t.isPrepFin && converterTargetBonds(gd, rec).some((b) => !!ps.bonds?.[b]?.active);
     }));
     if (activeConverters.length) return pickByPriority(activeConverters);
 
@@ -4358,8 +4316,42 @@ export function deployBenchedInvestorMembers(m, ps) {
 }
 
 /**
+ * Defensive safety net: fills any remaining empty deploy slots from the bench (hand first, then temp),
+ * strongest units first, onto unoccupied legal tiles without moving existing board pieces.
+ */
+function fillUnusedDeploySlots(m, ps) {
+  if (!ps) return 0;
+  const free = ps.deployCap - ps.deployCount;
+  if (free <= 0) return 0;
+  const gd = gdOf(m, ps);
+  const rank = (p) => (gd.isGolden(p.id) ? 100 : 0) + (gd.tierOf(p.id) || 1) * 10;
+  const sortBench = (list) => list
+    .filter((p) => p?.kind === 'chess' && gd.chess(p.id))
+    .slice()
+    .sort((a, b) => rank(b) - rank(a) || a.uid - b.uid);
+  const benched = [
+    ...sortBench(Array.isArray(ps.hand) ? ps.hand : []),
+    ...sortBench(Array.isArray(ps.temp) ? ps.temp : []),
+  ];
+  if (!benched.length) return 0;
+  const pieces = benched.slice(0, free);
+  const steps = prtsPlanLayoutSteps(m, ps, pieces, LAYOUT_PARAMS, { occupied: new Set(ps.board.keys()) });
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  const plan = step.value;
+  let placed = 0;
+  for (const p of pieces) {
+    const key = plan?.get(p.uid);
+    if (!key || ps.board.has(key) || ps.deployCount >= ps.deployCap) continue;
+    const [r, c] = parseKey(key);
+    if (tryAction(() => ps.move(p.uid, { area: 'board', row: r, col: c }, plan.dirOf(p.uid)))) placed++;
+  }
+  return placed;
+}
+
+/**
  * The finishLayout owner's tweaks after the rehearsed layout: the Hidden Core's boss item hunt, else the benched
- * Investor members, the hyper multiplier rig and the Lisa trigger.
+ * Investor members, unused deploy slots, the Lisa trigger and the hyper multiplier rig.
  */
 export function prtsFinishLayout(m, ps) {
   if (!ps) return;
@@ -4369,8 +4361,12 @@ export function prtsFinishLayout(m, ps) {
     return;
   }
   deployBenchedInvestorMembers(m, ps);
+  fillUnusedDeploySlots(m, ps);
   optimizeLisaGainTrigger(m, ps);
-  applyHyperMultiplierRig(m, ps);
+  const skipRig = !!ps._prtsAnchorFallback
+    || ((ps.lp ?? 0) < 18 && !hasUnlockedEngine(m, ps, gd));
+  ps._prtsAnchorFallback = false;
+  if (!skipRig) applyHyperMultiplierRig(m, ps);
 }
 
 /**
@@ -4613,6 +4609,8 @@ function buildDpsDropHealerLineup(m, ps, chosen, model) {
   const flyHitters = chosen.filter((p) => p?.kind === 'chess' && hitsFlyRec(gd.chess(p.id))).length;
   const hasFly = (model?.flyTotal || 0) > 0;
 
+  const protectEngineRoles = m.round < gd.bossRound
+    && prtsDesignatedPolicy(m, ps).locksActiveRoundGainPrintersOnBoard(m, ps);
   const dropCandidates = chosen
     .filter((p) => {
       if (!p || p.kind !== 'chess') return false;
@@ -4620,6 +4618,12 @@ function buildDpsDropHealerLineup(m, ps, chosen, model) {
       if (!rec || !isTeamSustainRec(rec)) return false;
       if (gd.isGolden(p.id) || rec.diyFor) return false;
       if (isBlockerRec(rec) && blockers <= 1) return false;
+      if (protectEngineRoles) {
+        const tag = classifyEngineRole(gd, rec);
+        if (tag.isCopyPrepFin || tag.isCopyPrepStart || tag.isBattleStackDoubler || tag.isRetrigger || tag.isEnginePrinter) {
+          return false;
+        }
+      }
       return true;
     })
     .sort((a, b) => {
@@ -4797,6 +4801,7 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
   const ownLineup = new Set(chosen.map((p) => p.uid));
   /** row RH4's lineup candidate, kept inside the rehearsed count */
   let shortPlan = null;
+  let combatPlan = null;
   const addAlt = (alt, pl, lu = 'other') => {
     if (!pl || !pl.size) return;
     pl.lineup = new Set(alt.set.map((p) => p.uid));
@@ -4915,54 +4920,23 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     if (final && m.wave) {
       if (prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).shouldIncludeCombatAltLineup()) {
         const combatSet = prtsChooseLineup(m, ps, undefined, { ignoreHyperRig: true }).set;
-        if (prtsDesignatedPolicy(m, ps).locksActiveRoundGainPrintersOnBoard(m, ps)) {
-          const lockedPrinters = activeRoundGainPrinterPieces(gd, ps, chosen);
-          const focusId = prtsState(ps).focus;
+        // Preserve at most 1 unreached deck-engine round_gain_char printer when LP >= 14, never converters/copiers.
+        if ((ps.lp ?? 0) >= 14 && prtsDesignatedPolicy(m, ps).locksActiveRoundGainPrintersOnBoard(m, ps)) {
           const deckBonds = deckCountingBonds(gd);
-          const boardCountsFor = (pieces) => {
-            const seen = new Map();
-            for (const q of pieces) {
-              const base = gd.baseIdOf(q.id);
-              for (const b of pieceBonds(gd, q, m.rules)) {
-                if (gd.bond(b)?.countMode === 'BOARD_AND_DECK') continue;
-                if (!seen.has(b)) seen.set(b, new Set());
-                seen.get(b).add(base);
-              }
-            }
-            return seen;
-          };
-          for (const pr of lockedPrinters) {
-            if (combatSet.some((p) => p.uid === pr.uid)) continue;
-            const prRec = gd.chess(pr.id);
-            const prTag = prRec ? classifyEngineRole(gd, prRec) : null;
-            const isPureDoubler = !!prTag?.isBattleStackDoubler && !prTag.isEnginePrinter && !prTag.isInBattle;
-            const maxLostLayers = isPureDoubler ? 10 : 25;
-            const before = boardCountsFor(combatSet);
-            let dropIdx = -1;
-            let bestLoss = Infinity;
+          const onePrinter = chosen.find((p) => {
+            if (combatSet.some((c) => c.uid === p.uid)) return false;
+            const rec = gd.chess(p.id);
+            const tag = rec ? classifyEngineRole(gd, rec) : null;
+            return !!tag?.isEnginePrinter && !tag.isConverter && tag.isPrepFin
+              && tag.targetEngineBonds.some((b) => deckBonds.includes(b) && !!ps.bonds?.[b]?.active && !hasUnlockedEngine(m, ps, gd));
+          });
+          if (onePrinter) {
             for (let i = combatSet.length - 1; i >= 0; i--) {
-              const cur = combatSet[i];
-              if (lockedPrinters.some((lp) => lp.uid === cur.uid) || gd.chess(cur.id)?.diyFor) continue;
-              const afterPieces = combatSet.slice();
-              afterPieces[i] = pr;
-              const after = boardCountsFor(afterPieces);
-              let breaksEngine = false;
-              let breaksFocus = false;
-              let lostLayers = 0;
-              for (const [b, bases] of before.entries()) {
-                const th0 = gd.bond(b)?.thresholds?.[0] ?? 99;
-                if (bases.size < th0 || (after.get(b)?.size ?? 0) >= th0) continue;
-                if (deckBonds.includes(b)) breaksEngine = true;
-                if (focusId && b === focusId) breaksFocus = true;
-                lostLayers += ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
-              }
-              if (breaksEngine || breaksFocus || lostLayers > maxLostLayers) continue;
-              if (lostLayers < bestLoss) {
-                bestLoss = lostLayers;
-                dropIdx = i;
+              if (!gd.chess(combatSet[i].id)?.diyFor) {
+                combatSet[i] = onePrinter;
+                break;
               }
             }
-            if (dropIdx >= 0) combatSet[dropIdx] = pr;
           }
         }
         const combatUids = new Set(combatSet.map((p) => p.uid));
@@ -4974,7 +4948,9 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
             ins,
             swaps: outs.map((o, idx) => [o.uid, ins[idx].uid]),
           };
+          const prevLen = plans.length;
           addAlt(alt, yield* prtsPlanLayoutSteps(m, ps, combatSet, LAYOUT_PARAMS, safeOpts), 'combat');
+          if (plans.length > prevLen) combatPlan = plans[plans.length - 1];
         }
       }
       // (PRTS split) legacy's co-op alternative lineups (bot.js coopAltLineups, legacy chooseLineup judgment) are no
@@ -4997,7 +4973,10 @@ export function* prtsNormalSustainArrangeSteps(m, ps, { final = false, defer = f
     ? withRefinedPlans(m, ps, rehChosen, plans.slice(0, maxPlans), refineBudget)
     : plans;
   // the rehearsal simulates the first refineBudget of these (prtsRehearsalSteps' count): row RH4's candidate is one of them
-  const candidatePlans = keepCandidate(ranked.slice(0, maxPlans), shortPlan, refineBudget);
+  let candidatePlans = keepCandidate(ranked.slice(0, maxPlans), shortPlan, refineBudget);
+  if (combatPlan) {
+    candidatePlans = keepCandidate(candidatePlans, combatPlan, refineBudget);
+  }
   if (final && m.wave && m.botRehearsal > 0 && candidatePlans.length > 1) {
     if (defer) {
       const job = yield* prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, {

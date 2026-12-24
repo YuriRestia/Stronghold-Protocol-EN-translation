@@ -1,0 +1,929 @@
+// Pillar 1-m: Foresight-guided infinite merge farming, converter-bond activation,
+// pre-unlock dual-Mountain doubling, and pre/post-unlock priority split.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsChooseLineup, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { naturalInfiniteSteps, scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
+import { prtsFinishLayout, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
+import { enforceEngineLayout, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
+import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
+import {
+  ASTGENNE_BASE,
+  closingUnlockGap,
+  DUSK_BASE,
+  effectivePrtsRole,
+  HYPER_WARM_MIN_LP,
+  isHyperFarmingActive,
+  MOUNTAIN_BASE,
+  SARIA_BASE,
+} from '../../server/match/botPrtsRoles.js';
+import { classifyEngineRole, converterTargetBonds } from '../../server/match/botPrtsTraits.js';
+import { frontOf } from '../../server/sim/dir.js';
+import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
+import { isBlockerRec } from '../../server/match/botPrtsEconomy.js';
+import { hitsFlyRec } from '../../server/match/botPrtsEconomy.js';
+import { give, legalTileFor, makeMatch } from './harness.js';
+
+const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
+  seat: i,
+  playerId: `ai_${i}`,
+  name: `AI${i}`,
+  isBot: true,
+  connected: true,
+}));
+
+function makeHyper(seed = 81, { round = 11, lp = 18, funds = 20, level = 6 } = {}) {
+  const h = makeMatch({
+    mode: 'coop',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed,
+    seats: botSeats(4),
+    botStrategy: 'prts',
+  });
+  h.start();
+  h.toPrep(1);
+  const m = h.m;
+  const gd = m.gd;
+  const ps = m.order[0];
+  m.order[0].bandId = 'band_jesica';
+  m.order[1].bandId = 'band_amedic';
+  m.order[2].bandId = 'band_orchid';
+  m.order[3].bandId = 'band_pepe';
+  m.round = round;
+  ps.lp = lp;
+  ps.funds = funds;
+  ps.shop.level = level;
+  ps.shop.upgradePrice = 8;
+  for (const p of ps.allChess()) {
+    const loc = ps.find(p.uid);
+    if (loc?.area === 'board') ps.board.delete(loc.key);
+    else if (loc?.area === 'hand') ps.hand[loc.idx] = null;
+    else if (loc?.area === 'temp') ps.temp[loc.idx] = null;
+  }
+  ps.bonds = {};
+  ps.layers = {};
+  m.disabledBonds = new Set();
+  ps.botStrategyState = { prts: { role: 'hyper', designatedRole: 'hyper', focus: 'yanShip' } };
+  ps.recompute();
+  return { m, gd, ps };
+}
+
+function setInvest(m, ps, layers = 110) {
+  give(m, ps, 'chess_char_1_16_a', 'hand'); // Tin Man
+  give(m, ps, 'chess_char_2_19_a', 'hand'); // Kafka
+  const mtn = give(m, ps, MOUNTAIN_BASE, 'hand');
+  ps.recompute();
+  ps.layers.investShip = layers;
+  if (ps.bonds.investShip) {
+    ps.bonds.investShip.active = true;
+    ps.bonds.investShip.tier = layers >= 100 ? 2 : 1;
+    ps.bonds.investShip.layers = layers;
+  }
+  return mtn;
+}
+
+test('Pillar 1-m v6: closingUnlockGap allows 2g ramp buy at inv=94 funds=6 and aligns investRoll', () => {
+  const { m, gd, ps } = makeHyper(81, { round: 10, lp: 18, funds: 6, level: 5 });
+  try {
+    setInvest(m, ps, 94);
+    const gap = closingUnlockGap(m, ps, gd);
+    assert.equal(gap.closing, true, 'inv=94 should be within closingUnlockGap');
+    assert.equal(gap.bondId, 'investShip');
+    assert.equal(gap.gap, 6);
+
+    const t1Id = 'chess_char_1_01_a'; // Plain T1 unit (price 2, net -1g)
+    const price = gd.chessPrice(t1Id);
+    const slot = { kind: 'chess', id: t1Id, price, basePrice: price, sold: false, frozen: false };
+    const sc = scoreCycleShopSlot(m, ps, gd, slot, 2, 0, false, 0);
+    assert.ok(sc > 0, 'closingUnlockGap must allow 2g ramp buy at inv=94, funds=6');
+
+    const policy = new PrtsHyperPolicy();
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 2, 'gap<=12 with live printer allows -2g net push');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m: post-unlock converter-bond hunting buys missing activator and prtsChooseLineup lights converter bonds', () => {
+  // (a) naturalInfiniteSteps buys the missing skillfulShip/arcaneShip activator during hotSpin when unlocked.
+  {
+    const { m, gd, ps } = makeHyper(82, { round: 11, lp: 18, funds: 12, level: 6 });
+    try {
+      setInvest(m, ps, 110);
+      give(m, ps, DUSK_BASE, 'hand'); // yanShip, arcaneShip (both inactive!)
+      const activatorId = 'chess_char_1_17_a'; // Indigo (arcaneShip) -> completes arcaneShip 2/2 with Dusk!
+      const price = gd.chessPrice(activatorId);
+      ps.recompute();
+      ps.layers.investShip = 110;
+      if (ps.bonds.investShip) {
+        ps.bonds.investShip.active = true;
+        ps.bonds.investShip.tier = 2;
+        ps.bonds.investShip.layers = 110;
+      }
+      ps.shop.slots = [
+        { kind: 'chess', id: activatorId, price, basePrice: price, sold: false, frozen: false },
+      ];
+      ps.shop.freeRefreshes = 0;
+
+      const gen = naturalInfiniteSteps(m, ps, { maxActions: 4, reserve: 0 });
+      for (let i = 0; i < 4; i++) {
+        if (gen.next().done) break;
+      }
+      const bought = ps.allChess().some((p) => gd.baseIdOf(p.id) === activatorId);
+      assert.equal(bought, true, 'unlocked Hyper should buy missing arcaneShip activator for Dusk during hotSpin');
+    } finally {
+      m.dispose();
+    }
+  }
+
+  // (b) prtsChooseLineup pulls missing activator units so arcaneShip + skillfulShip light together with converters.
+  {
+    const { m, gd, ps } = makeHyper(83, { round: 12, lp: 12, funds: 20, level: 6 });
+    try {
+      setInvest(m, ps, 110);
+      const dusk = give(m, ps, DUSK_BASE, 'hand'); // yanShip, arcaneShip
+      const ast = give(m, ps, ASTGENNE_BASE, 'hand'); // arcaneShip, skillfulShip
+      const saria = give(m, ps, SARIA_BASE, 'hand');
+      const archetto = give(m, ps, 'chess_char_3_21_a', 'hand'); // lateranoShip, skillfulShip (lights skillfulShip 2/2!)
+      give(m, ps, 'chess_char_1_01_a', 'hand');
+      give(m, ps, 'chess_char_1_02_a', 'hand');
+      give(m, ps, 'chess_char_1_03_a', 'hand');
+      give(m, ps, 'chess_char_1_04_a', 'hand');
+      ps.round.gainedChess = 10;
+      ps.round.spent = 20;
+      ps.recompute();
+
+      const { set } = prtsChooseLineup(m, ps);
+      const uids = new Set(set.map((p) => p.uid));
+      assert.ok(uids.has(dusk.uid) && uids.has(ast.uid) && uids.has(saria.uid), 'converters + Saria fielded');
+      assert.ok(uids.has(archetto.uid), 'skillfulShip activator pulled into lineup with Astgenne Alter');
+      assert.ok(gd.chess(archetto.id).bonds.includes('skillfulShip'));
+    } finally {
+      m.dispose();
+    }
+  }
+});
+
+test('Pillar 1-m: pre-unlock buys and fields 2nd Mountain while capping Dusk/Astgenne to 1 copy', () => {
+  // (a) Pre-unlock naturalInfiniteSteps buys 2nd Mountain (inv=40 < 100) and skips 2nd Dusk.
+  {
+    const { m, gd, ps } = makeHyper(84, { round: 10, lp: 18, funds: 15, level: 5 });
+    try {
+      setInvest(m, ps, 40);
+      give(m, ps, DUSK_BASE, 'hand');
+      ps.recompute();
+      ps.layers.investShip = 40;
+      if (ps.bonds.investShip) {
+        ps.bonds.investShip.active = true;
+        ps.bonds.investShip.tier = 1;
+        ps.bonds.investShip.layers = 40;
+      }
+      const mtnPrice = gd.chessPrice(MOUNTAIN_BASE);
+      const duskPrice = gd.chessPrice(DUSK_BASE);
+      ps.shop.slots = [
+        { kind: 'chess', id: DUSK_BASE, price: duskPrice, basePrice: duskPrice, sold: false, frozen: false },
+        { kind: 'chess', id: MOUNTAIN_BASE, price: mtnPrice, basePrice: mtnPrice, sold: false, frozen: false },
+      ];
+      ps.shop.freeRefreshes = 0;
+
+      const gen = naturalInfiniteSteps(m, ps, { maxActions: 5, reserve: 0 });
+      for (let i = 0; i < 4; i++) {
+        if (gen.next().done) break;
+      }
+      const mtnCount = ps.allChess().filter((p) => gd.baseIdOf(p.id) === MOUNTAIN_BASE).length;
+      const duskCount = ps.allChess().filter((p) => gd.baseIdOf(p.id) === DUSK_BASE).length;
+      assert.equal(mtnCount, 2, 'pre-unlock should buy 2nd Mountain to reach inv=100 faster');
+      assert.equal(duskCount, 1, 'pre-unlock should cap Dusk at 1 copy until unlocked');
+    } finally {
+      m.dispose();
+    }
+  }
+
+  // (b) Pre-unlock prtsChooseLineup fields BOTH Mountains when inv < 100.
+  {
+    const { m, ps } = makeHyper(85, { round: 10, lp: 18, funds: 20, level: 5 });
+    try {
+      const mtn1 = setInvest(m, ps, 35);
+      const mtn2 = give(m, ps, MOUNTAIN_BASE, 'hand');
+      give(m, ps, 'chess_char_1_01_a', 'hand');
+      give(m, ps, 'chess_char_1_02_a', 'hand');
+      give(m, ps, 'chess_char_1_03_a', 'hand');
+      give(m, ps, 'chess_char_1_04_a', 'hand');
+      give(m, ps, 'chess_char_1_05_a', 'hand');
+      give(m, ps, 'chess_char_1_06_a', 'hand');
+      ps.recompute();
+
+      const { set } = prtsChooseLineup(m, ps);
+      const uids = new Set(set.map((p) => p.uid));
+      assert.ok(uids.has(mtn1.uid) && uids.has(mtn2.uid), 'both Mountains should be fielded pre-unlock');
+    } finally {
+      m.dispose();
+    }
+  }
+});
+
+test('Pillar 1-m v2: unlocked naturalInfiniteSteps buys and retains Dusk + Saria without cycle insta-sell', () => {
+  const { m, gd, ps } = makeHyper(86, { round: 12, lp: 15, funds: 25, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    // Activate visiShip at 160 so scoreCycleShopSlot would otherwise buy Dusk/Saria as cycle fodder.
+    give(m, ps, 'chess_char_4_04_a', 'hand'); // Ines (visiShip)
+    give(m, ps, 'chess_char_5_21_a', 'hand'); // Santalla (visiShip)
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.layers.visiShip = 160;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 110;
+    }
+    if (ps.bonds.visiShip) {
+      ps.bonds.visiShip.active = true;
+      ps.bonds.visiShip.tier = 2;
+      ps.bonds.visiShip.layers = 160;
+    }
+    const duskPrice = gd.chessPrice(DUSK_BASE);
+    const sariaPrice = gd.chessPrice(SARIA_BASE);
+    ps.shop.slots = [
+      { kind: 'chess', id: DUSK_BASE, price: duskPrice, basePrice: duskPrice, sold: false, frozen: false },
+      { kind: 'chess', id: SARIA_BASE, price: sariaPrice, basePrice: sariaPrice, sold: false, frozen: false },
+    ];
+    ps.shop.freeRefreshes = 0;
+
+    const gen = naturalInfiniteSteps(m, ps, { maxActions: 6, reserve: 0 });
+    for (let i = 0; i < 6; i++) {
+      if (gen.next().done) break;
+    }
+    const hasDusk = ps.allChess().some((p) => gd.baseIdOf(p.id) === DUSK_BASE);
+    const hasSaria = ps.allChess().some((p) => gd.baseIdOf(p.id) === SARIA_BASE);
+    assert.equal(hasDusk, true, 'Dusk must be retained, not bought as fodder and insta-sold');
+    assert.equal(hasSaria, true, 'Saria must be retained, not bought as fodder and insta-sold');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v2: converterTargetBonds excludes non-target bonds and Saria beats 2nd non-golden Dusk', () => {
+  const { m, gd, ps } = makeHyper(87, { round: 12, lp: 15, funds: 20, level: 6 });
+  try {
+    // Grain Buds has bonds [yanShip, skillfulShip] but only prints yanShip.
+    const grabdsTargets = converterTargetBonds(gd, gd.chess('chess_char_2_04_a'));
+    assert.deepEqual(grabdsTargets, ['yanShip'], 'Grain Buds must only target yanShip');
+
+    // Unlocked inv=110 with active yanShip + arcaneShip + skillfulShip.
+    give(m, ps, 'chess_char_1_16_a', 'hand');
+    give(m, ps, 'chess_char_2_19_a', 'hand');
+    const goldMtn = give(m, ps, gd.goldenIdOf(MOUNTAIN_BASE), 'hand');
+    const dusk1 = give(m, ps, DUSK_BASE, 'hand');
+    const dusk2 = give(m, ps, DUSK_BASE, 'hand');
+    const saria = give(m, ps, SARIA_BASE, 'hand');
+    const ast = give(m, ps, ASTGENNE_BASE, 'hand');
+    give(m, ps, 'chess_char_3_21_a', 'hand'); // skillfulShip
+    give(m, ps, 'chess_char_1_17_a', 'hand'); // Indigo (arcaneShip)
+    give(m, ps, 'chess_char_2_04_a', 'hand'); // Grain Buds (yanShip, skillfulShip)
+    ps.round.gainedChess = 25;
+    ps.round.spent = 40;
+    ps.recompute();
+    ps.layers.investShip = 110;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 110;
+    }
+
+    // Assert Saria + Astgenne + Dusk + skillfulShip activator + Grain Buds all beat capped Golden Mountain
+    // and Saria beats a 2nd non-golden Dusk when deploy slots are tight (cap 5).
+    Object.defineProperty(ps, 'deployCap', { value: 5, configurable: true });
+    const { set } = prtsChooseLineup(m, ps);
+    delete ps.deployCap;
+    const uids = new Set(set.map((p) => p.uid));
+    assert.ok(uids.has(saria.uid), 'Saria must be fielded ahead of a 2nd non-golden Dusk');
+    assert.ok(uids.has(dusk1.uid) || uids.has(dusk2.uid), 'at least one Dusk must be fielded');
+    assert.ok(uids.has(ast.uid), 'Astgenne Alter must be fielded');
+    assert.ok(!uids.has(goldMtn.uid), 'capped Golden Mountain should yield slot to converters/Saria once unlocked');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v2: warm engine stays hyper at LP=13 while cold engine still demotes to anchor', () => {
+  const { m, ps } = makeHyper(88, { round: 10, lp: 13, funds: 12, level: 5 });
+  try {
+    // Cold engine (no active deck-counting milestone): LP=13 demotes to anchor.
+    assert.equal(effectivePrtsRole(m, ps, 'hyper'), 'anchor');
+    assert.equal(isHyperFarmingActive(m, ps, 'hyper'), false);
+
+    // Warm engine (visiShip=125 -> refresh discount >= 0.33): LP=13 stays hyper.
+    give(m, ps, 'chess_char_4_04_a', 'hand'); // Ines
+    give(m, ps, 'chess_char_5_21_a', 'hand'); // Santalla
+    ps.recompute();
+    ps.layers.visiShip = 125;
+    if (ps.bonds.visiShip) {
+      ps.bonds.visiShip.active = true;
+      ps.bonds.visiShip.tier = 2;
+      ps.bonds.visiShip.layers = 125;
+    }
+    assert.equal(effectivePrtsRole(m, ps, 'hyper'), 'hyper');
+    assert.equal(isHyperFarmingActive(m, ps, 'hyper'), true);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v2: enforceEngineLayout rotates adjacent Suzuran toward fielded obtain unit under LP danger', () => {
+  const { m, gd, ps } = makeHyper(89, { round: 12, lp: 5, funds: 10, level: 5 });
+  try {
+    ps.bandId = 'band_lisa';
+    const lisaId = gd.goldenIdOf('chess_char_5_10_a'); // *Suzuran
+    const flameId = gd.goldenIdOf('chess_char_5_19_a'); // *Flametail (benched!)
+    const swireId = gd.goldenIdOf('chess_char_3_03_a'); // *Swire (obtain unit fielded adjacent to Suzuran)
+    give(m, ps, flameId, 'hand');
+    const lisaLegal = legalTiles(ps.deployMap(), placeClass(ps, gd.chess(lisaId)));
+    const swireLegalSet = new Set(legalTiles(ps.deployMap(), placeClass(ps, gd.chess(swireId))).map(([r, c]) => tileKey(r, c)));
+    let lisaPos = null;
+    let neighbor = null;
+    for (const [r, c] of lisaLegal) {
+      const nb = [[r, c + 1], [r, c - 1], [r + 1, c], [r - 1, c]].find(([nr, nc]) => swireLegalSet.has(tileKey(nr, nc)));
+      if (nb) {
+        lisaPos = [r, c];
+        neighbor = nb;
+        break;
+      }
+    }
+    assert.ok(lisaPos && neighbor, 'need adjacent legal tiles for Suzuran and Swire');
+    const [lr, lc] = lisaPos;
+    const lisa = give(m, ps, lisaId, 'board', [lr, lc]);
+    const swire = give(m, ps, swireId, 'board', neighbor);
+    const [nr, nc] = neighbor;
+    const wrongDir = nc > lc ? 'LEFT' : (nc < lc ? 'RIGHT' : (nr > lr ? 'UP' : 'DOWN'));
+    ps.move(lisa.uid, { area: 'board', row: lr, col: lc }, wrongDir);
+
+    const out = enforceEngineLayout(m, ps, { isBlockerRec, hitsFlyRec, flyTotal: 0 });
+    assert.ok(out.moved >= 1, 'should rotate Suzuran under LP danger instead of facing EMPTY');
+    const loc = ps.find(lisa.uid);
+    const [fr, fc] = frontOf(...parseKey(loc.key), loc.piece.dir || 'RIGHT', 1);
+    assert.equal(ps.board.get(`${fr},${fc}`)?.uid, swire.uid, 'Suzuran must now face fielded Swire');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v2: prtsFinishLayout fills unused deploy slots from bench', () => {
+  const { m, ps } = makeHyper(90, { round: 10, lp: 18, funds: 10, level: 5 });
+  try {
+    ps.bandId = 'band_amedic';
+    const tile1 = legalTileFor(m, ps, 'chess_char_1_01_a');
+    give(m, ps, 'chess_char_1_01_a', 'board', tile1);
+    // Leave deploy slots empty while chess pieces wait in hand.
+    const benchUnit = give(m, ps, 'chess_char_3_01_a', 'hand');
+    ps.recompute();
+    assert.ok(ps.deployCount < ps.deployCap, 'precondition: unused deploy slot exists');
+
+    prtsFinishLayout(m, ps);
+    assert.equal(ps.find(benchUnit.uid)?.area, 'board', 'benched unit should be deployed to fill empty slot');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v2.1: allowLevelSix blocks pre-unlock warmEngine R10 L6 jump and allows unlocked', () => {
+  const { m, ps } = makeHyper(91, { round: 10, lp: 14, funds: 20, level: 5 });
+  try {
+    const policy = new PrtsHyperPolicy();
+    give(m, ps, 'chess_char_4_04_a', 'hand'); // Ines
+    give(m, ps, 'chess_char_5_21_a', 'hand'); // Santalla
+    ps.recompute();
+    ps.layers.visiShip = 125;
+    if (ps.bonds.visiShip) {
+      ps.bonds.visiShip.active = true;
+      ps.bonds.visiShip.tier = 2;
+      ps.bonds.visiShip.layers = 125;
+    }
+    const warmOnly = policy.allowLevelSix(m, ps, {
+      r: 10,
+      bossRound: 14,
+      price: 12,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 125,
+      invL: 54,
+      eliteCount: 0,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(warmOnly.allowFastL6, false, 'pre-unlock warmEngine (visi=125, inv=54) must not jump L6 on R10');
+
+    ps.layers.visiShip = 150;
+    if (ps.bonds.visiShip) ps.bonds.visiShip.layers = 150;
+    // Active Investor on R11 requires +16g spare even when Foresight >= 150.
+    const visiInvLowSpare = policy.allowLevelSix(m, ps, {
+      r: 11,
+      bossRound: 14,
+      price: 12,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 163,
+      invL: 82,
+      eliteCount: 0,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(visiInvLowSpare.allowFastL6, false, 'active Investor on R11 with only +8g spare must stay L5');
+
+    ps.funds = 28;
+    const visiInvHighSpare = policy.allowLevelSix(m, ps, {
+      r: 11,
+      bossRound: 14,
+      price: 12,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 163,
+      invL: 82,
+      eliteCount: 0,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(visiInvHighSpare.allowFastL6, true, 'active inv<100 with +16g spare may jump L6 on R11');
+
+    ps.funds = 20;
+    const visiUnlockedNoInv = policy.allowLevelSix(m, ps, {
+      r: 10,
+      bossRound: 14,
+      price: 12,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 150,
+      invL: 0,
+      eliteCount: 0,
+      investActive: false,
+      investMissing: false,
+    });
+    assert.equal(visiUnlockedNoInv.allowFastL6, true, 'unlocked visi=150 without active Investor allows R10 L6 at +8g');
+
+    ps.lp = 12;
+    const lowLpR11 = policy.allowLevelSix(m, ps, {
+      r: 11,
+      bossRound: 14,
+      price: 10,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 214,
+      invL: 0,
+      eliteCount: 0,
+      investActive: false,
+      investMissing: false,
+    });
+    assert.equal(lowLpR11.allowFastL6, false, 'R11 LP < 14 must wait until R12 for L6');
+    ps.lp = 14;
+
+    ps.layers.visiShip = 50;
+    if (ps.bonds.visiShip) ps.bonds.visiShip.layers = 50;
+    ps.layers.investShip = 100;
+    setInvest(m, ps, 100);
+    const invUnlocked = policy.allowLevelSix(m, ps, {
+      r: 10,
+      bossRound: 14,
+      price: 12,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 50,
+      invL: 100,
+      eliteCount: 0,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(invUnlocked.allowFastL6, true, 'unlocked inv=100 at LP=14 with +8g spare should allow R10 L6');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v2.1: Pass 1 cash-neutral cycle runs before engineIdx and retains Dusk', () => {
+  const { m, gd, ps } = makeHyper(92, { round: 11, lp: 15, funds: 5, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    give(m, ps, 'chess_char_4_04_a', 'hand'); // Ines
+    give(m, ps, 'chess_char_5_21_a', 'hand'); // Santalla
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.layers.visiShip = 160;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 110;
+    }
+    if (ps.bonds.visiShip) {
+      ps.bonds.visiShip.active = true;
+      ps.bonds.visiShip.tier = 2;
+      ps.bonds.visiShip.layers = 160;
+    }
+    // Shop holds a cash-neutral Dusk (price 1 under visiShip >= 150 discount) and a non-cashback Saria (price 5).
+    const duskPrice = gd.chessPrice(DUSK_BASE);
+    const sariaPrice = gd.chessPrice(SARIA_BASE);
+    ps.shop.slots = [
+      { kind: 'chess', id: SARIA_BASE, price: sariaPrice, basePrice: sariaPrice, sold: false, frozen: false },
+      { kind: 'chess', id: DUSK_BASE, price: Math.min(1, duskPrice), basePrice: duskPrice, sold: false, frozen: false },
+    ];
+    ps.shop.freeRefreshes = 0;
+
+    // Run exactly 1 step: Pass 1 must buy cash-neutral Dusk FIRST (leaving funds for Saria next).
+    const gen = naturalInfiniteSteps(m, ps, { maxActions: 1, reserve: 0 });
+    gen.next();
+    const hasDusk = ps.allChess().some((p) => gd.baseIdOf(p.id) === DUSK_BASE);
+    assert.equal(hasDusk, true, 'Pass 1 must buy cash-neutral Dusk before non-cashback Saria and retain it');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v3: naturalInfiniteSteps never refreshes on full 10/10 hand and buys Saria at freeH=1', () => {
+  // (a) Full 10/10 hand with no freeHandRoom must break immediately with 0 refreshes.
+  {
+    const { m, ps } = makeHyper(93, { round: 12, lp: 15, funds: 25, level: 6 });
+    try {
+      setInvest(m, ps, 110);
+      while (ps.hand.some((x) => x === null)) give(m, ps, 'chess_char_1_01_a', 'hand');
+      ps.recompute();
+      ps.layers.investShip = 110;
+      if (ps.bonds.investShip) {
+        ps.bonds.investShip.active = true;
+        ps.bonds.investShip.tier = 2;
+        ps.bonds.investShip.layers = 110;
+      }
+      ps.shop.slots = [
+        { kind: 'chess', id: DUSK_BASE, price: 3, basePrice: 3, sold: false, frozen: false },
+      ];
+      let refreshes = 0;
+      const origRefresh = ps.refresh.bind(ps);
+      ps.refresh = (...args) => {
+        refreshes++;
+        return origRefresh(...args);
+      };
+      const gen = naturalInfiniteSteps(m, ps, { maxActions: 10, reserve: 0 });
+      for (let i = 0; i < 10; i++) {
+        if (gen.next().done) break;
+      }
+      assert.equal(refreshes, 0, 'must never burn refreshes while hand is 10/10 full');
+    } finally {
+      m.dispose();
+    }
+  }
+
+  // (b) freeH === 1 still buys Saria when unlocked and affordable.
+  {
+    const { m, gd, ps } = makeHyper(94, { round: 11, lp: 15, funds: 12, level: 5 });
+    try {
+      setInvest(m, ps, 110);
+      let filled = 0;
+      for (let i = 0; i < ps.hand.length; i++) {
+        if (ps.hand[i] === null) {
+          if (filled < 6) {
+            give(m, ps, 'chess_char_1_01_a', 'hand');
+            filled++;
+          }
+        }
+      }
+      ps.recompute();
+      ps.layers.investShip = 110;
+      if (ps.bonds.investShip) {
+        ps.bonds.investShip.active = true;
+        ps.bonds.investShip.tier = 2;
+        ps.bonds.investShip.layers = 110;
+      }
+      const sariaPrice = gd.chessPrice(SARIA_BASE);
+      ps.shop.slots = [
+        { kind: 'chess', id: SARIA_BASE, price: sariaPrice, basePrice: sariaPrice, sold: false, frozen: false },
+      ];
+      const gen = naturalInfiniteSteps(m, ps, { maxActions: 4, reserve: 0 });
+      for (let i = 0; i < 4; i++) {
+        if (gen.next().done) break;
+      }
+      assert.equal(ps.allChess().some((p) => gd.baseIdOf(p.id) === SARIA_BASE), true, 'must buy Saria even at freeH=1');
+    } finally {
+      m.dispose();
+    }
+  }
+});
+
+test('Pillar 1-m v3: makePrtsHandRoom Tier 3 unclogs unlocked 10/10 hand without breaking investShip', () => {
+  const { m, ps } = makeHyper(95, { round: 12, lp: 15, funds: 20, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    const junkIds = [
+      'chess_char_1_01_a', 'chess_char_1_02_a', 'chess_char_1_03_a', 'chess_char_1_04_a',
+      'chess_char_1_05_a', 'chess_char_1_06_a', 'chess_char_1_07_a',
+    ];
+    const junk = junkIds.map((id) => give(m, ps, id, 'hand'));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 110;
+    }
+    // Mark every non-Investor hand unit planProtected so Tier 1 and Tier 2 cannot free a slot.
+    ps.botStrategyState.prts.protectedUids = junk.map((p) => p.uid);
+    const chosenUids = new Set(ps.allChess().map((p) => p.uid));
+    for (const j of junk) chosenUids.delete(j.uid);
+    const freed = makePrtsHandRoom(m, ps, undefined, chosenUids);
+    assert.equal(freed, true, 'Emergency Tier 3 must free 1 slot when unlocked');
+    assert.equal(ps.bonds?.investShip?.active, true, 'must never break active investShip');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v6: prtsEngineSync keeps copyPrepStart protected and classifyEngineRole filters low-output flat stackers', () => {
+  const { m, gd, ps } = makeHyper(96, { round: 12, lp: 15, funds: 20, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    const plosis = give(m, ps, 'chess_char_4_21_a', 'hand'); // Ptilopsis (benched copyPrepStart)
+    give(m, ps, 'chess_char_5_21_a', 'board', legalTileFor(m, ps, 'chess_char_5_21_a')); // Santalla (+4/prep)
+    while (ps.hand.filter((x) => x === null).length > 1) {
+      give(m, ps, 'chess_char_1_01_a', 'hand');
+    }
+    ps.recompute();
+    ps.layers.investShip = 110;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 110;
+    }
+    prtsEngineSync(m, ps);
+    const keepUids = ps.botStrategyState.prts.engineKeep?.uids || [];
+    assert.equal(keepUids.includes(plosis.uid), true, 'prtsEngineSync keeps Ptilopsis protected in v6');
+
+    const tibiTag = classifyEngineRole(gd, gd.chess('chess_char_2_13_a'));
+    const santallaTag = classifyEngineRole(gd, gd.chess('chess_char_5_21_a'));
+    const exuTag = classifyEngineRole(gd, gd.chess('chess_char_5_01_a'));
+    assert.equal(tibiTag.isEnginePrinter, false, 'low-output +2/prep flat stacker must not be classified as engine printer');
+    assert.equal(tibiTag.isPrepStart, false, 'low-output +2/prep flat stacker must not trigger prepStart copier hunts');
+    assert.equal(santallaTag.isEnginePrinter, true, 'Santalla (+4/prep) qualifies as engine printer');
+    assert.equal(exuTag.isEnginePrinter, true, 'Executor Alter (cap 21) qualifies as engine printer');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v4: pre-unlock buys Dusk at freeH=1 and skips random T3 foresight singletons', () => {
+  // (a) Pre-unlock naturalInfiniteSteps buys Dusk at freeH === 1.
+  {
+    const { m, gd, ps } = makeHyper(97, { round: 10, lp: 17, funds: 8, level: 5 });
+    try {
+      setInvest(m, ps, 60);
+      while (ps.hand.filter((x) => x === null).length > 1) {
+        give(m, ps, 'chess_char_1_01_a', 'hand');
+      }
+      ps.recompute();
+      ps.layers.investShip = 60;
+      if (ps.bonds.investShip) {
+        ps.bonds.investShip.active = true;
+        ps.bonds.investShip.tier = 1;
+        ps.bonds.investShip.layers = 60;
+      }
+      const duskPrice = Math.min(4, gd.chessPrice(DUSK_BASE));
+      ps.shop.slots = [
+        { kind: 'chess', id: DUSK_BASE, price: duskPrice, basePrice: duskPrice, sold: false, frozen: false },
+      ];
+      ps.shop.freeRefreshes = 0;
+
+      const gen = naturalInfiniteSteps(m, ps, { maxActions: 4, reserve: 0 });
+      for (let i = 0; i < 4; i++) {
+        if (gen.next().done) break;
+      }
+      assert.equal(ps.allChess().some((p) => gd.baseIdOf(p.id) === DUSK_BASE), true, 'pre-unlock must buy Dusk at freeH=1');
+    } finally {
+      m.dispose();
+    }
+  }
+
+  // (b) Random non-engine 3g singleton with 2 future copies is NOT bought via wantsForesightMerge.
+  {
+    const { m, gd, ps } = makeHyper(98, { round: 12, lp: 15, funds: 25, level: 6 });
+    try {
+      setInvest(m, ps, 110);
+      const t3Id = 'chess_char_2_01_a'; // price 3, lateranoShip/preciShip (no engine bond)
+      const price = gd.chessPrice(t3Id);
+      ps.shop.slots = [
+        { kind: 'chess', id: t3Id, price, basePrice: price, sold: false, frozen: false },
+      ];
+      ps.shop.freeRefreshes = 0;
+
+      const gen = naturalInfiniteSteps(m, ps, {
+        maxActions: 4,
+        reserve: 0,
+        peekAhead: () => [
+          { step: 1, slots: [{ kind: 'chess', id: t3Id, basePrice: price, sold: false }] },
+          { step: 2, slots: [{ kind: 'chess', id: t3Id, basePrice: price, sold: false }] },
+        ],
+      });
+      for (let i = 0; i < 4; i++) {
+        if (gen.next().done) break;
+      }
+      assert.equal(ps.allChess().some((p) => gd.baseIdOf(p.id) === t3Id), false, 'must not buy random 3g singleton via wantsForesightMerge');
+    } finally {
+      m.dispose();
+    }
+  }
+});
+
+test('Pillar 1-m v6: allowLevelSix requires +16g spare only pre-unlock (inv < 100) and unlocks with +8g once unlocked', () => {
+  const { m, ps } = makeHyper(99, { round: 11, lp: 17, funds: 20, level: 5 });
+  try {
+    const policy = new PrtsHyperPolicy();
+    setInvest(m, ps, 90);
+    ps.layers.visiShip = 100;
+    ps.layers.miraShip = 0;
+
+    const preUnlockLow = policy.allowLevelSix(m, ps, {
+      r: 11,
+      bossRound: 14,
+      price: 11,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 100,
+      invL: 90,
+      eliteCount: 2,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(preUnlockLow.allowFastL6, false, 'pre-unlock inv=90 at R11 with only +9g spare stays L5');
+
+    setInvest(m, ps, 104);
+    ps.funds = 20;
+    const unlockedSpare = policy.allowLevelSix(m, ps, {
+      r: 11,
+      bossRound: 14,
+      price: 11,
+      reserve: 0,
+      ownedN: 8,
+      visiL: 147,
+      invL: 104,
+      eliteCount: 2,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(unlockedSpare.allowFastL6, true, 'unlocked inv=104 at R11 with +9g spare (>= 8) may jump L6');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v4: prtsChooseLineup seeds converter+activator+Saria from bench and displaces capped *Mountain', () => {
+  const { m, gd, ps } = makeHyper(100, { round: 12, lp: 13, funds: 20, level: 6 });
+  try {
+    give(m, ps, 'chess_char_1_16_a', 'hand');
+    give(m, ps, 'chess_char_2_19_a', 'hand');
+    const goldMtn = give(m, ps, gd.goldenIdOf(MOUNTAIN_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(MOUNTAIN_BASE)));
+    const dusk = give(m, ps, DUSK_BASE, 'hand'); // yanShip, arcaneShip (both INACTIVE on board)
+    const grabds = give(m, ps, 'chess_char_2_04_a', 'hand'); // Grain Buds (yanShip, skillfulShip) -> lights yanShip 2/2 with Dusk!
+    const saria = give(m, ps, SARIA_BASE, 'hand');
+    give(m, ps, 'chess_char_1_01_a', 'hand');
+    give(m, ps, 'chess_char_1_02_a', 'hand');
+    give(m, ps, 'chess_char_1_03_a', 'hand');
+    ps.round.gainedChess = 20;
+    ps.round.spent = 30;
+    ps.recompute();
+    ps.layers.investShip = 136;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 136;
+    }
+
+    Object.defineProperty(ps, 'deployCap', { value: 4, configurable: true });
+    const { set } = prtsChooseLineup(m, ps);
+    delete ps.deployCap;
+    const uids = new Set(set.map((p) => p.uid));
+    assert.ok(uids.has(dusk.uid), 'Dusk must be seeded from bench even while yanShip is inactive');
+    assert.ok(uids.has(grabds.uid), 'yanShip activator must be pulled alongside Dusk');
+    assert.ok(uids.has(saria.uid), 'Saria must be fielded alongside Dusk');
+    assert.ok(!uids.has(goldMtn.uid), 'capped *Mountain (inv=136) must yield board slot to converter rig');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v6: prtsNativeSellJunk protects golden tokens and prtsBuyLoopSteps never paid-refreshes at full hand', () => {
+  // (a) prtsNativeSellJunk preserves golden tokens in v6 (reverted v4 sellableLowGoldToken).
+  {
+    const { m, gd, ps } = makeHyper(101, { round: 12, lp: 15, funds: 20, level: 6 });
+    try {
+      setInvest(m, ps, 110);
+      const goldToken = give(m, ps, gd.goldenIdOf('chess_char_1_01_a'), 'hand');
+      give(m, ps, 'chess_char_1_02_a', 'hand');
+      give(m, ps, 'chess_char_1_03_a', 'hand');
+      give(m, ps, 'chess_char_1_04_a', 'hand');
+      ps.recompute();
+      ps.layers.investShip = 110;
+      if (ps.bonds.investShip) {
+        ps.bonds.investShip.active = true;
+        ps.bonds.investShip.tier = 2;
+        ps.bonds.investShip.layers = 110;
+      }
+      prtsNativeSellJunk(m, ps, { role: 'hyper' });
+      assert.ok(ps.find(goldToken.uid), 'v6 prtsNativeSellJunk must preserve golden tokens');
+    } finally {
+      m.dispose();
+    }
+  }
+
+  // (b) prtsSpendPlan returns horizon=0 and prtsBuyLoopSteps refuses paid refresh when hand is full (10/10).
+  {
+    const { m, gd, ps } = makeHyper(103, { round: 10, lp: 18, funds: 20, level: 5 });
+    try {
+      while (ps.hand.some((x) => x === null)) give(m, ps, 'chess_char_1_01_a', 'hand');
+      ps.shop.freeRefreshes = 0;
+      ps.recompute();
+      const plan = prtsSpendPlan(m, ps, buildContext(m, ps), { foresight: true });
+      assert.equal(plan?.horizon ?? 0, 0, 'prtsSpendPlan must return horizon=0 when hand is full');
+      let refreshes = 0;
+      const origRefresh = ps.refresh.bind(ps);
+      ps.refresh = () => {
+        refreshes++;
+        return origRefresh();
+      };
+      const gen = prtsBuyLoopSteps(m, ps, { maxRefreshes: 3 });
+      for (let i = 0; i < 6; i++) {
+        if (gen.next().done) break;
+      }
+      assert.equal(refreshes, 0, 'prtsBuyLoopSteps must never fire refreshes when hand is full');
+      assert.ok(gd);
+    } finally {
+      m.dispose();
+    }
+  }
+});
+
+test('Pillar 1-m v6: unlocked maxCycleNetSpend preserves cash below 25g even with active converter', () => {
+  const { m, gd, ps } = makeHyper(102, { round: 12, lp: 15, funds: 12, level: 6 });
+  try {
+    const policy = new PrtsHyperPolicy();
+    setInvest(m, ps, 110);
+    give(m, ps, DUSK_BASE, 'board', legalTileFor(m, ps, DUSK_BASE));
+    give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    if (ps.bonds.investShip) {
+      ps.bonds.investShip.active = true;
+      ps.bonds.investShip.tier = 2;
+      ps.bonds.investShip.layers = 110;
+    }
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'v6 must not bleed -1g below 25g when unlocked even with converter');
+    ps.funds = 25;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'unlocked at funds>=25 allows -1g cycling');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v6: prtsPrepareTwoPicks falls back from hyper pick when leak would self-demote below HYPER_WARM_MIN_LP', () => {
+  const { m, ps } = makeHyper(104, { round: 12, lp: 15, funds: 20, level: 6 });
+  try {
+    // Pre-unlock warm engine: LP=15, floor=HYPER_WARM_MIN_LP (10).
+    setInvest(m, ps, 60);
+    m.prtsHyperJudge = 'always';
+    const planA = new Map();
+    const planB = new Map();
+    const mkOutcome = (leaks, gain, kills, time) => ({
+      kind: 'normal',
+      timeLimit: 60,
+      result: {
+        reason: 'cleared',
+        time,
+        synthetic: false,
+        perPlayer: {
+          [ps.playerId]: {
+            leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+            bossDamage: 0,
+            killed: kills,
+            deaths: 0,
+            layerGains: { visiShip: gain },
+            down: [],
+            active: [],
+          },
+        },
+      },
+    });
+    const job = {
+      plans: [planA, planB],
+      best: planA,
+      outcomes: [
+        // Candidate 0 ('hyper' winner): +40 gain, 8 leaks -> LP 15 - 8 = 7 < 10 (self-demotes!)
+        mkOutcome(8, 40, 10, 30),
+        // Candidate 1 ('anchor' winner): +5 gain, 0 leaks -> LP 15 >= 10 (safe!)
+        mkOutcome(0, 5, 18, 25),
+      ],
+    };
+    prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+    const pickedIdx = job.fieldedIndex();
+    assert.equal(pickedIdx, 1, 'must fall back to anchor pick when hyper pick leaks below HYPER_WARM_MIN_LP');
+    assert.equal(ps._prtsAnchorFallback, true, 'must flag _prtsAnchorFallback to skip unrehearsed rig swaps');
+    assert.ok(15 - 8 < HYPER_WARM_MIN_LP);
+  } finally {
+    m.dispose();
+  }
+});

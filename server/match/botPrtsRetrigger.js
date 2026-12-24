@@ -18,7 +18,7 @@ import { frontOf } from '../sim/dir.js';
 import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
 import { isBondBlockedSimple, isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
-import { classifyEngineRole, copyFrontOperators, grantedBases, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds, copyFrontOperators, grantedBases, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
 
 const DIR_ORDER = Object.freeze(['UP', 'DOWN', 'RIGHT', 'LEFT']);
 // the most characters of the trace line (bounded diagnostics)
@@ -119,10 +119,12 @@ export function prtsEngineSync(m, ps, ctx = null) {
       }
       return false;
     });
-    const needsEnginePrinterKeep = (rec) => {
+    const needsEnginePrinterKeep = (p, rec) => {
       const tag = classifyEngineRole(gd, rec);
       if (!tag.isEnginePrinter) return false;
-      if (tag.isConverter && m.round >= 8 && (rec.bonds || []).some((b) => !isBondBlockedSimple(m, gd, b))) {
+      if (tag.isConverter && m.round >= 8 && converterTargetBonds(gd, rec).some(
+        (b) => !isBondBlockedSimple(m, gd, b) && (!!ps.bonds?.[b]?.active || (rec.tier ?? gd.tierOf(p.id) ?? 1) >= 5),
+      )) {
         return true;
       }
       return tag.targetEngineBonds.some((bondId) => {
@@ -141,7 +143,7 @@ export function prtsEngineSync(m, ps, ctx = null) {
       if (hasObtain && retriggerBases.has(base)) addUid(p.uid);
       if (hasPrepStartTrigger && copyStartBases.has(base)) addUid(p.uid);
       if (hasPrepEndPrinter && copyEndBases.has(base)) addUid(p.uid);
-      if (rec && needsEnginePrinterKeep(rec)) addUid(p.uid);
+      if (rec && needsEnginePrinterKeep(p, rec)) addUid(p.uid);
       if (tag?.isBattleStackDoubler && hasInBattleStacker) addUid(p.uid);
     }
   }
@@ -328,20 +330,100 @@ export function enforceEngineLayout(m, ps, roles) {
   const out = { moved: 0, dropped: null, engineAt: null, behind: [] };
   const st = prtsEngineState(m, ps);
   if (!st.active) return out;
-  const engineKey = boardKeyOf(ps, st.engine.uid);
-  if (!engineKey) {
+  const gd = gdOf(m, ps);
+  const chosen = [...ps.board.values()].filter((p) => p?.kind === 'chess');
+  let activeEngineUid = boardKeyOf(ps, st.engine.uid) ? st.engine.uid : null;
+  if (activeEngineUid == null) {
+    for (const t of st.plan?.targets || []) {
+      if (t?.uid != null && boardKeyOf(ps, t.uid)) {
+        activeEngineUid = t.uid;
+        break;
+      }
+    }
+  }
+  if (activeEngineUid == null) {
+    for (const r of st.retriggers) {
+      for (const t of r.targets || []) {
+        if (t?.uid != null && boardKeyOf(ps, t.uid)) {
+          activeEngineUid = t.uid;
+          break;
+        }
+      }
+      if (activeEngineUid != null) break;
+    }
+  }
+  if (activeEngineUid == null) {
     out.dropped = 'engine not fielded';
     return out;
   }
+  const targetListFor = (r) => {
+    const outIds = [];
+    const addTarget = (tUid) => {
+      if (tUid != null && !outIds.includes(tUid) && boardKeyOf(ps, tUid)) outIds.push(tUid);
+    };
+    if (r.targets.some((t) => t.uid === activeEngineUid)) addTarget(activeEngineUid);
+    for (const t of r.targets) addTarget(t.uid);
+    for (const t of st.plan?.targets || []) addTarget(t.uid);
+    return outIds;
+  };
   if (st.lpDanger) {
-    out.dropped = 'LP in danger';
+    // Low-LP zero-disruption fallback: never move the engine or swap/displace teammates,
+    // only rotate an adjacent re-trigger in place (or slide a non-blocker onto an empty tile behind a target).
+    out.engineAt = boardKeyOf(ps, activeEngineUid);
+    for (const r of st.retriggers) {
+      const rp = chosen.find((p) => p.uid === r.uid);
+      if (!rp) continue;
+      const rKey = boardKeyOf(ps, rp.uid);
+      if (!rKey) continue;
+      const [rr, rc] = parseKey(rKey);
+      const targetUids = targetListFor(r);
+      if (!targetUids.length) continue;
+      const [fr, fc] = frontOf(rr, rc, rp.dir || 'RIGHT', 1);
+      const facingKey = tileKey(fr, fc);
+      if (targetUids.some((tUid) => boardKeyOf(ps, tUid) === facingKey)) {
+        out.behind.push(rp.uid);
+        continue;
+      }
+      let rotated = false;
+      for (const d of DIR_ORDER) {
+        const [nr, nc] = frontOf(rr, rc, d, 1);
+        const nk = tileKey(nr, nc);
+        if (targetUids.some((tUid) => boardKeyOf(ps, tUid) === nk)) {
+          if (tryAction(() => ps.move(rp.uid, { area: 'board', row: rr, col: rc }, d))) {
+            out.moved++;
+            out.behind.push(rp.uid);
+            rotated = true;
+          }
+          break;
+        }
+      }
+      if (rotated || roles?.isBlockerRec?.(gd.chess(rp.id))) continue;
+      const legal = new Set(legalTiles(ps.deployMap(), placeClass(ps, gd.chess(rp.id))).map(([a, b]) => tileKey(a, b)));
+      let placedEmpty = false;
+      for (const tUid of targetUids) {
+        const tKey = boardKeyOf(ps, tUid);
+        if (!tKey) continue;
+        const [tr, tc] = parseKey(tKey);
+        for (const d of DIR_ORDER) {
+          const [br, bc] = frontOf(tr, tc, d, -1);
+          const bKey = tileKey(br, bc);
+          if (!legal.has(bKey) || ps.board.has(bKey)) continue;
+          if (tryAction(() => ps.move(rp.uid, { area: 'board', row: br, col: bc }, d)) && boardKeyOf(ps, rp.uid) === bKey) {
+            out.moved++;
+            out.behind.push(rp.uid);
+            placedEmpty = true;
+            break;
+          }
+        }
+        if (placedEmpty) break;
+      }
+    }
+    if (out.moved === 0) out.dropped = 'LP in danger';
     return out;
   }
-  const gd = gdOf(m, ps);
-  const chosen = [...ps.board.values()].filter((p) => p?.kind === 'chess');
   // the engine tile first: with a strategy source, its rule's pick among the current board
   const takeBandTile = () => {
-    if (!st.band.length) return;
+    if (!st.band.length || activeEngineUid !== st.engine.uid) return;
     const pick = bandTargetOn(gd, ps.board);
     if (pick && pick.uid !== st.engine.uid) {
       const pickKey = tileKey(pick.row, pick.col);
@@ -349,21 +431,11 @@ export function enforceEngineLayout(m, ps, roles) {
     }
   };
   takeBandTile();
-  const eKey = boardKeyOf(ps, st.engine.uid);
+  const eKey = boardKeyOf(ps, activeEngineUid);
   if (!eKey) return out;
   out.engineAt = eKey;
-  const locked = new Set([st.engine.uid]);
+  const locked = new Set([activeEngineUid]);
   const forbidBandTiles = st.band.length ? tilesBeforeBandTile(ps, eKey) : null;
-  const targetListFor = (r) => {
-    const outIds = [];
-    const addTarget = (tUid) => {
-      if (tUid != null && !outIds.includes(tUid) && boardKeyOf(ps, tUid)) outIds.push(tUid);
-    };
-    if (r.targets.some((t) => t.uid === st.engine.uid)) addTarget(st.engine.uid);
-    for (const t of r.targets) addTarget(t.uid);
-    for (const t of st.plan?.targets || []) addTarget(t.uid);
-    return outIds;
-  };
   // Pre-lock any re-trigger already facing its primary target so a duplicate never displaces it.
   const alignedSet = new Set();
   for (const r of st.retriggers) {

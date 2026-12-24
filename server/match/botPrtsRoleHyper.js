@@ -3,8 +3,10 @@
 
 import { PrtsRoleBase } from './botPrtsRoleBase.js';
 import {
+  canFieldActiveConverter,
   CIVILIGHT_BASE,
   CIVILIGHT_TARGET_PRIORITY,
+  closingUnlockGap,
   deckCountingBonds,
   hasActiveEngineBond,
   hasRetriggerOwned,
@@ -15,6 +17,7 @@ import {
   HYPER_PRINTER_ACTIVE_BONDS,
   HYPER_PRINTER_PRIORITY,
   HYPER_UNLOCKED_MIN_LP,
+  HYPER_WARM_MIN_LP,
   INVESTOR_BOND,
   investorKeepUids,
   investorOfferPick,
@@ -248,7 +251,8 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       if (investMissing && r <= 11 && !warmEngine) {
         allowFastL6 = false;
       } else if (r <= 11) {
-        if ((visiL >= 150 || invL >= 100 || warmEngine) && ps.lp >= 14 && ps.funds >= price + 8 + reserve) {
+        const l6Spare = (ctx.investActive && invL < 100) ? 16 : 8;
+        if ((visiL >= 150 || invL >= 100 || warmEngine) && ps.lp >= 14 && ps.funds >= price + l6Spare + reserve) {
           allowFastL6 = true;
         } else if (price <= 4 && eliteCount >= 3 && ps.lp >= 16 && ps.funds >= price + 6 + reserve) {
           allowFastL6 = true;
@@ -286,7 +290,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const gd = ps.gd || m.gd;
     const round = m.round ?? 0;
     const bossRound = gd?.bossRound ?? 14;
-    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : HYPER_MIN_LP;
+    const unlocked = this.hasUnlockedEngine(m, ps, gd);
+    const warm = !unlocked && hasWarmEngineMilestone(gd, ps);
+    const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : (warm ? HYPER_WARM_MIN_LP : HYPER_MIN_LP);
     return round >= 4 && round < bossRound && (ps.lp ?? 0) >= minLp && isInfiniteViableSeed(m, ps);
   }
 
@@ -559,7 +565,10 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   }
 
   multiplierRigConfig(m, ps) {
-    const minLp = (m && ps && this.hasUnlockedEngine(m, ps)) ? HYPER_UNLOCKED_MIN_LP : HYPER_MIN_LP;
+    const gd = ps?.gd || m?.gd;
+    const unlocked = !!(m && ps && this.hasUnlockedEngine(m, ps, gd));
+    const warm = !!(gd && ps && !unlocked && hasWarmEngineMilestone(gd, ps));
+    const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : (warm ? HYPER_WARM_MIN_LP : HYPER_MIN_LP);
     return {
       minLp,
       civilightBase: CIVILIGHT_BASE,
@@ -574,7 +583,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   keepsEngineThroughTeamLpDip(m, ps) {
     if (!this.isDesignatedEngineSeat(m, ps)) return false;
     const gd = ps?.gd || m?.gd;
-    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : 10;
+    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : HYPER_WARM_MIN_LP;
     if ((ps?.lp ?? 0) < minLp) return false;
     return deckCountingBonds(gd).some((b) => !!ps?.bonds?.[b]?.active);
   }
@@ -601,7 +610,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
         return 0.15;
       }
     }
-    if (this.holdsCheapCyclePairs(m, ps, g)) {
+    if (this.holdsCheapCyclePairs(m, ps, g) || canFieldActiveConverter(g, ps)) {
       return 0.25;
     }
     return 0;
@@ -641,6 +650,13 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       return (ps?.funds ?? 0) >= 25 ? 1 : 0;
     }
 
+    // Close-to-unlock push: if 1-2 buys from crossing the unlock threshold with a live printer,
+    // allow -2g net (e.g. a 3g unit) so PRTS doesn't stall just below 100 and burn dead refreshes.
+    const gapInfo = closingUnlockGap(m, ps, g);
+    if (gapInfo.closing && gapInfo.gap <= 12 && gapInfo.bondId && hasRoundGainPrinter(g, ps, gapInfo.bondId)) {
+      return 2;
+    }
+
     // Pre-unlock ramp regime: allow -1g net stack fodder to cross the first unlock threshold.
     for (const b of deckCountingBonds(g)) {
       if (!ps?.bonds?.[b]?.active) continue;
@@ -672,10 +688,12 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {boolean} */
   usesSelfishEconomyJudge(m, ps) {
-    const minLp = this.hasUnlockedEngine(m, ps, ps?.gd || m?.gd) ? HYPER_UNLOCKED_MIN_LP : 14;
+    const gd = ps?.gd || m?.gd;
+    const unlocked = this.hasUnlockedEngine(m, ps, gd);
+    const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : 20;
     return this.isDesignatedEngineSeat(m, ps)
       && (ps?.lp ?? 0) >= minLp
-      && this.hasInfinityStonesOnline(m, ps, ps?.gd || m?.gd);
+      && this.hasInfinityStonesOnline(m, ps, gd);
   }
 
   /** @returns {boolean} */
@@ -684,12 +702,12 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (!g || !this.isDesignatedEngineSeat(m, ps)) return false;
     if ((m?.round ?? 0) > (g.bossRound ?? 14)) return false;
     for (const id of deckCountingBonds(g)) {
-      if (!ps?.bonds?.[id]?.active) continue;
       const bondRec = typeof g.bond === 'function' ? g.bond(id) : g.bonds?.[id];
       const buffs = Array.isArray(bondRec?.buffs) ? bondRec.buffs : [];
       const curLayers = ps?.layers?.[id] ?? ps?.bonds?.[id]?.layers ?? 0;
       for (const buff of buffs) {
         if (buff?.key !== 'bond_multi_layer_char_goods_price_bond_discount') continue;
+        // Permanently latched in sim/content/bonds/addon/meta.js once layer2 is reached.
         const layer2 = Number(buff.bb?.layer2 ?? 0) || 0;
         if (layer2 > 0 && curLayers >= layer2) return true;
       }
@@ -710,9 +728,10 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   relaxesPlanHoldForEngine(m, ps) {
     const gd = ps?.gd || m?.gd;
     const unlocked = this.hasUnlockedEngine(m, ps, gd);
+    const closing = !unlocked && closingUnlockGap(m, ps, gd).closing;
     return this.isDesignatedEngineSeat(m, ps)
-      && (ps?.lp ?? 0) >= (unlocked ? HYPER_UNLOCKED_MIN_LP : 10)
-      && unlocked;
+      && (ps?.lp ?? 0) >= (unlocked ? HYPER_UNLOCKED_MIN_LP : 12)
+      && (unlocked || closing);
   }
 
   /** @returns {boolean} */
@@ -771,7 +790,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
     const focusBond = ps?.botStrategyState?.prts?.focus;
     const hasActiveCore = !!focusBond && !!ps?.bonds?.[focusBond]?.active;
-    if ((hasActiveEngine || hasActiveCore) && round >= 7) {
+    const recBonds = Array.isArray(rec.bonds) ? rec.bonds : [];
+    const sharesActiveOrFocusBond = recBonds.some((b) => !!ps?.bonds?.[b]?.active || (!!focusBond && b === focusBond));
+    if ((hasActiveEngine || hasActiveCore) && round >= 7 && sharesActiveOrFocusBond) {
       if (tag.isPositionStacker) {
         bonus = Math.max(bonus, 36);
       }
@@ -832,7 +853,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
     const hardLock = layers >= 50
       || (ownedCount >= 4 && hyperDelta > 0)
-      || (round >= 10 && (ownedCount >= 3 || layers >= 35));
+      || (round >= 10 && (layers >= 35 || (ownedCount >= 3 && (layers >= 20 || hyperDelta > 0))));
     if (hardLock) {
       return { lockedPrev: true, lockBonus: 120 };
     }

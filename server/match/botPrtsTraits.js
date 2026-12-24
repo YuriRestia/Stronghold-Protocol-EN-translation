@@ -1847,8 +1847,6 @@ export function classifyEngineRole(gd, rec) {
       : [...ids(bs.bond), ...ids(bs.bond_id)];
 
     const engHits = namedBonds.filter((b) => engSet.has(b));
-    for (const b of engHits) targetSet.add(b);
-
     let convertsHere = false;
     if (key === 'SERVER_ADD_BOND_METHOD') {
       const method = bs.add_method;
@@ -1858,12 +1856,32 @@ export function classifyEngineRole(gd, rec) {
     } else if (key === 'SERVER_ADD_BOND_ROUND_COIN_COST' && engHits.length === 0) {
       convertsHere = true;
     }
-    if (convertsHere) isConverter = true;
 
-    if (engHits.length > 0 || convertsHere) {
-      if (g.eventType === 'SERVER_PREP_START') isPrepStart = true;
-      else if (g.eventType === 'SERVER_PREP_FIN') isPrepFin = true;
-      else if (g.eventType === 'IN_BATTLE') isInBattle = true;
+    // Throughput gate: exclude trivial flat stackers (<= 2 stacks/prep or <= 6 cap/battle) from
+    // engine-printer / prep-start trigger flags so cheap low-yield units do not hijack engine hunts.
+    const bb = g.bb || {};
+    const isScalingMethod = key === 'SERVER_ADD_BOND_METHOD'
+      && (bs.add_method === 'round_gain_char' || bs.add_method === 'spent' || bs.add_method === 'same_bond_diff_lv');
+    const isScalingPrinter = isScalingMethod || key === 'SERVER_ADD_BOND_ROUND_COIN_COST';
+    let meetsThroughput = isScalingPrinter;
+    if (!meetsThroughput && g.eventType === 'IN_BATTLE') {
+      const maxCap = Number(bb.max_add_count_per_battle ?? 0) || 0;
+      meetsThroughput = maxCap <= 0 || maxCap >= 10;
+    } else if (!meetsThroughput && (g.eventType === 'SERVER_PREP_START' || g.eventType === 'SERVER_PREP_FIN' || key === 'SERVER_ADD_BOND_POSITION')) {
+      const flatCount = Number(bb.count ?? bb.add_count ?? bb.layer ?? bb.layers ?? 0) || 0;
+      meetsThroughput = flatCount >= 4;
+    } else if (!meetsThroughput) {
+      meetsThroughput = true;
+    }
+
+    if (convertsHere) isConverter = true;
+    if (meetsThroughput) {
+      for (const b of engHits) targetSet.add(b);
+      if (engHits.length > 0 || convertsHere) {
+        if (g.eventType === 'SERVER_PREP_START') isPrepStart = true;
+        else if (g.eventType === 'SERVER_PREP_FIN') isPrepFin = true;
+        else if (g.eventType === 'IN_BATTLE') isInBattle = true;
+      }
     }
   }
 
@@ -1883,6 +1901,37 @@ export function classifyEngineRole(gd, rec) {
   });
   if (cacheKey) byId.set(cacheKey, out);
   return out;
+}
+
+/**
+ * Target alliance IDs that a converter unit's `round_gain_char` or `SERVER_ADD_BOND_ROUND_COIN_COST`
+ * garrison actually writes layers to (pure data-driven lookup from `data/garrisons.json`).
+ * Falls back to `rec.bonds` when no explicit garrison target bonds are listed.
+ * @param {any} gd
+ * @param {any} rec
+ * @returns {string[]}
+ */
+export function converterTargetBonds(gd, rec) {
+  if (!rec) return [];
+  const targets = new Set();
+  if (gd && typeof gd.garrison === 'function') {
+    for (const gid of rec.garrisonIds || []) {
+      const g = gd.garrison(gid);
+      if (!g) continue;
+      const key = g.effectKey;
+      const bs = g.bbStr || {};
+      const isRoundGain = key === 'SERVER_ADD_BOND_METHOD' && bs.add_method === 'round_gain_char';
+      const isCoinCost = key === 'SERVER_ADD_BOND_ROUND_COIN_COST';
+      if (!isRoundGain && !isCoinCost) continue;
+      const raw = String(bs.bond ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const b of raw) targets.add(b);
+    }
+  }
+  if (targets.size > 0) return [...targets];
+  return Array.isArray(rec.bonds) ? rec.bonds.slice() : [];
 }
 
 export function retriggerTable(gd) {
@@ -2047,7 +2096,7 @@ function grantStreamFunds(m, ps, ctx, t, { perRound, rounds, counter, spentRate 
       const merges = mergeable ? Math.floor((owned + x) / need) : 0;
       const mergeCopies = Math.max(0, Math.min(x, merges * need - owned));
       const member = isMember ? Math.min(1, x) : 0;
-      const useful = counter > 0 ? x : Math.min(x, mergeCopies + member);
+      const useful = Math.min(x, mergeCopies + member);
       out.funds += pmf * (useful * (price + search) + (x - useful) * sale * (1 + spentRate) + merges * reward + x * counter);
       out.units += pmf * x;
       out.useful += pmf * useful;

@@ -1,0 +1,42 @@
+name: PRTS Human Checkpoints (tmp)
+
+# Temporary 3-way parallel exact-replay checkpoints on feature/prts-native-split.
+# Remove this file and tools/tmp-prts-checkpoints/ before merging into staging.
+on:
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: 'PRTS rehearsal candidate budget (default 6)'
+        required: false
+        default: '6'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  checkpoint:
+    name: ckpt ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ['5601840b', '85cc8284', '0abc7250']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run exact-replay checkpoint ${{ matrix.id }}
+        run: node tools/tmp-prts-checkpoints/replay-checkpoint.mjs --id ${{ matrix.id }} --rehearsal ${{ inputs.rehearsal || '6' }} --out /tmp/ckpt-${{ matrix.id }}.json
+      - name: Upload checkpoint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ckpt-${{ matrix.id }}
+          path: /tmp/ckpt-${{ matrix.id }}.json
+          if-no-files-found: warn

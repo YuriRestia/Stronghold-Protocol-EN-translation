@@ -649,7 +649,7 @@ function arrangePath(m, ps) {
     && m.round < gd.bossRound
     && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).canUseHyperArrange(m, ps)
     && !hasDuckLordLobby(m, gd)
-    && (ps.lp ?? 0) >= 18
+    && (ps.lp ?? 0) >= 12
     && hasActiveHyperEngine;
   return isHyperNormalArrange ? 'hyper' : 'default';
 }

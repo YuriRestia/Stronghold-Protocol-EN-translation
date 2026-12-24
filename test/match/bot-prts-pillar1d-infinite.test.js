@@ -202,8 +202,11 @@ test('Pillar 1d Foresight & funds-gated L5 (R8+) and L6 (R10+) unlock on Hyper o
     assert.equal(hyper.isLevelUpAllowed(h.m, p0), false);
 
     // Warm visiShip >= 150 with funds >= price + 8 allows R10 L6 even when investShip is missing.
+    p0.hand.fill(null);
     p0.bonds = {};
     p0.layers = {};
+    if (Array.isArray(h.m.disabledBonds)) h.m.disabledBonds = h.m.disabledBonds.filter((b) => b !== 'visiShip');
+    else if (h.m.disabledBonds instanceof Set) h.m.disabledBonds.delete('visiShip');
     activateBond(gd, p0, 'visiShip', 150);
     p0.funds = 16; // 8 + 8 = 16
     assert.equal(hyper.isLevelUpAllowed(h.m, p0), true);

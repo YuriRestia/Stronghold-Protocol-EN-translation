@@ -208,6 +208,112 @@ export function hasWarmEngineMilestone(gd, ps) {
   return false;
 }
 
+export function hasActiveConverter(gd, ps) {
+  if (!gd || !ps || typeof ps.allChess !== 'function' || typeof gd.chess !== 'function') return false;
+  for (const p of ps.allChess()) {
+    if (!p || p.kind !== 'chess') continue;
+    const gids = gd.chess(p.id)?.garrisonIds;
+    if (!Array.isArray(gids)) continue;
+    for (const gid of gids) {
+      const g = gd.garrison?.(gid);
+      if (!g || g.eventType !== 'SERVER_PREP_FIN') continue;
+      const isRoundGain = g.effectKey === 'SERVER_ADD_BOND_METHOD' && g.bbStr?.add_method === 'round_gain_char';
+      const isCoinCost = g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST';
+      if (!isRoundGain && !isCoinCost) continue;
+      const targets = String(g.bbStr?.bond ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const b of targets) {
+        if (gd.bond?.(b)?.countMode !== 'BOARD_AND_DECK' && !!ps.bonds?.[b]?.active) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when an owned converter is already active OR can be activated by fielding owned board+hand
+ * units (solves the mid-prep BOARD-mode blind spot while a converter/activator sits in hand).
+ */
+export function canFieldActiveConverter(gd, ps) {
+  if (hasActiveConverter(gd, ps)) return true;
+  if (!gd || !ps || typeof ps.allChess !== 'function' || typeof gd.chess !== 'function') return false;
+  const owned = ps.allChess().filter((p) => p && p.kind === 'chess');
+  const ownedByBond = new Map();
+  const seenBases = new Set();
+  for (const p of owned) {
+    const base = typeof gd.baseIdOf === 'function' ? gd.baseIdOf(p.id) : p.id;
+    if (seenBases.has(base)) continue;
+    seenBases.add(base);
+    const bonds = gd.chess(p.id)?.bonds || [];
+    for (const b of bonds) ownedByBond.set(b, (ownedByBond.get(b) || 0) + 1);
+  }
+  for (const p of owned) {
+    const gids = gd.chess(p.id)?.garrisonIds;
+    if (!Array.isArray(gids)) continue;
+    for (const gid of gids) {
+      const g = gd.garrison?.(gid);
+      if (!g || g.eventType !== 'SERVER_PREP_FIN') continue;
+      const isRoundGain = g.effectKey === 'SERVER_ADD_BOND_METHOD' && g.bbStr?.add_method === 'round_gain_char';
+      const isCoinCost = g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST';
+      if (!isRoundGain && !isCoinCost) continue;
+      const targets = String(g.bbStr?.bond ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const b of targets) {
+        const bRec = gd.bond?.(b);
+        if (!bRec || bRec.countMode === 'BOARD_AND_DECK') continue;
+        const th0 = bRec.thresholds?.[0] ?? 99;
+        if ((ownedByBond.get(b) || 0) >= th0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure data-driven check for whether a pre-unlock Hyper seat is within closing distance of its
+ * first deck-counting engine unlock milestone (derived from `data/bonds.json` buff keys).
+ * @returns {{ closing: boolean, bondId: string|null, gap: number }}
+ */
+export function closingUnlockGap(m, ps, gd = ps?.gd || m?.gd) {
+  const none = { closing: false, bondId: null, gap: Infinity };
+  if (!gd || !ps || hasUnlockedEngine(m, ps, gd)) return none;
+  let best = none;
+  for (const id of deckCountingBonds(gd)) {
+    if (!ps?.bonds?.[id]?.active || isBondBlockedSimple(m, gd, id)) continue;
+    const bondRec = typeof gd.bond === 'function' ? gd.bond(id) : gd.bonds?.[id];
+    const buffs = Array.isArray(bondRec?.buffs) ? bondRec.buffs : [];
+    const curLayers = Math.max(0, Number(ps?.layers?.[id] ?? ps?.bonds?.[id]?.layers ?? 0) || 0);
+    const hasPrinter = hasRoundGainPrinter(gd, ps, id);
+    const maxGap = hasPrinter ? 35 : 20;
+    for (const bf of buffs) {
+      let target = 0;
+      if (bf?.key === 'bond_layer_char_garrison_bonus') {
+        target = Number(bf.bb?.layer ?? 0) || 0;
+      } else if (bf?.key === 'bond_multi_layer_char_goods_price_bond_discount') {
+        target = Number(bf.bb?.layer2 ?? 0) || 0;
+      } else if (bf?.key === 'bond_refresh_shop_next_free') {
+        const baseProb = Number(bf.bb?.baseprob ?? 0) || 0;
+        const perLayer = Number(bf.bb?.prob ?? 0) || 0;
+        if (perLayer > 0 && baseProb < 0.33) {
+          target = Math.ceil((0.33 - baseProb) / perLayer);
+        }
+      }
+      if (target <= 0 || curLayers >= target) continue;
+      const gap = target - curLayers;
+      if (gap <= maxGap && gap < best.gap) {
+        best = { closing: true, bondId: id, gap };
+      }
+    }
+  }
+  return best;
+}
+
 /**
  * True when any active unblocked deck-counting engine bond on `ps` has crossed its
  * infinite-unlock threshold (derived strictly from `data/bonds.json` buff keys):
@@ -580,13 +686,17 @@ export function effectivePrtsRole(m, ps, { stance = 'auto', rawRole = null } = {
   if (!ps || !m) return 'anchor';
   if (!isInfiniteViableSeed(m, ps)) return 'anchor';
 
-  const unlocked = (ps.lp ?? 0) >= HYPER_UNLOCKED_MIN_LP && hasUnlockedEngine(m, ps, ps.gd || m.gd);
-  if (!m.isSolo && !unlocked && prtsLpDanger(m, ps)) return 'anchor';
+  const gd = ps.gd || m.gd;
+  const lp = ps.lp ?? 0;
+  const unlocked = lp >= HYPER_UNLOCKED_MIN_LP && hasUnlockedEngine(m, ps, gd);
+  const warm = lp >= HYPER_WARM_MIN_LP && hasWarmEngineMilestone(gd, ps);
+  if (!m.isSolo && !unlocked && !warm && prtsLpDanger(m, ps)) return 'anchor';
   return 'hyper';
 }
 
 // Bot tuning: the LP below which a co-op hyper seat plays anchor (the seat's own LP, the team's average LP).
 export const HYPER_MIN_LP = 14;
+export const HYPER_WARM_MIN_LP = 10;
 export const HYPER_UNLOCKED_MIN_LP = 1;
 export const HYPER_TEAM_MIN_AVG_LP = 16;
 
@@ -624,7 +734,8 @@ export function isHyperFarmingActive(m, ps, role) {
   const round = m.round ?? 0;
   const bossRound = gd?.bossRound ?? 14;
   const unlocked = hasUnlockedEngine(m, ps, gd);
-  const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : 16;
+  const warm = !unlocked && hasWarmEngineMilestone(gd, ps);
+  const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : (warm ? HYPER_WARM_MIN_LP : HYPER_MIN_LP);
   return round >= 4 && round < bossRound && (ps.lp ?? 0) >= minLp && isInfiniteViableSeed(m, ps);
 }
 

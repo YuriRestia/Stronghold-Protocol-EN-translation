@@ -43,6 +43,7 @@ import {
   classifyEngineRole,
   engineSnipeScore,
   retriggerTable,
+  traitsOf,
 } from './botPrtsTraits.js';
 
 function diyRollEntriesAtLevel(ps, lvl) {
@@ -517,7 +518,12 @@ export function buildForesightEngineCtx(m, ps, gd = gdOf(m, ps)) {
     const qTag = classifyEngineRole(gd, qRec);
     if (qTag.isEnginePrinter) hasOwnedPrinter = true;
     if (qTag.isInBattle && qTag.targetEngineBonds.length > 0) hasInBattleEngineStacker = true;
-    if (qTag.isPrepStart) hasPrepStartTrigger = true;
+    if ((qTag.isEnginePrinter && qTag.isPrepStart)
+      || (!qTag.isRetrigger && traitsOf(gd, qRec).some(
+        (t) => t.event === 'prepStart' && t.rule !== 'copyFront' && t.kind !== 'none' && t.kind !== 'stacks',
+      ))) {
+      hasPrepStartTrigger = true;
+    }
   }
   return {
     hasActiveEngine,

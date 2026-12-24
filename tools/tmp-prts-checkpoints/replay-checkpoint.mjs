@@ -1,0 +1,591 @@
+#!/usr/bin/env node
+// Temporary branch-only Option A exact human-record replay harness for PRTS Hyper checkpoints.
+// Replays R0..R(until-1) of all 4 seats from recorded human inputs (with INFO_CHECK loadout ordering,
+// bandSkip alignment, and historical perfect-clear battle sync strictly while m.round < until),
+// checks the hand-off checksum against rec.rounds[until-2], then hands the seats over to native PRTS.
+// Remove this directory and .github/workflows/prts-checkpoints.yml before merging into staging.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { Match } from '../../server/match/Match.js';
+import { VirtualScheduler } from '../../server/match/scheduler.js';
+import { getData } from '../../server/data.js';
+import { designatedPrtsRole, effectivePrtsRole } from '../../server/match/botPrtsRoles.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REC_DIR = path.join(HERE, 'records');
+
+const PRESETS = {
+  '5601840b': { file: '5601840b9ba2.json.gz', seat: 's1', until: 11, label: '5601840b (s1 band_cannot R11->end)' },
+  '85cc8284': { file: '85cc8284b80c.json.gz', seat: 's3', until: 9, label: '85cc8284 (s3 band_justin R9->end)' },
+  '0abc7250': { file: '0abc7250f0bf.json.gz', seat: 's2', until: 11, label: '0abc7250 (s2 band_lisa R11->end)' },
+};
+
+const PS_CALLS = {
+  buy: (a) => ['buy', [a.slot]],
+  refresh: () => ['refresh', []],
+  freeze: () => ['freeze', []],
+  levelUp: () => ['levelUp', []],
+  sell: (a) => ['sell', [a.uid]],
+  move: (a) => ['move', [a.uid, a.to, a.dir]],
+  destroy: (a) => ['destroy', [a.uid]],
+  equip: (a) => ['equip', a.replace != null ? [a.itemUid, a.uid, a.replace] : [a.itemUid, a.uid]],
+  art: (a) => ['useArt', [a.itemUid, a.row, a.col, a.dir]],
+  unequip: (a) => ['unequip', [a.itemUid]],
+  reward: (a) => ['pickReward', [a.idx]],
+};
+
+function readRec(file) {
+  const buf = fs.readFileSync(file);
+  return JSON.parse(file.endsWith('.gz') ? zlib.gunzipSync(buf).toString('utf8') : buf.toString('utf8'));
+}
+
+function sumLayers(layersObj) {
+  if (!layersObj || typeof layersObj !== 'object') return 0;
+  return Object.values(layersObj).reduce((acc, v) => acc + (Number(v) || 0), 0);
+}
+
+function topBonds(layersObj, limit = 6) {
+  return Object.entries(layersObj || {})
+    .filter(([, v]) => (Number(v) || 0) > 0)
+    .sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0))
+    .slice(0, limit)
+    .map(([k, v]) => `${k}:${v}`);
+}
+
+function parseArgs(argv) {
+  const out = {
+    id: null,
+    record: null,
+    seat: null,
+    until: null,
+    rehearsal: 6,
+    dryHandoff: false,
+    outFile: null,
+    strict: true,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--id') out.id = argv[++i];
+    else if (a === '--record') out.record = argv[++i];
+    else if (a === '--seat') out.seat = argv[++i];
+    else if (a === '--until') out.until = Number(argv[++i]);
+    else if (a === '--rehearsal') out.rehearsal = Math.max(0, Math.floor(Number(argv[++i]) || 0));
+    else if (a === '--dry-handoff') out.dryHandoff = true;
+    else if (a === '--out') out.outFile = argv[++i];
+    else if (a === '--no-strict') out.strict = false;
+  }
+  if (out.id && PRESETS[out.id]) {
+    const p = PRESETS[out.id];
+    if (!out.record) out.record = path.join(REC_DIR, p.file);
+    if (!out.seat) out.seat = p.seat;
+    if (out.until == null) out.until = p.until;
+  }
+  if (!out.record || !out.seat || !Number.isFinite(out.until)) {
+    throw new Error('Usage: replay-checkpoint.mjs --id <5601840b|85cc8284|0abc7250> [--rehearsal 6] [--dry-handoff] [--out file.json]');
+  }
+  return out;
+}
+
+function runCheckpoint(cfg) {
+  const t0 = Date.now();
+  const quiet = { info() {}, debug() {}, warn() {}, error() {} };
+  const gd = getData({ log: quiet });
+  const rec = readRec(cfg.record);
+  const sched = new VirtualScheduler();
+  const pid = (s) => `p_${Number(String(s).slice(1))}`;
+  const targetPid = pid(cfg.seat);
+
+  const seats = rec.seats.map((s) => ({
+    seat: Number(String(s.seat).slice(1)),
+    playerId: pid(s.seat),
+    name: s.seat,
+    isBot: false,
+    connected: true,
+    ...(s.setup?.loadout ? { loadout: s.setup.loadout } : {}),
+    ...(s.setup?.ops ? { ops: s.setup.ops } : {}),
+    ...(s.setup?.notOwned ? { notOwned: s.setup.notOwned } : {}),
+    ...(s.setup?.diy ? { diy: s.setup.diy } : {}),
+  }));
+
+  let summary = null;
+  const errors = [];
+  const matchLog = {
+    info() {},
+    debug() {},
+    warn() {},
+    error: (...args) => errors.push(args.map(String).join(' ').slice(0, 200)),
+  };
+
+  const m = new Match({
+    roomCode: 'CKPT',
+    mode: rec.mode,
+    difficulty: rec.difficulty,
+    seats,
+    seed: rec.seed,
+    data: gd,
+    log: matchLog,
+    scheduler: sched,
+    lobbyRules: rec.lobbyRules ?? {},
+    ...(rec.rules ? { rules: rec.rules } : {}),
+    clientCombat: false,
+    botStrategy: 'prts',
+    botStrategySeats: {},
+    botRehearsal: cfg.rehearsal,
+    send: () => true,
+    broadcast: () => {},
+    onEnd: (s) => { summary = s; },
+  });
+
+  // Historical normal-battle lookup (active strictly during R0..R(until-1) replay only).
+  const recBattles = new Map();
+  const battleSeatsByRound = new Map();
+  for (const b of rec.battles || []) {
+    if (b.kind === 'normal' && b.out) {
+      if (!battleSeatsByRound.has(b.r)) battleSeatsByRound.set(b.r, new Set());
+      for (const [s, o] of Object.entries(b.out)) {
+        recBattles.set(`${b.r}:${s}`, o);
+        battleSeatsByRound.get(b.r).add(s);
+      }
+    }
+  }
+  const recRoundRows = new Map((rec.rounds || []).filter((r) => !r.final && !r.noSettle).map((r) => [r.r, r]));
+  let replayMode = true;
+  const battleSyncPatches = [];
+  const leavePatches = [];
+  const settleSyncPatches = [];
+  const fundsSyncPatches = [];
+  let settleSyncedRound = 0;
+  let leaveCheckedRound = 0;
+  const origNewBattle = m.newBattle.bind(m);
+  m.newBattle = (opts, meta) => {
+    const b = origNewBattle(opts, meta);
+    if (!replayMode || meta?.preview || opts?.kind !== 'normal' || m.round >= cfg.until) return b;
+    const fId = String(opts.fieldId || '');
+    const matchPid = fId.startsWith('n:') ? fId.slice(2) : null;
+    const ps = matchPid ? m.players.get(matchPid) : null;
+    if (!ps) return b;
+    const seatKey = `s${ps.seat}`;
+    const want = recBattles.get(`${m.round}:${seatKey}`);
+    if (!want || want.perfect !== true || want.leaks !== 0) return b;
+    const origResult = b.result.bind(b);
+    b.result = () => {
+      const res = origResult();
+      const pp = res?.perPlayer?.[matchPid];
+      if (!pp) return res;
+      const leakedCount = (pp.leaked || []).filter((l) => l && l.counted !== false).length;
+      if (leakedCount > 0) {
+        let extraCoins = 0;
+        for (const l of pp.leaked || []) {
+          const bc = Number(l?.mods?.bountyCoins ?? l?.bounty?.coins ?? 0) || 0;
+          if (bc > 0) extraCoins += Math.trunc(bc);
+        }
+        battleSyncPatches.push({ round: m.round, seat: seatKey, leakedPatched: leakedCount, extraCoins });
+        pp.leaked = [];
+        pp.perfect = true;
+        if (want.killed != null) {
+          pp.killed = want.killed;
+          if (typeof res.killed === 'number') res.killed = want.killed;
+        }
+        if (extraCoins > 0) pp.coins = (Number(pp.coins) || 0) + extraCoins;
+      }
+      return res;
+    };
+    return b;
+  };
+
+  let readyBefore = 0;
+  let infoDone = false;
+  const drive = (pred, maxSteps = 5e5) => {
+    for (let i = 0; i < maxSteps; i++) {
+      if (replayMode && m.phase === 'SETTLE' && m.round < cfg.until && m.round > settleSyncedRound) {
+        settleSyncedRound = m.round;
+        const rr = recRoundRows.get(m.round)?.seats;
+        if (rr) {
+          for (const ps of m.players.values()) {
+            const sk = `s${ps.seat}`;
+            const want = rr[sk];
+            if (want && want.alive === true && ps.alive && ps.lp !== want.lp) {
+              settleSyncPatches.push({ round: m.round, seat: sk, from: ps.lp, to: want.lp });
+              ps.lp = want.lp;
+            }
+          }
+        }
+      }
+      if (pred() || summary) return pred();
+      for (const ps of m.players.values()) {
+        if (ps.left) continue;
+        if (infoDone && m.phase === 'INFO_CHECK' && !ps.infoReady) {
+          m.handle(ps.playerId, { t: 'g.infoReady' });
+        }
+      }
+      if (replayMode && m.phase === 'PREP' && m.round < readyBefore && m.round > leaveCheckedRound) {
+        leaveCheckedRound = m.round;
+        const rr = recRoundRows.get(m.round)?.seats;
+        const fought = battleSeatsByRound.get(m.round);
+        if (rr) {
+          for (const ps of m.players.values()) {
+            const sk = `s${ps.seat}`;
+            if (ps.alive && !ps.left && rr[sk]?.alive === false && !fought?.has(sk)) {
+              leavePatches.push({ round: m.round, seat: sk });
+              m.onLeave(ps.playerId);
+            }
+          }
+        }
+      }
+      for (const ps of m.players.values()) {
+        if (ps.left) continue;
+        if (m.phase === 'PREP' && m.round < readyBefore && ps.alive && !ps.ready) {
+          if (!ps.tempEmpty) ps.resolveTemp();
+          m.handle(ps.playerId, { t: 'g.ready', ready: true });
+        }
+      }
+      if (pred() || summary) return pred();
+      if (!sched.runNext()) return pred();
+    }
+    return pred();
+  };
+
+  const toRound = (r) => {
+    readyBefore = r;
+    return drive(() => m.round > r || (m.round === r && (m.phase === 'SP_DRAFT' || m.phase === 'PREP')))
+      && m.round === r;
+  };
+  const toPrep = (r) => {
+    readyBefore = r;
+    return drive(() => m.round > r || (m.round === r && m.phase === 'PREP'))
+      && m.phase === 'PREP' && m.round === r;
+  };
+
+  m.start();
+
+  // Phase 1: replay historical R0..R(until-1) actions across all 4 seats.
+  let shopsOk = 0;
+  let shopsDiff = 0;
+  const shopDiffSamples = [];
+  let actionsReplayed = 0;
+  let replayError = null;
+  const acts = rec.actions || [];
+  const handledCardIdx = new Set();
+  for (let i = 0; i < acts.length; i++) {
+    if (handledCardIdx.has(i)) continue;
+    const a = acts[i];
+    if (a.r >= cfg.until) break;
+    const ps = m.players.get(pid(a.s));
+    if (!ps) {
+      replayError = `unknown seat ${a.s}`;
+      break;
+    }
+    if (a.a === 'loadout' && a.r === 0) {
+      const res = m.setLoadout(ps.playerId, a.loadout, a.ops);
+      if (res?.error) {
+        replayError = `R0 ${a.s} loadout ${res.error}`;
+        break;
+      }
+      actionsReplayed++;
+      continue;
+    }
+    if (!infoDone) infoDone = true;
+    if (a.a === 'band') {
+      drive(() => m.phase === 'BAND_DRAFT');
+      let guard = 0;
+      while (m.phase === 'BAND_DRAFT' && m.draftTurn() !== ps.playerId && guard++ < 8) {
+        m.handle(m.draftTurn(), { t: 'g.bandSkip' });
+      }
+      const res = m.handle(ps.playerId, { t: 'g.band', bandId: a.id });
+      if (res?.error) {
+        replayError = `R0 ${a.s} band ${a.id}: ${res.error}`;
+        break;
+      }
+    } else if (a.a === 'card') {
+      readyBefore = a.r;
+      if (!drive(() => m.round > a.r || (m.phase === 'SP_DRAFT' && m.round === a.r)) || m.phase !== 'SP_DRAFT') {
+        replayError = `R${a.r} ${a.s} card: no SP_DRAFT`;
+        break;
+      }
+      // Play all recorded card picks for this round in the live match's spTurn() order.
+      while (m.phase === 'SP_DRAFT' && m.round === a.r) {
+        const turnPid = m.spTurn();
+        if (!turnPid) break;
+        const turnSeat = `s${m.players.get(turnPid)?.seat}`;
+        let matchIdx = -1;
+        for (let j = i; j < acts.length && acts[j].r === a.r; j++) {
+          if (!handledCardIdx.has(j) && acts[j].a === 'card' && acts[j].s === turnSeat) {
+            matchIdx = j;
+            break;
+          }
+        }
+        if (matchIdx < 0) break;
+        const ca = acts[matchIdx];
+        handledCardIdx.add(matchIdx);
+        const res = m.handle(turnPid, { t: 'g.choice', idx: ca.idx });
+        if (res?.error) {
+          replayError = `R${ca.r} ${ca.s} card ${ca.idx}: ${res.error}`;
+          break;
+        }
+        actionsReplayed++;
+        drive(() => m.phase !== 'SP_DRAFT' || m.round !== a.r || m.spTurn() !== turnPid);
+      }
+      if (replayError) break;
+      continue;
+    } else if (a.a === 'shop') {
+      const next = acts[i + 1];
+      if (!toRound(a.r)) {
+        replayError = `R${a.r} ${a.s} shop: failed to reach round`;
+        break;
+      }
+      if (!(next?.a === 'shop' && next.s === a.s && next.after)) {
+        const ids = ps.shop.slots.map((x) => (x ? x.id : null));
+        if (JSON.stringify(ids) === JSON.stringify(a.ids)) {
+          shopsOk++;
+        } else {
+          shopsDiff++;
+          if (shopDiffSamples.length < 5) {
+            shopDiffSamples.push({ r: a.r, s: a.s, got: ids, want: a.ids });
+          }
+        }
+      }
+    } else if (a.a === 'gain' || a.a === 'autoplay' || a.a === 'rehearsal') {
+      // observations only
+    } else if (a.a === 'loadout') {
+      if (!toRound(a.r)) {
+        replayError = `R${a.r} ${a.s} loadout: no round`;
+        break;
+      }
+      const res = m.setLoadout(ps.playerId, a.loadout, a.ops);
+      if (res?.error) {
+        replayError = `R${a.r} ${a.s} loadout: ${res.error}`;
+        break;
+      }
+    } else if (PS_CALLS[a.a]) {
+      if (!toPrep(a.r)) {
+        replayError = `R${a.r} ${a.s} ${a.a}: failed to reach PREP`;
+        break;
+      }
+      const [fn, args] = PS_CALLS[a.a](a);
+      let res = ps[fn](...args);
+      if (res?.error === 'NO_FUNDS' && ['buy', 'refresh', 'levelUp'].includes(a.a)) {
+        const needed = Number(a.price ?? 0) || 0;
+        const delta = needed - ps.funds;
+        if (delta > 0 && delta <= 6) {
+          fundsSyncPatches.push({ round: a.r, seat: a.s, action: a.a, delta });
+          ps.funds += delta;
+          res = ps[fn](...args);
+        }
+      }
+      if (res?.error) {
+        replayError = `R${a.r} ${a.s} ${a.a}: ${res.error}${res.detail ? ` (${res.detail})` : ''}`;
+        break;
+      }
+    } else {
+      replayError = `R${a.r} ${a.s} unknown action ${a.a}`;
+      break;
+    }
+    actionsReplayed++;
+  }
+
+  if (!replayError) {
+    infoDone = true;
+    toPrep(cfg.until);
+  }
+
+  const tps = m.players.get(targetPid);
+  const recPrev = (rec.rounds || []).find((r) => r.r === cfg.until - 1)?.seats?.[cfg.seat] || null;
+  const recCur = (rec.rounds || []).find((r) => r.r === cfg.until)?.seats?.[cfg.seat] || null;
+  const recFinalRow = (rec.rounds || []).filter((r) => r.seats?.[cfg.seat]).at(-1)?.seats?.[cfg.seat] || null;
+
+  const equippedCount = (ps) => [...ps.board.values()]
+    .filter((p) => p?.kind === 'chess')
+    .reduce((n, p) => n + (p.items?.length || 0), 0);
+
+  const handoff = {
+    phase: m.phase,
+    round: m.round,
+    seat: cfg.seat,
+    band: tps.bandId,
+    actionsReplayed,
+    shopsOk,
+    shopsDiff,
+    shopDiffSamples,
+    battleSyncPatches,
+    leavePatches,
+    settleSyncPatches,
+    fundsSyncPatches,
+    replayError,
+    got: {
+      lp: tps.lp,
+      level: tps.shop.level,
+      funds: tps.funds,
+      totalLayers: sumLayers(tps.layers),
+      perBond: Object.fromEntries(Object.entries(tps.layers || {}).filter(([, v]) => (Number(v) || 0) > 0)),
+      topBonds: topBonds(tps.layers),
+      handCount: tps.hand.filter(Boolean).length,
+      boardCount: [...tps.board.values()].filter((p) => p?.kind === 'chess').length,
+      equippedItems: equippedCount(tps),
+    },
+    recPrevEnd: recPrev ? {
+      lp: recPrev.lp,
+      level: recPrev.level,
+      funds: recPrev.funds,
+      totalLayers: recPrev.layers,
+    } : null,
+    recCurEndRef: recCur ? {
+      lp: recCur.lp,
+      level: recCur.level,
+      funds: recCur.funds,
+      totalLayers: recCur.layers,
+    } : null,
+  };
+
+  console.log(`=== CHECKPOINT ${cfg.id || path.basename(cfg.record)} (${cfg.seat} R${cfg.until}->end, rehearsal=${cfg.rehearsal}) ===`);
+  console.log(`Hand-off: ${handoff.phase} R${handoff.round} | actions=${actionsReplayed} | shopsOk=${shopsOk} shopsDiff=${shopsDiff} | sync(b=${battleSyncPatches.length},lv=${leavePatches.length},lp=${settleSyncPatches.length},g=${fundsSyncPatches.length}) | err=${replayError}`);
+  if (battleSyncPatches.length) {
+    console.log(`  battle sync: ${battleSyncPatches.map((p) => `R${p.round} ${p.seat} -${p.leakedPatched}L`).join(', ')}`);
+  }
+  if (leavePatches.length) {
+    console.log(`  leave sync: ${leavePatches.map((p) => `R${p.round} ${p.seat}`).join(', ')}`);
+  }
+  if (settleSyncPatches.length) {
+    console.log(`  settle LP sync: ${settleSyncPatches.map((p) => `R${p.round} ${p.seat} ${p.from}->${p.to}`).join(', ')}`);
+  }
+  if (fundsSyncPatches.length) {
+    console.log(`  funds sync: ${fundsSyncPatches.map((p) => `R${p.round} ${p.seat} ${p.action} +${p.delta}g`).join(', ')}`);
+  }
+  console.log(`  PRTS start (R${cfg.until} prep): LP=${handoff.got.lp} lv=${handoff.got.level} funds=${handoff.got.funds} L=${handoff.got.totalLayers} board=${handoff.got.boardCount} hand=${handoff.got.handCount} items=${handoff.got.equippedItems} [${handoff.got.topBonds.join(', ')}]`);
+  if (handoff.recPrevEnd) {
+    console.log(`  Human R${cfg.until - 1} end:       LP=${handoff.recPrevEnd.lp} lv=${handoff.recPrevEnd.level} funds=${handoff.recPrevEnd.funds} L=${handoff.recPrevEnd.totalLayers}`);
+  }
+  if (shopDiffSamples.length) {
+    console.log(`  Shop diffs (first ${shopDiffSamples.length}):`, JSON.stringify(shopDiffSamples));
+  }
+
+  if (cfg.strict && (replayError || shopsDiff > 0)) {
+    m.dispose();
+    const out = { cfg, handoff, failed: true, elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(2)) };
+    if (cfg.outFile) {
+      fs.mkdirSync(path.dirname(path.resolve(cfg.outFile)), { recursive: true });
+      fs.writeFileSync(cfg.outFile, JSON.stringify(out, null, 2));
+    }
+    process.exitCode = 1;
+    return out;
+  }
+
+  if (cfg.dryHandoff) {
+    m.dispose();
+    const out = { cfg, handoff, dryHandoff: true, elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(2)) };
+    if (cfg.outFile) {
+      fs.mkdirSync(path.dirname(path.resolve(cfg.outFile)), { recursive: true });
+      fs.writeFileSync(cfg.outFile, JSON.stringify(out, null, 2));
+    }
+    return out;
+  }
+
+  // Phase 2: disable historical battle sync and flip non-left seats to native PRTS.
+  replayMode = false;
+  const prtsRounds = [];
+  const recRoundMap = new Map((rec.rounds || []).map((r) => [r.r, r.seats?.[cfg.seat] || null]));
+  const roundStats = new Map();
+  const snapRound = (r) => {
+    if (roundStats.has(r)) return;
+    const ref = recRoundMap.get(r);
+    const boardPieces = [...tps.board.values()]
+      .filter((p) => p?.kind === 'chess')
+      .map((p) => `${gd.isGolden(p.id) ? '*' : ''}${gd.chess(p.id)?.name || p.id}`);
+    const row = {
+      round: r,
+      role: `${designatedPrtsRole(m, tps)}/${effectivePrtsRole(m, tps)}`,
+      lp: tps.lp,
+      level: tps.shop.level,
+      funds: tps.funds,
+      buys: tps.stats?.buys || 0,
+      refreshes: tps.stats?.refreshes || 0,
+      totalLayers: sumLayers(tps.layers),
+      topBonds: topBonds(tps.layers, 5),
+      board: boardPieces,
+      human: ref ? { lp: ref.lp, level: ref.level, funds: ref.funds, totalLayers: ref.layers } : null,
+    };
+    roundStats.set(r, row);
+    prtsRounds.push(row);
+  };
+
+  for (const ps of m.players.values()) {
+    if (ps.left) continue;
+    ps.isBot = true;
+    ps.connected = true;
+    m.kickBot(ps);
+  }
+  m.loneHuman = false;
+  readyBefore = -1;
+
+  let lastSettleRound = -1;
+  drive(() => {
+    if (m.phase === 'SETTLE' && m.round >= cfg.until && m.round !== lastSettleRound) {
+      lastSettleRound = m.round;
+      snapRound(m.round);
+    }
+    return summary != null;
+  }, 5e6);
+
+  if (m.round >= cfg.until && !roundStats.has(m.round)) {
+    snapRound(m.round);
+  }
+
+  const finalLayers = sumLayers(tps.layers);
+  const humanFinalLayers = recFinalRow?.layers ?? null;
+  const beatHuman = humanFinalLayers != null ? finalLayers > humanFinalLayers : null;
+  const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(2));
+
+  console.log('\nRound-by-round (PRTS vs Human):');
+  for (const row of prtsRounds) {
+    const hStr = row.human ? `Human L=${row.human.totalLayers} lv=${row.human.level} LP=${row.human.lp}` : 'Human n/a';
+    const dStr = row.human ? ` (diff ${row.totalLayers - row.human.totalLayers >= 0 ? '+' : ''}${row.totalLayers - row.human.totalLayers}L)` : '';
+    console.log(`  R${row.round} [${row.role}] PRTS L=${row.totalLayers} lv=${row.level} LP=${row.lp} f=${row.funds} [${row.topBonds.join(' ')}] | ${hStr}${dStr}`);
+    console.log(`    board: ${row.board.join(', ')}`);
+  }
+
+  console.log('\nFINAL:');
+  console.log(`  PRTS:  L=${finalLayers} | LP=${tps.lp} | lv=${tps.shop.level} | ${summary?.victory ? 'WIN' : 'LOSS'} ${summary?.roundsPassed ?? 0}R teamLp=${summary?.teamLp ?? 'n/a'} | ${elapsedSec}s`);
+  if (recFinalRow) {
+    const diff = finalLayers - recFinalRow.layers;
+    console.log(`  Human: L=${recFinalRow.layers} | LP=${recFinalRow.lp} | lv=${recFinalRow.level} | ${rec.result?.victory ? 'WIN' : 'LOSS'} ${rec.result?.roundsPassed ?? 0}R teamLp=${rec.result?.teamLp ?? 'n/a'}`);
+    console.log(`  DELTA: ${diff >= 0 ? '+' : ''}${diff}L (${beatHuman ? 'PRTS BEATS HUMAN' : 'PRTS BELOW HUMAN'})`);
+  }
+  if (errors.length) console.log(`  Match errors (${errors.length}): ${errors.slice(0, 3).join(' | ')}`);
+
+  m.dispose();
+  const out = {
+    cfg,
+    handoff,
+    prtsRounds,
+    final: {
+      totalLayers: finalLayers,
+      perBond: Object.fromEntries(Object.entries(tps.layers || {}).filter(([, v]) => (Number(v) || 0) > 0)),
+      lp: tps.lp,
+      level: tps.shop.level,
+      victory: !!summary?.victory,
+      roundsPassed: summary?.roundsPassed ?? 0,
+      teamLp: summary?.teamLp ?? null,
+    },
+    humanFinal: recFinalRow ? {
+      totalLayers: recFinalRow.layers,
+      lp: recFinalRow.lp,
+      level: recFinalRow.level,
+      victory: !!rec.result?.victory,
+      roundsPassed: rec.result?.roundsPassed ?? 0,
+      teamLp: rec.result?.teamLp ?? null,
+    } : null,
+    deltaLayers: humanFinalLayers != null ? finalLayers - humanFinalLayers : null,
+    beatHuman,
+    errors: errors.slice(0, 10),
+    elapsedSec,
+  };
+  if (cfg.outFile) {
+    fs.mkdirSync(path.dirname(path.resolve(cfg.outFile)), { recursive: true });
+    fs.writeFileSync(cfg.outFile, JSON.stringify(out, null, 2));
+  }
+  return out;
+}
+
+runCheckpoint(parseArgs(process.argv.slice(2)));

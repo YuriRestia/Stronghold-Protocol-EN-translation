@@ -77,7 +77,9 @@ import {
   effectivePrtsRole,
   EXECUTOR_ALTER_BASE,
   hasActiveEngineBond,
+  hasUnlockedEngine,
   HYPER_PRINTER_PRIORITY,
+  HYPER_WARM_MIN_LP,
   INES_BASE,
   INVESTOR_BOND,
   isBondBlockedSimple,
@@ -1225,6 +1227,13 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const lpCap = gd.lpCapPerRound ?? 10;
   const lpLossOf = (leaks) => Math.min(Math.max(0, leaks || 0), lpCap);
   const baseLpLoss = lpLossOf(base.leaks);
+  const unlockedNow = hasUnlockedEngine(m, ps, gd);
+  const demotesHyperCheck = (loss) => (
+    !unlockedNow
+    && (ps.lp ?? 0) >= HYPER_WARM_MIN_LP
+    && ((ps.lp ?? 0) - baseLpLoss) >= HYPER_WARM_MIN_LP
+    && ((ps.lp ?? 0) - loss) < HYPER_WARM_MIN_LP
+  );
 
   const survivingAlts = [];
   for (const alt of uniqueAlts) {
@@ -1234,8 +1243,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     const sim = simulateBranchCombat(alt.sm, alt.sps, { maxLeaks: econHyperOrder ? Infinity : base.leaks + r1AllowExtra });
     const altLpLoss = lpLossOf(sim.leaks);
     const fatalAlt = altLpLoss >= ps.lp && !(baseLpLoss >= ps.lp && altLpLoss < baseLpLoss);
+    const demotesHyperAlt = demotesHyperCheck(altLpLoss);
     const overLeakR1 = !selfishEcon && sim.leaks > base.leaks + r1AllowExtra && !(econHyperOrder && moreHyperLayers({ ...alt, simLayers: sim.simLayers }));
-    const r2 = (!fatalAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
+    const r2 = (!fatalAlt && !demotesHyperAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
       ? advanceOneRoundAndEvaluate(alt.sm, alt.sps, sim, {
         role: effRole,
         useForesight,
@@ -1268,7 +1278,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   for (const alt of survivingAlts) {
     const altLpLoss = lpLossOf(alt.leaks);
     const fatalAlt = altLpLoss >= ps.lp && !(baseLpLoss >= ps.lp && altLpLoss < baseLpLoss);
-    if (fatalAlt) continue;
+    if (fatalAlt || demotesHyperCheck(altLpLoss)) continue;
     if (!alt.r2Alive && base.r2Alive) continue;
 
     const altTwoRdLeaks = alt.leaks + alt.r2Leaks;
