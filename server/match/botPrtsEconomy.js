@@ -1932,6 +1932,36 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       if (visiNeed && exUnits.length) addOne(CIVILIGHT_BASE);
       if (visiNeed) addOne(INES_BASE);
       if (miraNeed) addOne(VINA_BASE);
+      if (hasSeedConv) {
+        const uncappedConvTargets = (p) => {
+          const rec = gd.chess(p.id);
+          if (!rec) return 0;
+          return converterTargetBonds(gd, rec)
+            .filter((cb) => !isBondBlocked(m, gd, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP)
+            .length;
+        };
+        const convPicks = seed
+          .filter((p) => {
+            const rec = gd.chess(p.id);
+            return !!rec && classifyEngineRole(gd, rec).isConverter && uncappedConvTargets(p) > 0;
+          })
+          .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+            || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
+            || uncappedConvTargets(b) - uncappedConvTargets(a)
+            || a.uid - b.uid);
+        const seenConvBases = new Set();
+        let addedConvs = 0;
+        for (const cp of convPicks) {
+          if (addedConvs >= 2 || rigPick.length >= cap) break;
+          const base = gd.baseIdOf(cp.id);
+          if (seenConvBases.has(base)) continue;
+          seenConvBases.add(base);
+          if (!rigPick.some((r) => r.uid === cp.uid)) {
+            rigPick.push(cp);
+            addedConvs++;
+          }
+        }
+      }
       if (hasActivePrinter) {
         addOne(SARIA_BASE);
         if (unlocked || rigPick.some((p) => classifyEngineRole(gd, gd.chess(p.id)).isConverter)) {
@@ -1988,6 +2018,62 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         seenStarts.add(rigKey);
         const rigRun = climbLineup(m, ps, ctx, rigStart, rigOrdered.slice(cap), standalone, maxIter, climbOpts);
         if (rigRun.score > best.score + 0.5) best = rigRun;
+      }
+    }
+  }
+
+  // Multi-start converter + activator seed on R8..pre-boss rounds (runs even on ignoreHyperRig so combatAlt
+  // escapes 1-swap local optima like 1/3 Yan when *Dusk + Recordkeeper + Swire Alter are all owned).
+  if (!fast && m.round >= 8 && m.round < gd.bossRound
+    && ((ps.round?.gainedChess || 0) >= 4 || (ps.round?.spent || 0) >= 15 || hasUnlockedEngine(m, ps, gd))) {
+    const convs = seed
+      .filter((p) => {
+        const rec = gd.chess(p.id);
+        return !!rec && classifyEngineRole(gd, rec).isConverter;
+      })
+      .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+        || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
+        || a.uid - b.uid);
+    const triedPairs = new Set();
+    for (const conv of convs) {
+      const convRec = gd.chess(conv.id);
+      const convBase = gd.baseIdOf(conv.id);
+      for (const cb of converterTargetBonds(gd, convRec)) {
+        const pairKey = `${convBase}:${cb}`;
+        if (triedPairs.has(pairKey)) continue;
+        if (isBondBlocked(m, gd, cb)) continue;
+        const bond = gd.bond(cb);
+        if (!bond || bond.countMode === 'BOARD_AND_DECK') continue;
+        if ((ps.layers?.[cb] || 0) >= BOND_LAYER_CAP) continue;
+        const th0 = bond.thresholds?.[0] ?? 99;
+        if (th0 > 3 || th0 > cap) continue;
+        triedPairs.add(pairKey);
+        const pickList = [conv];
+        const pickUids = new Set([conv.uid]);
+        const bases = new Set((convRec.bonds || []).includes(cb) ? [convBase] : []);
+        const need = th0 - bases.size;
+        if (need > 0) {
+          const pool = seed
+            .filter((p) => !pickUids.has(p.uid) && (gd.chess(p.id)?.bonds || []).includes(cb))
+            .sort((a, b) => (standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0) || a.uid - b.uid);
+          for (const p of pool) {
+            const pb = gd.baseIdOf(p.id);
+            if (bases.has(pb)) continue;
+            bases.add(pb);
+            pickList.push(p);
+            pickUids.add(p.uid);
+            if (bases.size >= th0) break;
+          }
+        }
+        if (bases.size < th0 || pickList.length > cap) continue;
+        const ordered = pickList.concat(seed.filter((p) => !pickUids.has(p.uid)));
+        const start = ordered.slice(0, cap);
+        const sk = startKey(start);
+        if (!seenStarts.has(sk)) {
+          seenStarts.add(sk);
+          const run = climbLineup(m, ps, ctx, start, ordered.slice(cap), standalone, maxIter, climbOpts);
+          if (run.score > best.score + 0.5) best = run;
+        }
       }
     }
   }

@@ -950,15 +950,15 @@ function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
  */
 export function prtsPrepareTwoPicks(m, ps, job, limits) {
   const outcomes = () => (Array.isArray(job.outcomes) ? job.outcomes : limits.outcomes);
-  const isCombatAltPlan = (plan) => plan?.label?.k === 'combat'
+  const isAltLineupPlan = (plan) => plan?.label?.k === 'combat'
     || plan?.label?.kind === 'combat'
-    || (plan?.label?.k === 'lineup' && plan?.label?.lu === 'combat');
+    || plan?.label?.k === 'lineup';
   const pickOf = (order, { excludeCombat = false } = {}) => {
     const list = outcomes();
     if (!list.some(Boolean)) return null;
     let view = list;
     if (excludeCombat && Array.isArray(job.plans)) {
-      const filtered = list.map((o, idx) => (isCombatAltPlan(job.plans[idx]) ? null : o));
+      const filtered = list.map((o, idx) => (isAltLineupPlan(job.plans[idx]) ? null : o));
       if (filtered.some(Boolean)) view = filtered;
     }
     return pickOutcomes(view, ps.playerId, order, limits?.lossExempt ?? null);
@@ -995,7 +995,10 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
         if (hasMultiSourceEcon) {
           const hPick = pickOf('hyper', { excludeCombat: true });
           const curLp = ps.lp ?? 0;
-          if (hPick && curLp - lpLossAt(hPick.index) >= HYPER_WARM_MIN_LP && curLp - lpLossAt(hPick.index) > 0) {
+          const hLoss = hPick ? lpLossAt(hPick.index) : 0;
+          const safeMargin = curLp - hLoss >= HYPER_WARM_MIN_LP;
+          const uniteCovered = quietAnchorCount >= 1;
+          if (hPick && curLp - hLoss > 0 && (safeMargin || uniteCovered)) {
             ps._prtsAnchorFallback = false;
             return hPick;
           }

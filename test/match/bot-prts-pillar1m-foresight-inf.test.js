@@ -962,7 +962,7 @@ test('Pillar 1-m v7: boss/hidden rounds keep non-combat infinite, investorKeepUi
       assert.equal(isHyperFarmingActive(m, ps, 'hyper'), false, `combat farming stays off on R${r}`);
       assert.equal(policy.isHyperPrepEndRigActive(m, ps), true, `prepEnd rig stays active on R${r}`);
       assert.equal(shouldRunNaturalInfinite(m, ps), true, `natural infinite stays active on R${r}`);
-      const wantFloor = r >= hiddenRound ? 18 : 25;
+      const wantFloor = r >= hiddenRound ? 8 : 16;
       ps.funds = wantFloor - 1;
       assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, `unlocked rolling bankroll preserved below ${wantFloor}g on R${r}`);
       ps.funds = wantFloor;
@@ -1126,8 +1126,8 @@ test('Pillar 1-m v8: makePrtsHandRoom Tier 4 sells benched non-DIY golden elite 
   }
 });
 
-test('Pillar 1-m v8: R15 cash-out preserves 18g rolling bankroll floor and allows -1g converter fodder at funds=20', () => {
-  const { m, gd, ps } = makeHyper(109, { round: 15, lp: 15, funds: 10, level: 6 });
+test('Pillar 1-m v14: R14-R15 cash-out preserves 16g/8g rolling bankroll floor and allows -1g converter fodder', () => {
+  const { m, gd, ps } = makeHyper(109, { round: 15, lp: 15, funds: 6, level: 6 });
   try {
     const policy = new PrtsHyperPolicy();
     setInvest(m, ps, 110);
@@ -1138,13 +1138,19 @@ test('Pillar 1-m v8: R15 cash-out preserves 18g rolling bankroll floor and allow
     ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 20 };
 
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R15 below 18g must preserve rolling bankroll for cash-neutral spins');
-    ps.funds = 20;
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 with active Dusk at funds=20 allows -1g converter fodder');
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R15 below 8g must preserve rolling bankroll for cash-neutral spins');
+    ps.funds = 10;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 with active Dusk at funds=10 allows -1g converter fodder');
     const t1Id = 'chess_char_1_01_a';
     const price = gd.chessPrice(t1Id);
     const slot = { kind: 'chess', id: t1Id, price, basePrice: price, sold: false, frozen: false };
-    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=20 must allow -1g fodder');
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=10 must allow -1g fodder');
+
+    m.round = 14;
+    ps.funds = 14;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R14 below 16g must preserve rolling bankroll');
+    ps.funds = 18;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R14 with active Dusk at funds=18 allows -1g converter fodder');
   } finally {
     m.dispose();
   }
@@ -1780,10 +1786,10 @@ test('Pillar 1-m v13: prtsPrepareTwoPicks keeps LP-safe multi-source econ hyper 
       m.order[1].lp = 25;
       m.order[2].lp = 20;
       m.order[3].lp = 21;
-      // 2 anchor mates leaked so rawOrder is 'anchor' (not 'hyper' via strongUniteCover).
+      // All anchor mates leak on the fallback case (no Unite cover); 2 leak on the safe-margin case.
       m.lastResults = new Map([
         [m.order[1].playerId, { perfect: false, leaked: [{ counted: true }] }],
-        [m.order[2].playerId, { perfect: true, leaked: [] }],
+        [m.order[2].playerId, expectIdx === 1 ? { perfect: false, leaked: [{ counted: true }] } : { perfect: true, leaked: [] }],
         [m.order[3].playerId, { perfect: false, leaked: [{ counted: true }] }],
       ]);
       const hyperPlan = new Map();
@@ -1803,5 +1809,113 @@ test('Pillar 1-m v13: prtsPrepareTwoPicks keeps LP-safe multi-source econ hyper 
     } finally {
       m.dispose();
     }
+  }
+});
+
+test('Pillar 1-m v14: prtsChooseLineup seeds 3 Yan for uncapped *Dusk pre-boss including ignoreHyperRig', () => {
+  const { m, gd, ps } = makeHyper(126, { round: 12, lp: 12, funds: 10, level: 5 });
+  try {
+    setInvest(m, ps, 0);
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const rk = give(m, ps, 'chess_char_5_23_a', 'hand'); // Recordkeeper
+    const swire2 = give(m, ps, SWIRE_ALTER_BASE, 'hand'); // Swire Alter
+    // Fill remaining 7 board slots with strong non-Yan units so 1-swap climbing cannot reach 3 Yan.
+    give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a'))); // *Flametail
+    give(m, ps, gd.goldenIdOf('chess_char_1_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_1_19_a'))); // *Wild Mane
+    give(m, ps, 'chess_char_4_20_a', 'board', legalTileFor(m, ps, 'chess_char_4_20_a')); // Fartooth
+    give(m, ps, gd.goldenIdOf('chess_char_5_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_15_a'))); // *Thorns Alter
+    give(m, ps, 'chess_char_4_21_a', 'board', legalTileFor(m, ps, 'chess_char_4_21_a')); // Ptilopsis
+    give(m, ps, gd.goldenIdOf('chess_char_5_21_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_21_a'))); // *Santalla
+    give(m, ps, 'chess_char_5_14_a', 'board', legalTileFor(m, ps, 'chess_char_5_14_a')); // SilverAsh Alter
+    ps.recompute();
+    ps.layers.arcaneShip = 658;
+    ps.layers.yanShip = 42;
+    ps.layers.kazimierzShip = 120;
+    ps.round.gainedChess = 24;
+    ps.round.spent = 45;
+
+    for (const ignoreHyperRig of [false, true]) {
+      const lineup = prtsChooseLineup(m, ps, buildContext(m, ps), { ignoreHyperRig }).set;
+      const uids = new Set(lineup.map((u) => u.uid));
+      assert.ok(
+        uids.has(dusk.uid) && uids.has(rk.uid) && uids.has(swire2.uid),
+        `ignoreHyperRig=${ignoreHyperRig}: R12 must seed 3 Yan for uncapped *Dusk`,
+      );
+    }
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v14: prtsPrepareTwoPicks excludes all { k: lineup } alts from hyper pick and keeps Unite-covered multi-source econ', () => {
+  const mkOutcome = (pid, leaks, gain, kills, time) => ({
+    kind: 'normal',
+    timeLimit: 60,
+    result: {
+      reason: 'cleared',
+      time,
+      synthetic: false,
+      perPlayer: {
+        [pid]: {
+          leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+          bossDamage: 0,
+          killed: kills,
+          deaths: 0,
+          layerGains: { investShip: gain },
+          down: [],
+          active: [],
+        },
+      },
+    },
+  });
+
+  const { m, ps } = makeHyper(127, { round: 12, lp: 15, funds: 20, level: 5 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 65);
+    give(m, ps, 'chess_char_3_03_b', 'hand');
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    ps.recompute();
+    m.isSolo = false;
+    m.order[1].lp = 25;
+    m.order[2].lp = 20;
+    m.order[3].lp = 21;
+    // 2 leaking anchor mates, 1 quiet anchor mate -> rawOrder='anchor', quietAnchorCount=1.
+    m.lastResults = new Map([
+      [m.order[1].playerId, { perfect: false, leaked: [{ counted: true }] }],
+      [m.order[2].playerId, { perfect: true, leaked: [] }],
+      [m.order[3].playerId, { perfect: false, leaked: [{ counted: true }] }],
+    ]);
+    const hyperPlan = new Map();
+    hyperPlan.label = { k: 'default' };
+    const healerAlt = new Map();
+    healerAlt.label = { k: 'lineup', lu: 'healer' };
+    const shortAlt = new Map();
+    shortAlt.label = { k: 'lineup', lu: 'short' };
+    const job = {
+      plans: [hyperPlan, healerAlt, shortAlt],
+      best: hyperPlan,
+      outcomes: [
+        mkOutcome(ps.playerId, 7, 0, 10, 30), // LP 15-7=8 > 0 (Unite covered)
+        mkOutcome(ps.playerId, 0, 0, 18, 24),
+        mkOutcome(ps.playerId, 0, 0, 19, 22),
+      ],
+    };
+    prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+    assert.deepEqual(job.twoPicks(), { hyper: 0, anchor: 2 }, 'all { k: lineup } alts excluded from hyper pick only');
+    assert.equal(job.fieldedIndex(), 0, 'Unite-covered non-lethal multi-source econ seat keeps hyper pick');
+
+    // Dropping below HYPER_WARM_MIN_LP with NO quiet anchor mates must still fall back to anchor.
+    m.lastResults.set(m.order[2].playerId, { perfect: false, leaked: [{ counted: true }] });
+    assert.equal(job.fieldedIndex(), 2, 'no Unite cover must still fall back to anchor when LP drops below HYPER_WARM_MIN_LP');
+
+    // Low own LP (prtsLpDanger) with a lethal leak must still fall back to anchor even with a quiet mate.
+    m.lastResults.set(m.order[2].playerId, { perfect: true, leaked: [] });
+    ps.lp = 10;
+    job.outcomes[0] = mkOutcome(ps.playerId, 10, 0, 10, 30);
+    assert.equal(job.fieldedIndex(), 2, 'low-LP lethal leak must still fall back to anchor');
+  } finally {
+    m.dispose();
   }
 });
