@@ -676,7 +676,7 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
         const effKey = itemEffectKey(rec);
         if (effKey === 'equip_round_start_upgrade_char'
           && !isLastMatchRound(m, gd)
-          && ps.funds - price >= Math.max(floor, reserve + (m.round >= gd.bossRound ? 2 : 4))
+          && ps.funds - price >= Math.max(floor, reserve + (m.round >= gd.bossRound ? 6 : 4))
           && hasProjectionCarrier(m, ps, gd, rec, m.round >= 11 ? 5 : 6)) {
           prio = 94;
           kind = 'projection';
@@ -696,7 +696,7 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
             kind = 'consume';
           }
         } else if (m.round >= gd.bossRound && rec.giveBondId && !rec.canGiveBond
-          && ps.funds - price >= Math.max(floor, reserve + (isLastMatchRound(m, gd) ? 2 : 4))) {
+          && ps.funds - price >= Math.max(floor, reserve + (isLastMatchRound(m, gd) ? 4 : 6))) {
           const emblemCarrier = findBankedOrConvEmblemCarrier(m, ps, gd, rec);
           if (emblemCarrier) {
             prio = 89;
@@ -724,7 +724,7 @@ export function buyInfiniteCycleItem(m, ps, { takeOffers = null, floor = 0, rese
           prio = 82;
           kind = 'consume';
         } else if (effKey === 'use_equip_reward_special_goods_char_chess'
-          && m.round >= 10 && ps.funds - price >= Math.max(floor, reserve + (m.round >= gd.bossRound ? 4 : 8))
+          && m.round >= 10 && ps.funds - price >= Math.max(floor, reserve + 8)
           && pickPagingCarrier(m, ps, rec, focus)) {
           prio = 76;
           kind = 'consume';

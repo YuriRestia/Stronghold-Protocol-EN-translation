@@ -2612,8 +2612,8 @@ test('Pillar 1-m v23: liquidateHiddenRoundDeadPieces sells 999L *Grain Buds, 0L 
   }
 });
 
-test('Pillar 1-m v23: scoreCycleShopSlot allows R15 Gnosis at 10g and R14 discounted Mudrock at 3g', () => {
-  const { m, gd, ps } = makeHyper(155, { round: 15, lp: 15, funds: 10, level: 6 });
+test('Pillar 1-m v24: scoreCycleShopSlot requires 8g cushion for R15 Gnosis and allows profitable R14 Mudrock at 2g', () => {
+  const { m, gd, ps } = makeHyper(155, { round: 15, lp: 15, funds: 12, level: 6 });
   try {
     setInvest(m, ps, 111);
     give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
@@ -2626,13 +2626,16 @@ test('Pillar 1-m v23: scoreCycleShopSlot allows R15 Gnosis at 10g and R14 discou
 
     const gnosisId = 'chess_char_4_13_a';
     const gnosisPrice = gd.chessPrice(gnosisId);
-    const gScore = scoreCycleShopSlot(m, ps, gd, { kind: 'chess', id: gnosisId, price: gnosisPrice, basePrice: gnosisPrice, sold: false }, 3, 0, false);
-    assert.ok(gScore > 0, `R15 Gnosis (+30L under 3x Investor) must be cycleable at 10g, got ${gScore}`);
+    const okScore = scoreCycleShopSlot(m, ps, gd, { kind: 'chess', id: gnosisId, price: gnosisPrice, basePrice: gnosisPrice, sold: false }, 3, 0, false);
+    assert.ok(okScore > 0, `R15 Gnosis (+30L under 3x Investor) must pass at 12g (8g cushion left), got ${okScore}`);
+    ps.funds = 8;
+    const tightScore = scoreCycleShopSlot(m, ps, gd, { kind: 'chess', id: gnosisId, price: gnosisPrice, basePrice: gnosisPrice, sold: false }, 3, 0, false);
+    assert.equal(tightScore, -1, 'R15 Gnosis must be blocked when spending it leaves < 8g rolling cash');
   } finally {
     m.dispose();
   }
 
-  const b = makeHyper(156, { round: 14, lp: 15, funds: 3, level: 6 });
+  const b = makeHyper(156, { round: 14, lp: 15, funds: 2, level: 6 });
   try {
     const { m: m2, gd: gd2, ps: ps2 } = b;
     setInvest(m2, ps2, 111);
@@ -2644,11 +2647,70 @@ test('Pillar 1-m v23: scoreCycleShopSlot allows R15 Gnosis at 10g and R14 discou
     ps2.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
     ps2.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 168 };
 
-    const exId = 'chess_char_3_01_a';
-    const exScore = scoreCycleShopSlot(m2, ps2, gd2, { kind: 'chess', id: exId, price: 2, basePrice: 2, sold: false }, 3, 0, false);
-    assert.ok(exScore > 0, `R14 discounted 2g SERVER_ONCE_GOLD must pass at 3g (post-sell 2g), got ${exScore}`);
+    const mudScore = scoreCycleShopSlot(m2, ps2, gd2, { kind: 'chess', id: 'chess_char_4_18_a', price: 2, basePrice: 2, sold: false }, 3, 0, false);
+    assert.ok(mudScore > 0, `R14 profitable Mudrock (+6g pending) must pass at 2g, got ${mudScore}`);
   } finally {
     b.m.dispose();
+  }
+});
+
+test('Pillar 1-m v24: makePrtsHandRoom protects Astgenne and Saria ahead of 0L miraShip on Pass 2', () => {
+  const { m, gd, ps } = makeHyper(157, { round: 14, lp: 15, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const mira1 = give(m, ps, 'chess_char_1_11_a', 'hand');
+    const mira2 = give(m, ps, 'chess_char_2_11_a', 'hand');
+    const ast = give(m, ps, ASTGENNE_BASE, 'hand');
+    const saria = give(m, ps, SARIA_BASE, 'hand');
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    ps.layers.miraShip = 0;
+    ps.layers.arcaneShip = 400;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 400 };
+    assert.equal(ps.bonds.miraShip?.active, true, 'miraShip starts active at 0L');
+
+    makePrtsHandRoom(m, ps, buildContext(m, ps), new Set());
+    assert.ok(ps.find(ast.uid) && ps.find(saria.uid), 'Astgenne and Saria must survive Pass 2 ahead of 0L miraShip');
+    assert.ok(!ps.find(mira1.uid) || !ps.find(mira2.uid), 'one 0L miraShip member sold to make room');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v24: R14 econPin does not evict Saria or uncapped Astgenne when pinning *Flametail + Suzuran', () => {
+  const { m, gd, ps } = makeHyper(158, { round: 14, lp: 15, funds: 10, level: 6 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 161);
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const ast = give(m, ps, ASTGENNE_BASE, 'board', legalTileFor(m, ps, ASTGENNE_BASE));
+    const saria = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const swire2 = give(m, ps, gd.goldenIdOf(SWIRE_ALTER_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(SWIRE_ALTER_BASE)));
+    const arch = give(m, ps, 'chess_char_3_21_b', 'board', legalTileFor(m, ps, 'chess_char_3_21_b'));
+    const filler = give(m, ps, gd.goldenIdOf('chess_char_3_03_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_3_03_a'))); // *Swire
+    const grain = give(m, ps, gd.goldenIdOf('chess_char_2_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_15_a')));
+    const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'hand');
+    const suz = give(m, ps, 'chess_char_5_10_a', 'hand');
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 161;
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 600;
+    ps.layers.skillfulShip = 90;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 600 };
+    ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 90 };
+
+    const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    assert.ok(dusk && swire2 && arch && filler && grain && ft && suz);
+    assert.ok(uids.has(saria.uid), 'R14 econPin must never evict Saria while uncapped Astgenne is fielded');
+    assert.ok(uids.has(ast.uid), 'R14 econPin must never evict uncapped Astgenne');
+  } finally {
+    m.dispose();
   }
 });
 

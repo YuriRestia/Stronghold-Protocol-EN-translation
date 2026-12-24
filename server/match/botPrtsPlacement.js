@@ -4395,9 +4395,9 @@ export function applyHyperMultiplierRig(m, ps) {
     if (unreachedPrinters.length) return pickByPriority(unreachedPrinters);
 
     if (!isBoss && activeConverters.length) {
-      const topScore = uncappedActiveConverterCount(activeConverters[0]) * (gd.isGolden(activeConverters[0].id) ? 2 : 1);
+      const topGain = marginalUncappedGain(activeConverters[0]);
       const topConverters = activeConverters.filter(
-        (p) => uncappedActiveConverterCount(p) * (gd.isGolden(p.id) ? 2 : 1) === topScore,
+        (p) => marginalUncappedGain(p) === topGain,
       );
       return pickByPriority(topConverters);
     }

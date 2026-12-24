@@ -80,6 +80,7 @@ import {
   hasActiveEngineBond,
   hasUnlockedEngine,
   HYPER_PRINTER_PRIORITY,
+  HYPER_UNLOCKED_MIN_LP,
   HYPER_WARM_MIN_LP,
   INES_BASE,
   INVESTOR_BOND,
@@ -256,7 +257,7 @@ export function runPrtsBaseBranch(sm, sps, { role = 'anchor', reserve = 0, useFo
 
 function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) {
   const gd = gdOf(sm, sps);
-  const minLp = aggressive ? 12 : 14;
+  const minLp = hasUnlockedEngine(sm, sps, gd) ? HYPER_UNLOCKED_MIN_LP : (aggressive ? 12 : 14);
   if ((sps.lp ?? 0) < minLp || freeSlot(sps.hand) < 0) return false;
   const opp = engineOpportunity(sm, sps);
   if (!opp.hasInvest && !(opp.hasVisi && opp.hasMira)) return false;
@@ -1320,6 +1321,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
     const altTwoRdLeaks = alt.leaks + alt.r2Leaks;
     const baseTwoRdLeaks = base.leaks + base.r2Leaks;
+    if (alt.isMimicryAlt && (alt.leaks > base.leaks || altTwoRdLeaks > baseTwoRdLeaks)) continue;
     let maxExtraLeaks = 0;
     if (hyperAnchorBacked
       && altTwoRdLeaks <= 3

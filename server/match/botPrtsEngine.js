@@ -737,11 +737,11 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
       || (bossConvCashOut
         && highYieldLayers >= 24
         && basePrice - cashBack <= 2 + 1e-9
-        && ps.funds - price >= (isFinalRound ? Math.max(reserve, 2) : Math.max(reserve, 6)))
+        && ps.funds - price >= Math.max(reserve, 8))
       || (isFinalRound
         && highYieldLayers >= 24
         && basePrice - cashBack <= 3 + 1e-9
-        && ps.funds - price >= Math.max(reserve, 2))
+        && ps.funds - price >= Math.max(reserve, 8))
     );
   const minLeftFunds = bossConvCashOut
     ? reserve
@@ -776,8 +776,10 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     ? 0
     : (bossConvCashOut ? reserve : ((cheapNetSpendOk || highYieldStackCycleOk) ? reserve + 1 : reserve));
   if (m.round >= gd.bossRound && withinCashBack && !immediatelyCovered
+    && cashBack <= basePrice + 1e-9
     && ps.funds - price + immediateCashBack < Math.max(reserve, 2)) {
-    // Pending next-round gold (SERVER_ONCE_GOLD) must keep post-sell live cash >= 2g on boss rounds.
+    // Break-even pending gold (SERVER_ONCE_GOLD) must keep post-sell live cash >= 2g on boss rounds;
+    // net-profit banks (e.g. Mudrock +6g pending for R15) remain allowed on non-final R14.
     return -1;
   }
   if (price > ps.funds - requiredReserve) return -1;
@@ -1148,32 +1150,6 @@ export function* naturalInfiniteSteps(m, ps, {
         }
       }
       const isFinalRound = m.round >= (gd.hiddenRound ?? gd.bossRound);
-      if (isFinalRound) {
-        for (const bid of gd.bondIds || []) {
-          if (ENGINE_BONDS.includes(bid) || isBondBlocked(m, gd, bid)) continue;
-          if (ps.bonds?.[bid]?.active) continue;
-          const layers = ps.layers?.[bid] || 0;
-          if (layers >= 100 && layers < BOND_LAYER_CAP && (gd.bond(bid)?.thresholds?.[0] ?? 99) <= 3) {
-            if (!convTargetBonds.has(bid)) {
-              convTargetBonds.add(bid);
-              ownedConvByBond.set(bid, 0);
-            }
-          }
-        }
-        if (convTargetBonds.size > 0) {
-          for (const cb of convTargetBonds) ownedConvByBond.set(cb, 0);
-          const recount = new Set();
-          for (const q of ps.allChess()) {
-            const qb = gd.baseIdOf(q.id);
-            if (recount.has(qb)) continue;
-            recount.add(qb);
-            const qRec = gd.chess(q.id);
-            for (const cb of qRec?.bonds || []) {
-              if (ownedConvByBond.has(cb)) ownedConvByBond.set(cb, ownedConvByBond.get(cb) + 1);
-            }
-          }
-        }
-      }
       const hasMultiRetrigger = retriggerSources(m, ps, { gd }).length >= 2;
       const visiActive = !!ps.bonds?.visiShip?.active;
       const invLNow = ps.layers?.investShip || 0;
