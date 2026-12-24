@@ -2501,6 +2501,38 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
             dropIdx = i;
           }
         }
+        if (dropIdx < 0 && m.round === gd.bossRound) {
+          const copyFinCountOnBoard = nextSet.reduce((acc, q) => {
+            const qr = gd.chess(q.id);
+            return acc + (qr && classifyEngineRole(gd, qr).isCopyPrepFin ? 1 : 0);
+          }, 0);
+          if (copyFinCountOnBoard >= 2) {
+            for (let i = 0; i < nextSet.length; i++) {
+              const cur = nextSet[i];
+              const curRec = gd.chess(cur.id);
+              if (econPinUids.has(cur.uid) || curRec?.diyFor || gd.isGolden(cur.id)) continue;
+              if (!curRec || !classifyEngineRole(gd, curRec).isCopyPrepFin) continue;
+              const afterPieces = nextSet.slice();
+              afterPieces[i] = pr;
+              const after = countsOf(afterPieces);
+              let breaksEngine = false;
+              let lostLayers = 0;
+              for (const [b, bases] of before.entries()) {
+                const th0 = gd.bond(b)?.thresholds?.[0] ?? 99;
+                if (bases.size < th0 || (after.get(b)?.size ?? 0) >= th0) continue;
+                if (deckBonds.includes(b)) breaksEngine = true;
+                lostLayers += ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+              }
+              if (breaksEngine || lostLayers > 100) continue;
+              const val = standalone.get(cur.uid) ?? 0;
+              if (lostLayers < bestRank || (lostLayers === bestRank && val < bestVal)) {
+                bestRank = lostLayers;
+                bestVal = val;
+                dropIdx = i;
+              }
+            }
+          }
+        }
         if (dropIdx >= 0) {
           const dropped = nextSet[dropIdx];
           nextSet[dropIdx] = pr;

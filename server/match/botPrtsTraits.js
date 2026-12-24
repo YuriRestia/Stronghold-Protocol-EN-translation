@@ -1952,7 +1952,7 @@ export function isHarmfulSupportMerge(m, ps, gd, chessId) {
     const baseSigs = sigOf(baseGs);
     const goldSigs = sigOf(goldGs);
     if (baseSigs.length > 0 && baseSigs.join('|') === goldSigs.join('|')) {
-      if (tag.isCopyPrepFin) {
+      if (tag.isCopyPrepFin && (m?.round ?? 0) >= (gd.bossRound ?? 14)) {
         const hasUncappedConv = owned.some((p) => {
           if (!p || p.kind !== 'chess') return false;
           const pRec = gd.chess(p.id);
@@ -1962,14 +1962,6 @@ export function isHarmfulSupportMerge(m, ps, gd, chessId) {
           );
         });
         if (hasUncappedConv) return true;
-        if ((m?.round ?? 0) < (gd.bossRound ?? 14)) {
-          const hasPrinter = owned.some((p) => {
-            if (!p || p.kind !== 'chess') return false;
-            const pRec = gd.chess(p.id);
-            return !!pRec && classifyEngineRole(gd, pRec).isEnginePrinter;
-          });
-          if (hasPrinter) return true;
-        }
       }
       if (tag.isCopyPrepStart && !isLastMatchRound(m, gd)) {
         const hasPrepStartEngine = owned.some((p) => {

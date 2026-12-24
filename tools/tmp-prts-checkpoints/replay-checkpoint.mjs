@@ -50,6 +50,15 @@ function sumLayers(layersObj) {
   return Object.values(layersObj).reduce((acc, v) => acc + (Number(v) || 0), 0);
 }
 
+function sumActiveLayers(bondsObj, layersObj) {
+  if (!bondsObj || !layersObj || typeof layersObj !== 'object') return 0;
+  let total = 0;
+  for (const [k, b] of Object.entries(bondsObj)) {
+    if (b?.active) total += Number(layersObj[k]) || 0;
+  }
+  return total;
+}
+
 function topBonds(layersObj, limit = 6) {
   return Object.entries(layersObj || {})
     .filter(([, v]) => (Number(v) || 0) > 0)
@@ -516,7 +525,7 @@ function runCheckpoint(cfg) {
 
   const planByRound = new Map();
   m.onBotTrace = (entry) => {
-    if (!entry || entry.seat !== `s${cfg.seat}` || entry.stage !== 'PLANNER') return;
+    if (!entry || entry.seat !== cfg.seat || entry.stage !== 'PLANNER') return;
     planByRound.set(entry.round, {
       goal: entry.goal || null,
       reason: entry.reason || null,
@@ -589,6 +598,7 @@ function runCheckpoint(cfg) {
       buys: tps.stats?.buys || 0,
       refreshes: tps.stats?.refreshes || 0,
       totalLayers: sumLayers(tps.layers),
+      activeLayers: sumActiveLayers(tps.bonds, tps.layers),
       topBonds: topBonds(tps.layers, 5),
       activeBonds,
       board: boardPieces,
@@ -634,24 +644,27 @@ function runCheckpoint(cfg) {
   }
 
   const finalLayers = sumLayers(tps.layers);
+  const finalActiveLayers = sumActiveLayers(tps.bonds, tps.layers);
   const humanFinalLayers = recFinalRow?.layers ?? null;
   const beatHuman = humanFinalLayers != null ? finalLayers > humanFinalLayers : null;
+  const beatHumanActive = humanFinalLayers != null ? finalActiveLayers > humanFinalLayers : null;
   const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(2));
 
   console.log('\nRound-by-round (PRTS vs Human):');
   for (const row of prtsRounds) {
     const hStr = row.human ? `Human L=${row.human.totalLayers} lv=${row.human.level} LP=${row.human.lp}` : 'Human n/a';
-    const dStr = row.human ? ` (diff ${row.totalLayers - row.human.totalLayers >= 0 ? '+' : ''}${row.totalLayers - row.human.totalLayers}L)` : '';
-    console.log(`  R${row.round} [${row.role}] PRTS L=${row.totalLayers} lv=${row.level} LP=${row.lp} f=${row.funds} [${row.topBonds.join(' ')}] | ${hStr}${dStr}`);
+    const dStr = row.human ? ` (act ${row.activeLayers - row.human.totalLayers >= 0 ? '+' : ''}${row.activeLayers - row.human.totalLayers}L / all ${row.totalLayers - row.human.totalLayers >= 0 ? '+' : ''}${row.totalLayers - row.human.totalLayers}L)` : '';
+    console.log(`  R${row.round} [${row.role}] PRTS act=${row.activeLayers} all=${row.totalLayers} lv=${row.level} LP=${row.lp} f=${row.funds} [${row.topBonds.join(' ')}] | ${hStr}${dStr}`);
     console.log(`    board: ${row.board.join(', ')}`);
   }
 
   console.log('\nFINAL:');
-  console.log(`  PRTS:  L=${finalLayers} | LP=${tps.lp} | lv=${tps.shop.level} | ${summary?.victory ? 'WIN' : 'LOSS'} ${summary?.roundsPassed ?? 0}R teamLp=${summary?.teamLp ?? 'n/a'} | ${elapsedSec}s`);
+  console.log(`  PRTS:  act=${finalActiveLayers} all=${finalLayers} | LP=${tps.lp} | lv=${tps.shop.level} | ${summary?.victory ? 'WIN' : 'LOSS'} ${summary?.roundsPassed ?? 0}R teamLp=${summary?.teamLp ?? 'n/a'} | ${elapsedSec}s`);
   if (recFinalRow) {
     const diff = finalLayers - recFinalRow.layers;
+    const diffAct = finalActiveLayers - recFinalRow.layers;
     console.log(`  Human: L=${recFinalRow.layers} | LP=${recFinalRow.lp} | lv=${recFinalRow.level} | ${rec.result?.victory ? 'WIN' : 'LOSS'} ${rec.result?.roundsPassed ?? 0}R teamLp=${rec.result?.teamLp ?? 'n/a'}`);
-    console.log(`  DELTA: ${diff >= 0 ? '+' : ''}${diff}L (${beatHuman ? 'PRTS BEATS HUMAN' : 'PRTS BELOW HUMAN'})`);
+    console.log(`  DELTA: act ${diffAct >= 0 ? '+' : ''}${diffAct}L (${beatHumanActive ? 'PRTS BEATS HUMAN' : 'PRTS BELOW HUMAN'}) | all ${diff >= 0 ? '+' : ''}${diff}L`);
   }
   if (errors.length) console.log(`  Match errors (${errors.length}): ${errors.slice(0, 3).join(' | ')}`);
 
@@ -663,7 +676,9 @@ function runCheckpoint(cfg) {
     diagSells,
     final: {
       totalLayers: finalLayers,
+      activeLayers: finalActiveLayers,
       perBond: Object.fromEntries(Object.entries(tps.layers || {}).filter(([, v]) => (Number(v) || 0) > 0)),
+      activeBonds: Object.fromEntries(Object.entries(tps.bonds || {}).filter(([, b]) => b?.active).map(([k]) => [k, tps.layers?.[k] || 0])),
       lp: tps.lp,
       level: tps.shop.level,
       victory: !!summary?.victory,
@@ -679,7 +694,9 @@ function runCheckpoint(cfg) {
       teamLp: rec.result?.teamLp ?? null,
     } : null,
     deltaLayers: humanFinalLayers != null ? finalLayers - humanFinalLayers : null,
+    deltaActiveLayers: humanFinalLayers != null ? finalActiveLayers - humanFinalLayers : null,
     beatHuman,
+    beatHumanActive,
     errors: errors.slice(0, 10),
     elapsedSec,
   };

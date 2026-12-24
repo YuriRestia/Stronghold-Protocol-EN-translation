@@ -1321,7 +1321,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
     const altTwoRdLeaks = alt.leaks + alt.r2Leaks;
     const baseTwoRdLeaks = base.leaks + base.r2Leaks;
-    if (alt.isMimicryAlt && (alt.leaks > base.leaks || altTwoRdLeaks > baseTwoRdLeaks)) continue;
+    if (alt.isMimicryAlt && (ps.lp - altLpLoss < HYPER_WARM_MIN_LP) && (alt.leaks > base.leaks || altTwoRdLeaks > baseTwoRdLeaks)) continue;
     let maxExtraLeaks = 0;
     if (hyperAnchorBacked
       && altTwoRdLeaks <= 3

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { planProtected } from '../../server/match/aiEconomy.js';
 import { buildContext, investorMultiplier, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsOfferPick, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
 import { buildPrtsRoundPlan, prtsHoldMerge } from '../../server/match/botPrtsMacro.js';
-import { buyInfiniteCycleItem, liquidateHiddenRoundDeadPieces, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
+import { buyInfiniteCycleItem, buyOneBossGearOrProjection, equipPrtsItemsFull, liquidateHiddenRoundDeadPieces, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineFollowThrough, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
@@ -2755,19 +2755,17 @@ test('Pillar 1-m v26: isHarmfulSupportMerge guards Saria, Suzuran, and Ptilopsis
     ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 427 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 200 };
 
-    // Saria blocked while uncapped converter owned; allowed once all converter targets hit 999L on boss round.
-    assert.equal(isHarmfulSupportMerge(m, ps, gd, SARIA_BASE), true, 'Saria merge must be blocked while *Dusk is uncapped');
-    assert.equal(prtsHoldMerge(m, ps, SARIA_BASE), true, 'prtsHoldMerge must hold Saria 3rd copy even at L6');
-    const sariaSlot = { kind: 'chess', id: SARIA_BASE, price: 4, basePrice: 4, sold: false };
-    assert.equal(scoreCycleShopSlot(m, ps, gd, sariaSlot, 3, 0, false), -1, 'scoreCycleShopSlot must skip harmful Saria merge');
+    // Saria allowed on pre-boss R13 (free T6 merge offer + slot); blocked on boss R14 while *Dusk is uncapped.
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, SARIA_BASE), false, 'Saria merge must be allowed pre-boss R13');
+    assert.equal(prtsHoldMerge(m, ps, SARIA_BASE), false, 'prtsHoldMerge must allow Saria merge pre-boss R13');
 
     // Suzuran blocked on R13/R14 with obtain engine; allowed on R15 (no more prepStart rounds).
     assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_5_10_a'), true, 'Suzuran merge must be blocked on R13 with obtain engine');
     assert.equal(prtsHoldMerge(m, ps, 'chess_char_5_10_a'), true, 'prtsHoldMerge must hold Suzuran 3rd copy on R13');
-    // Ptilopsis blocked on R13 with prepStart engine (Flametail/Suzuran).
+    // Ptilopsis blocked on R13 with prepStart engine (Santalla).
     assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_4_21_a'), true, 'Ptilopsis merge must be blocked on R13 with prepStart engine');
 
-    // Mimicry must not select Saria or Suzuran when merging them is harmful.
+    // Mimicry must not select Suzuran when merging her is harmful.
     const mimicItem = gd.item('chess_item_4_08_e_a') || { id: 'chess_item_4_08_e_a', kind: 'consume_on_equip', buffs: [{ key: 'use_equip_upgrade_char' }] };
     const ctx = buildContext(m, ps);
     const offerPick = prtsOfferPick(m, ps, {
@@ -2779,9 +2777,12 @@ test('Pillar 1-m v26: isHarmfulSupportMerge guards Saria, Suzuran, and Ptilopsis
     assert.equal(offerPick.idx, 1, 'prtsOfferPick must penalize harmful Suzuran merge below alternative operator');
     assert.ok(mimicItem);
 
-    // R14: Suzuran still blocked; Saria allowed once converter target bonds are capped at 999L.
+    // R14: Suzuran still blocked; Saria blocked while *Dusk uncapped, then allowed once capped at 999L.
     m.round = 14;
     assert.equal(isHarmfulSupportMerge(m, ps, gd, 'chess_char_5_10_a'), true, 'Suzuran merge must stay blocked on R14');
+    assert.equal(isHarmfulSupportMerge(m, ps, gd, SARIA_BASE), true, 'Saria merge must be blocked on boss R14 while *Dusk is uncapped');
+    const sariaSlot = { kind: 'chess', id: SARIA_BASE, price: 4, basePrice: 4, sold: false };
+    assert.equal(scoreCycleShopSlot(m, ps, gd, sariaSlot, 3, 0, false), -1, 'scoreCycleShopSlot must skip harmful Saria merge on R14');
     ps.layers.yanShip = 999;
     ps.layers.arcaneShip = 999;
     ps.bonds.yanShip.layers = 999;
@@ -2887,6 +2888,110 @@ test('Pillar 1-m v25: R15 hiddenRound arrangement keeps uncapped converter + 2x 
       assert.ok(puids.has(ast.uid), `R15 candidate ${pl?.label?.k || '?'} must keep uncapped Astgenne`);
       assert.ok(puids.has(s1.uid) && puids.has(s2.uid), `R15 candidate ${pl?.label?.k || '?'} must keep both Sarias`);
     }
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v27: Damazti Isomorph pairs onto unpaired bond emblem, never stacks twice, and holds unpaired in hand', () => {
+  const { m, ps } = makeHyper(167, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    const carrierA = give(m, ps, 'chess_char_4_13_a', 'board', legalTileFor(m, ps, 'chess_char_4_13_a')); // Gnosis
+    const carrierB = give(m, ps, 'chess_char_5_12_b', 'board', legalTileFor(m, ps, 'chess_char_5_12_b')); // *Dusk
+    const swiftEmblem = ps.newPiece('item', 'chess_item_3_05_e_a', { poolCopies: 0 }); // Quick Combat Rations (swiftShip)
+    carrierA.items = [swiftEmblem];
+    giveItem(m, ps, 'chess_item_6_09_e_a'); // Damazti #1 -> should pair with swiftEmblem on Gnosis
+    giveItem(m, ps, 'chess_item_6_09_e_a'); // Damazti #2 -> unpaired, should stay held in hand (not stacked!)
+    ps.recompute();
+    ps.layers.swiftShip = 144;
+
+    equipPrtsItemsFull(m, ps);
+    const aMorphs = (carrierA.items || []).filter((it) => it.id === 'chess_item_6_09_e_a').length;
+    const bMorphs = (carrierB.items || []).filter((it) => it.id === 'chess_item_6_09_e_a').length;
+    const handMorphs = ps.hand.filter((it) => it?.kind === 'item' && it.id === 'chess_item_6_09_e_a').length;
+    assert.equal(aMorphs, 1, 'Damazti #1 must pair onto Gnosis holding unpaired Quick Combat Rations');
+    assert.equal(bMorphs, 0, 'Damazti #2 must not be wasted unpaired onto *Dusk');
+    assert.equal(handMorphs, 1, 'unpaired Damazti #2 must stay held in hand when a free hand slot exists');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v27: R15 Mimic Matter takes T4 Flametail pair, emblem synthesis pairs held Damazti, and 5_07 prefers open bond over capped converter', () => {
+  // Part A: Mimic Matter buys for T4 Flametail pair on R15.
+  const a = makeHyper(168, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    give(a.m, a.ps, 'chess_char_4_19_a', 'hand');
+    give(a.m, a.ps, 'chess_char_4_19_a', 'hand');
+    a.ps.recompute();
+    a.ps.shop.slots = [{ kind: 'item', id: 'chess_item_5_05_e_a', price: 4, basePrice: 4, sold: false }];
+    assert.equal(buyInfiniteCycleItem(a.m, a.ps), true, 'Mimic Matter must buy for T4 Flametail pair');
+  } finally {
+    a.m.dispose();
+  }
+
+  // Part B: Banked swiftShip emblem buys on R15 with bench SilverAsh RF + held Damazti and immediately pairs Damazti.
+  const b = makeHyper(169, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    const carrier = give(b.m, b.ps, 'chess_char_4_13_a', 'board', legalTileFor(b.m, b.ps, 'chess_char_4_13_a')); // Gnosis
+    give(b.m, b.ps, 'chess_char_5_14_a', 'hand'); // SilverAsh RF (swiftShip on bench)
+    giveItem(b.m, b.ps, 'chess_item_6_09_e_a'); // held Damazti
+    b.ps.recompute();
+    b.ps.layers.swiftShip = 144;
+    b.ps.shop.slots = [{ kind: 'item', id: 'chess_item_3_05_e_a', price: 2, basePrice: 2, sold: false }];
+    assert.equal(buyOneBossGearOrProjection(b.m, b.ps), true, 'R15 boss hunt must buy banked swiftShip emblem when bench member + Damazti exist');
+    assert.ok((carrier.items || []).some((it) => it.id === 'chess_item_3_05_e_a'), 'bought emblem equipped on Gnosis');
+    assert.ok((carrier.items || []).some((it) => it.id === 'chess_item_6_09_e_a'), 'held Damazti paired onto Gnosis immediately');
+  } finally {
+    b.m.dispose();
+  }
+
+  // Part C: R15 buyOneBossGearOrProjection buys Commercial Packaging Plan (5_07) onto open Kjerag unit over capped *Dusk.
+  const c = makeHyper(170, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    const dusk = give(c.m, c.ps, c.gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(c.m, c.ps, c.gd.goldenIdOf(DUSK_BASE)));
+    const snow = give(c.m, c.ps, 'chess_char_3_10_a', 'board', legalTileFor(c.m, c.ps, 'chess_char_3_10_a')); // swiftShip (open)
+    c.ps.recompute();
+    c.ps.layers.yanShip = 999;
+    c.ps.layers.arcaneShip = 999;
+    c.ps.layers.swiftShip = 144;
+    c.ps.bonds.swiftShip = { count: 2, active: true, tier: 1, layers: 144 };
+    c.ps.shop.slots = [{ kind: 'item', id: 'chess_item_5_07_e_a', price: 3, basePrice: 3, sold: false }];
+    assert.equal(buyOneBossGearOrProjection(c.m, c.ps), true, 'R15 boss hunt must buy Commercial Packaging Plan (5_07)');
+    assert.ok((snow.items || []).some((it) => it.id === 'chess_item_5_07_e_a'), '5_07 must go to open-bond carrier instead of capped 999L *Dusk');
+    assert.equal((dusk.items || []).some((it) => it.id === 'chess_item_5_07_e_a'), false, 'capped 999L *Dusk must not steal 5_07');
+  } finally {
+    c.m.dispose();
+  }
+});
+
+test('Pillar 1-m v27: R14 econPin fields Suzuran #2 by yielding duplicate 2nd 1-star Saria when all other slots are locked', () => {
+  const { m, gd, ps } = makeHyper(171, { round: 14, lp: 15, funds: 10, level: 6 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 161);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, gd.goldenIdOf('chess_char_2_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_15_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_2_04_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_04_a')));
+    const arch = give(m, ps, 'chess_char_3_21_b', 'board', legalTileFor(m, ps, 'chess_char_3_21_b'));
+    arch.items = [ps.newPiece('item', 'chess_item_6_09_e_a', { poolCopies: 0 }), ps.newPiece('item', 'chess_item_3_04_e_a', { poolCopies: 0 })]; // Yanese Dagger + Damazti -> locks 3rd yanShip slot
+    const s1 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const s2 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a')));
+    const suz1 = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+    const suz2 = give(m, ps, 'chess_char_5_10_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 161;
+    ps.layers.yanShip = 913;
+    ps.layers.arcaneShip = 636;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 913 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 636 };
+
+    const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    assert.ok(uids.has(ft.uid) && uids.has(suz1.uid) && uids.has(suz2.uid), 'R14 econPin must field *Flametail + BOTH Suzurans');
+    assert.equal([s1, s2].filter((u) => uids.has(u.uid)).length, 1, 'duplicate 2nd 1-star Saria yields its slot to Suzuran #2 while 1st Saria stays');
   } finally {
     m.dispose();
   }
