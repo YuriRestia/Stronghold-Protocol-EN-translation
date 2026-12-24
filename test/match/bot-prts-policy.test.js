@@ -196,6 +196,30 @@ test('ANCHOR_POLICY, SUPPORT_POLICY (all 5 overrides), and HYPER_POLICY match ex
     ownedN: 7,
     visiL: 0,
     invL: 0,
+    eliteCount: 0,
+    investActive: true,
+    investMissing: false,
+  }).allowFastL6, false);
+  assert.equal(HYPER_POLICY.allowLevelSix(m, ps, {
+    r: 10,
+    bossRound: 14,
+    price: 4,
+    reserve: 0,
+    ownedN: 7,
+    visiL: 0,
+    invL: 0,
+    eliteCount: 3,
+    investActive: true,
+    investMissing: false,
+  }).allowFastL6, true);
+  assert.equal(HYPER_POLICY.allowLevelSix(m, ps, {
+    r: 12,
+    bossRound: 14,
+    price: 4,
+    reserve: 0,
+    ownedN: 7,
+    visiL: 0,
+    invL: 0,
     investActive: true,
     investMissing: false,
   }).allowFastL6, true);

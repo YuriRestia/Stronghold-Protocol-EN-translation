@@ -192,20 +192,28 @@ test('Pillar 1d Foresight & funds-gated L5 (R8+) and L6 (R10+) unlock on Hyper o
     p0.funds = 10;
     assert.equal(hyper.isLevelUpAllowed(h.m, p0), false);
 
-    // R10 L5->L6: blocked when broke, allowed when funds cover upgrade + spin reserve.
+    // R10 L5->L6: blocked on cold investShip (30L, 0 elites) even at funds = price + 6.
     h.m.round = 10;
     p0.shop.level = 5;
     p0.shop.upgradePrice = 8;
     p0.funds = 10;
     assert.equal(hyper.isLevelUpAllowed(h.m, p0), false);
-    p0.funds = 14; // 8 + 6 = 14
-    assert.equal(hyper.isLevelUpAllowed(h.m, p0), true);
+    p0.funds = 14; // 8 + 6 = 14 still blocked at R10 without warm engine or 3+ elites
+    assert.equal(hyper.isLevelUpAllowed(h.m, p0), false);
 
-    // Warm visiShip >= 80 allows L6 even when investShip is missing.
+    // Warm visiShip >= 150 with funds >= price + 8 allows R10 L6 even when investShip is missing.
     p0.bonds = {};
     p0.layers = {};
-    activateBond(gd, p0, 'visiShip', 85);
-    p0.funds = 12; // 8 + 4 = 12
+    activateBond(gd, p0, 'visiShip', 150);
+    p0.funds = 16; // 8 + 8 = 16
+    assert.equal(hyper.isLevelUpAllowed(h.m, p0), true);
+
+    // R12 L5->L6: active investShip with funds >= price + 6 is allowed (R12-R13 preserved).
+    h.m.round = 12;
+    p0.bonds = {};
+    p0.layers = {};
+    activateBond(gd, p0, 'investShip', 30);
+    p0.funds = 14; // 8 + 6 = 14
     assert.equal(hyper.isLevelUpAllowed(h.m, p0), true);
 
     // Anchor policy remains completely unchanged.
@@ -239,18 +247,37 @@ test('Pillar 1d engineMultiplierBuyBonus gates non-printer multipliers behind ha
       assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, rec, info), 0, `${label} un-lit must be 0`);
     }
 
-    // Direct printer (Mountain) still scores un-lit (+45), and +55 when lit.
+    // Un-lit printer (Mountain without active investShip) returns 0; lit returns +55.
     const mtnRec = gd.chess(MOUNTAIN);
     const mtnInfo = { roleTag: classifyEngineRole(gd, mtnRec), owned: false, merges: false };
-    assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, mtnRec, mtnInfo), 45);
+    assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, mtnRec, mtnInfo), 0);
 
     activateBond(gd, p0, 'investShip', 20);
     assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, mtnRec, mtnInfo), 55);
     for (const [id, label] of cases) {
       const rec = gd.chess(id);
-      const info = { roleTag: classifyEngineRole(gd, rec), owned: false, merges: false };
-      assert.ok(hyper.engineMultiplierBuyBonus(h.m, p0, gd, rec, info) >= 40, `${label} lit must be >= 40`);
+      const info = {
+        roleTag: classifyEngineRole(gd, rec),
+        owned: false,
+        merges: false,
+        hasPrinter: true,
+        hasPrepStartTrigger: true,
+      };
+      assert.ok(hyper.engineMultiplierBuyBonus(h.m, p0, gd, rec, info) >= 40, `${label} lit+backed must be >= 40`);
     }
+
+    // Unbacked copyPrepFin (Saria with hasPrinter: false) returns 0 even when engine is lit.
+    const sariaRec = gd.chess(SARIA);
+    assert.equal(
+      hyper.engineMultiplierBuyBonus(h.m, p0, gd, sariaRec, {
+        roleTag: classifyEngineRole(gd, sariaRec),
+        owned: false,
+        merges: false,
+        hasPrinter: false,
+        hasPrepStartTrigger: false,
+      }),
+      0,
+    );
   } finally {
     h.m.dispose();
   }

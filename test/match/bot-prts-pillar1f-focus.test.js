@@ -79,14 +79,21 @@ test('Pillar 1f: base/anchor/support keep safe defaults while hyper enables Pill
   }
 
   assert.equal(hyper.maxUnactivatedDeckSecondAlliances(m, p0), 1);
+  m.round = 11;
+  assert.equal(hyper.maxUnactivatedDeckSecondAlliances(m, p0), 0);
+  m.round = 8;
   assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), true);
-  assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), true);
+  assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), false);
   m.round = 4;
   assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), false);
-  assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), false);
-  m.round = 6;
   p0.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 10 };
   assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), true);
+  assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), false);
+  m.round = 6;
+  assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), true);
+  assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), true);
+  m.round = 10;
+  assert.equal(hyper.includeAllDeckEnginesInPlan(m, p0), false);
   p0.bonds.visiShip = { count: 0, active: false, tier: 0, layers: 0 };
   m.round = 7;
   assert.equal(hyper.deckCountingBondUsesZeroBoardSlots(m, p0), true);
