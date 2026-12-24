@@ -611,13 +611,14 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
     .filter((p) => p?.kind === 'chess' && !seen.includes(p.uid) && gd.isGolden(p.id) && grants.has(gd.baseIdOf(p.id)));
   for (const p of freshGolden) {
     if ((p.items || []).length > 0 || gd.chess(p.id)?.diyFor) continue;
-    if (isSaleLocked(m, ps, p) || isProtected(m, ps, p)) continue;
+    if (isSaleLocked(m, ps, p)) continue;
     const base = gd.baseIdOf(p.id);
     const tier = gd.tierOf(p.id) || 1;
     const bonds = gd.chess(p.id)?.bonds || [];
     const dupGolden = ps.allChess().some(
       (q) => q?.kind === 'chess' && q.uid !== p.uid && gd.isGolden(q.id) && gd.baseIdOf(q.id) === base,
     );
+    if (!dupGolden && isProtected(m, ps, p)) continue;
     const keepsDeckBond = bonds.some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active);
     const isFocus = !!focus && bonds.includes(focus);
     const helpsConvBond = bonds.some((b) => uncappedInactiveConvBonds.has(b));

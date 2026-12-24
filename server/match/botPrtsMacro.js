@@ -1707,12 +1707,20 @@ export function buildPrtsRoundPlan(m, ps) {
   const keepSet = new Set();
   const ownedPieces = ps.allChess();
   const diySlots = new Set(Object.keys(ps.diy || {}));
+  const seenUids = Array.isArray(st.seen) ? new Set(st.seen) : null;
   for (const piece of ownedPieces) {
     const base = gd.baseIdOf(piece.id);
     const rec = gd.chess(piece.id);
     if (diySlots.has(base)) keepSet.add(piece.id);
-    else if (gd.isGolden(piece.id) && (m.round >= gd.bossRound || (focus && (rec?.bonds || []).includes(focus)))) {
-      keepSet.add(piece.id);
+    else if (gd.isGolden(piece.id)) {
+      const inFocus = !!(focus && (rec?.bonds || []).includes(focus));
+      const keepBossGolden = m.round >= gd.bossRound && (
+        ps.find(piece.uid)?.area === 'board'
+        || (piece.items || []).length > 0
+        || (gd.tierOf(piece.id) || 1) >= 5
+        || (!seenUids && (gd.tierOf(piece.id) || 1) >= 3)
+      );
+      if (inFocus || keepBossGolden) keepSet.add(piece.id);
     }
   }
 

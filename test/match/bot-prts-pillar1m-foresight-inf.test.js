@@ -4,7 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { planProtected } from '../../server/match/aiEconomy.js';
 import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { buildPrtsRoundPlan } from '../../server/match/botPrtsMacro.js';
 import { buyInfiniteCycleItem } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
@@ -2308,5 +2310,46 @@ test('Pillar 1-m v19: makePrtsHandRoom keeps Saria protected on unlocked R14 whe
     assert.ok(ps.find(saria.uid), 'R14 unlocked makePrtsHandRoom must keep Saria while *Dusk is uncapped');
   } finally {
     m.dispose();
+  }
+});
+
+test('Pillar 1-m v20: buildPrtsRoundPlan + prtsEngineFollowThrough sells fresh golden grant elites on R14-R15 including dupes', () => {
+  for (const round of [14, 15]) {
+    const { m, gd, ps } = makeHyper(140 + round, { round, lp: 15, funds: 10, level: 6 });
+    try {
+      ps.bandId = 'band_lisa';
+      setInvest(m, ps, 121);
+      const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a')));
+      const s1 = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+      const s2 = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+      const boardWild = give(m, ps, gd.goldenIdOf('chess_char_1_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_1_19_a')));
+      const boardDusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+      give(m, ps, gd.goldenIdOf(SWIRE_ALTER_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(SWIRE_ALTER_BASE)));
+      const benchT5 = give(m, ps, gd.goldenIdOf('chess_char_5_21_a'), 'hand'); // T5 golden *Santalla
+      ps.botStrategyState.prts.seen = [ft.uid, s1.uid, s2.uid, boardWild.uid, boardDusk.uid, benchT5.uid];
+      ps.botStrategyState.prts.focus = 'yanShip';
+      ps.recompute();
+      ps.layers.investShip = 121;
+      ps.layers.yanShip = 900;
+      ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
+
+      // Freshly spawned T2 *Ashlock and duplicate T1 *Wild Mane in hand (unseen).
+      const freshAsh = give(m, ps, gd.goldenIdOf('chess_char_2_18_a'), 'hand');
+      const freshDupWild = give(m, ps, gd.goldenIdOf('chess_char_1_19_a'), 'hand');
+
+      const plan = buildPrtsRoundPlan(m, ps).plan;
+      assert.equal(ps.botStrategyState.prts.focus, 'yanShip', `R${round} focus should stay yanShip`);
+      assert.ok(plan.keep.includes(boardWild.id), `R${round} deployed *Wild Mane stays in plan.keep`);
+      assert.ok(plan.keep.includes(boardDusk.id), `R${round} T6 *Dusk stays in plan.keep`);
+      assert.ok(plan.keep.includes(benchT5.id), `R${round} benched T5+ *Santalla stays in plan.keep`);
+      assert.equal(plan.keep.includes(freshAsh.id), false, `R${round} fresh benched *Ashlock must not enter plan.keep`);
+
+      const out = prtsEngineFollowThrough(m, ps, { isProtected: (mm, pp, piece) => planProtected(mm, pp, piece) });
+      assert.ok(out.sold.includes(freshAsh.uid), `R${round} fresh *Ashlock must be sold by prtsEngineFollowThrough`);
+      assert.ok(out.sold.includes(freshDupWild.uid), `R${round} fresh duplicate *Wild Mane must be sold despite board copy in plan.keep`);
+      assert.ok(ps.find(boardWild.uid), `R${round} deployed *Wild Mane remains on board`);
+    } finally {
+      m.dispose();
+    }
   }
 });

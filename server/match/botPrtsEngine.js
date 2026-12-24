@@ -897,7 +897,10 @@ export function* naturalInfiniteSteps(m, ps, {
       const rec = gd.chess(q.id);
       if (!rec) continue;
       const base = gd.baseIdOf(q.id);
-      const isKeyMeta = gd.isGolden(q.id) || !!rec.diyFor || locked.has(q.uid);
+      const dupGolden = gd.isGolden(q.id) && ps.allChess().some(
+        (x) => x?.kind === 'chess' && x.uid !== q.uid && gd.isGolden(x.id) && gd.baseIdOf(x.id) === base,
+      );
+      const isKeyMeta = (gd.isGolden(q.id) && (gd.tierOf(q.id) || 1) >= 3 && !dupGolden) || !!rec.diyFor || locked.has(q.uid);
       const tag = classifyEngineRole(gd, rec);
       const isNewEngineRole = !beforeBases.has(base) && (
         tag.isEnginePrinter
