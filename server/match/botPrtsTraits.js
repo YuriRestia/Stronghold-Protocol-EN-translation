@@ -1842,7 +1842,7 @@ export function classifyEngineRole(gd, rec) {
       || (typeof key === 'string' && key.startsWith('SERVER_ADD_BOND'));
     if (!isBondLayerEffect) continue;
 
-    const namedBonds = key === 'SERVER_ADD_BOND_CHESS_ALL'
+    const namedBonds = (key === 'SERVER_ADD_BOND_CHESS_ALL' || key === 'SERVER_ADD_BOND_POSITION')
       ? (Array.isArray(rec.bonds) ? rec.bonds : [])
       : [...ids(bs.bond), ...ids(bs.bond_id)];
 

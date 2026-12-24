@@ -17,7 +17,7 @@ import { legalTiles, parseKey, placeClass, tileKey } from './board.js';
 import { frontOf } from '../sim/dir.js';
 import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
-import { isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
+import { isBondBlockedSimple, isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
 import { classifyEngineRole, copyFrontOperators, grantedBases, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
 
 const DIR_ORDER = Object.freeze(['UP', 'DOWN', 'RIGHT', 'LEFT']);
@@ -90,8 +90,8 @@ export function prtsEngineSync(m, ps, ctx = null) {
     const copyStartBases = new Set(copyOps.prepStart);
     const copyEndBases = new Set(copyOps.prepEnd);
     const hasObtain = owned.some((p) => obtainBases.has(gd.baseIdOf(p.id)));
-    const hasPrepStartTrigger = st.band.length > 0 || owned.some((p) => {
-      if (retriggerBases.has(gd.baseIdOf(p.id))) return true;
+    const hasPrepStartTrigger = owned.some((p) => {
+      if (retriggerBases.has(gd.baseIdOf(p.id))) return false;
       const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
       return !!rec && traitsOf(gd, rec).some(
         (t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront',
@@ -122,6 +122,9 @@ export function prtsEngineSync(m, ps, ctx = null) {
     const needsEnginePrinterKeep = (rec) => {
       const tag = classifyEngineRole(gd, rec);
       if (!tag.isEnginePrinter) return false;
+      if (tag.isConverter && m.round >= 8 && (rec.bonds || []).some((b) => !isBondBlockedSimple(m, gd, b))) {
+        return true;
+      }
       return tag.targetEngineBonds.some((bondId) => {
         if (!ps.bonds?.[bondId]?.active) return false;
         const bondRec = typeof gd.bond === 'function' ? gd.bond(bondId) : gd.bonds?.[bondId];
@@ -255,9 +258,11 @@ function roleSafe(m, ps, a, b, { isBlockerRec, hitsFlyRec, flyTotal = 0 }) {
 
 /**
  * Moves board piece `uid` to tile `key` facing `dir`; a piece already there is swapped onto the mover's tile (keeping
- * its own facing) when that tile is legal for it and the two are role-safe. True when the mover stands there after.
+ * its own facing) when that tile is legal for it and the two are role-safe, else relocated onto a nearby empty legal
+ * tile (road blockers within Manhattan distance <= 2; avoiding `forbidBandTiles` for `SERVER_GAIN` pieces).
+ * True when the mover stands there after.
  */
-function moveOnto(m, ps, uid, key, dir, roles) {
+function moveOnto(m, ps, uid, key, dir, roles, { locked = null, forbidBandTiles = null } = {}) {
   const gd = gdOf(m, ps);
   const mover = pieceOf(ps, uid);
   const from = boardKeyOf(ps, uid);
@@ -269,24 +274,54 @@ function moveOnto(m, ps, uid, key, dir, roles) {
   }
   const there = ps.board.get(key) || null;
   if (there && there.kind !== 'chess') return false;
-  if (there) {
-    const legalBack = legalTiles(ps.deployMap(), placeClass(ps, gd.chess(there.id))).some(([rr, cc]) => tileKey(rr, cc) === from);
-    if (!legalBack || !roleSafe(m, ps, mover, there, roles)) return false;
-  }
+  if (there && locked?.has(there.uid)) return false;
   const thereDir = there?.dir || 'RIGHT';
-  if (!tryAction(() => ps.move(uid, { area: 'board', row: r, col: c }, dir))) return false;
-  if (there && boardKeyOf(ps, there.uid) === from) {
-    const [fr, fc] = parseKey(from);
-    tryAction(() => ps.move(there.uid, { area: 'board', row: fr, col: fc }, thereDir));
+  if (there) {
+    const thereRec = gd.chess(there.id);
+    const thereAllLegal = legalTiles(ps.deployMap(), placeClass(ps, thereRec));
+    const legalBack = thereAllLegal.some(([rr, cc]) => tileKey(rr, cc) === from);
+    if (legalBack && roleSafe(m, ps, mover, there, roles)) {
+      if (!tryAction(() => ps.move(uid, { area: 'board', row: r, col: c }, dir))) return false;
+      if (boardKeyOf(ps, there.uid) === from) {
+        const [fr, fc] = parseKey(from);
+        tryAction(() => ps.move(there.uid, { area: 'board', row: fr, col: fc }, thereDir));
+      }
+      return boardKeyOf(ps, uid) === key;
+    }
+
+    const hasGain = (thereRec?.garrisonIds || []).some((gid) => gd.garrison(gid)?.eventType === 'SERVER_GAIN');
+    const maxDist = roles?.isBlockerRec?.(thereRec) ? 2 : Infinity;
+    const freeTiles = thereAllLegal
+      .filter(([rr, cc]) => {
+        const fk = tileKey(rr, cc);
+        if (fk === key || fk === from || ps.board.has(fk)) return false;
+        if (hasGain && forbidBandTiles?.has(fk)) return false;
+        return Math.abs(rr - r) + Math.abs(cc - c) <= maxDist;
+      })
+      .sort((a, b) => {
+        const ad = Math.abs(a[0] - r) + Math.abs(a[1] - c);
+        const bd = Math.abs(b[0] - r) + Math.abs(b[1] - c);
+        return (ad - bd) || (a[0] - b[0]) || (a[1] - b[1]);
+      });
+    if (!freeTiles.length) return false;
+    const [nr, nc] = freeTiles[0];
+    if (!tryAction(() => ps.move(there.uid, { area: 'board', row: nr, col: nc }, thereDir))) return false;
+    if (tryAction(() => ps.move(uid, { area: 'board', row: r, col: c }, dir)) && boardKeyOf(ps, uid) === key) {
+      return true;
+    }
+    tryAction(() => ps.move(there.uid, { area: 'board', row: r, col: c }, thereDir));
+    return false;
   }
+  if (!tryAction(() => ps.move(uid, { area: 'board', row: r, col: c }, dir))) return false;
   return boardKeyOf(ps, uid) === key;
 }
 
 /**
  * The post-rehearsal step of the engine (generalises the old band_lisa swap): when the engine runs and her LP is not
  * in danger, the fielded engine operator is put on the tile the strategy's rule picks (swapping role-safe with the
- * piece there) and each fielded re-trigger operator onto a free or role-safe tile behind it, facing it. With her LP in
- * danger the rehearsed layout stays (the constraint is dropped). `roles`: { isBlockerRec, hitsFlyRec, flyTotal }.
+ * piece there) and each fielded re-trigger operator onto a free, role-safe swap, or 2-step relocate tile behind it
+ * (falling back to the re-trigger's next fielded `r.targets` entry when the primary engine has no legal room).
+ * With her LP in danger the rehearsed layout stays (the constraint is dropped). `roles`: { isBlockerRec, hitsFlyRec, flyTotal }.
  * Returns { moved, dropped, engineAt, behind } for the trace.
  */
 export function enforceEngineLayout(m, ps, roles) {
@@ -316,29 +351,65 @@ export function enforceEngineLayout(m, ps, roles) {
   takeBandTile();
   const eKey = boardKeyOf(ps, st.engine.uid);
   if (!eKey) return out;
-  const [er, ec] = parseKey(eKey);
   out.engineAt = eKey;
+  const locked = new Set([st.engine.uid]);
+  const forbidBandTiles = st.band.length ? tilesBeforeBandTile(ps, eKey) : null;
+  const targetListFor = (r) => {
+    const outIds = [];
+    const addTarget = (tUid) => {
+      if (tUid != null && !outIds.includes(tUid) && boardKeyOf(ps, tUid)) outIds.push(tUid);
+    };
+    if (r.targets.some((t) => t.uid === st.engine.uid)) addTarget(st.engine.uid);
+    for (const t of r.targets) addTarget(t.uid);
+    for (const t of st.plan?.targets || []) addTarget(t.uid);
+    return outIds;
+  };
+  // Pre-lock any re-trigger already facing its primary target so a duplicate never displaces it.
+  const alignedSet = new Set();
   for (const r of st.retriggers) {
     const rp = chosen.find((p) => p.uid === r.uid);
-    if (!rp || !r.targets.some((t) => t.uid === st.engine.uid)) continue;
+    if (!rp) continue;
     const rKey = boardKeyOf(ps, rp.uid);
+    if (!rKey) continue;
     const [fr, fc] = frontOf(...parseKey(rKey), rp.dir || 'RIGHT', 1);
-    if (tileKey(fr, fc) === eKey) {
+    const facingKey = tileKey(fr, fc);
+    const targetUids = targetListFor(r);
+    const alreadyTarget = targetUids.find((tUid) => boardKeyOf(ps, tUid) === facingKey);
+    if (alreadyTarget != null) {
+      locked.add(rp.uid);
+      locked.add(alreadyTarget);
+      alignedSet.add(rp.uid);
       out.behind.push(rp.uid);
-      continue;
     }
+  }
+  for (const r of st.retriggers) {
+    const rp = chosen.find((p) => p.uid === r.uid);
+    if (!rp || alignedSet.has(rp.uid)) continue;
+    const targetUids = targetListFor(r);
+    if (!targetUids.length) continue;
+
     const legal = new Set(legalTiles(ps.deployMap(), placeClass(ps, gd.chess(rp.id))).map(([a, b]) => tileKey(a, b)));
-    for (const d of DIR_ORDER) {
-      const [br, bc] = frontOf(er, ec, d, -1);
-      const bKey = tileKey(br, bc);
-      if (!legal.has(bKey)) continue;
-      const there = ps.board.get(bKey);
-      if (there && st.band.length && there.uid === st.engine.uid) continue;
-      if (moveOnto(m, ps, rp.uid, bKey, d, roles)) {
-        out.moved++;
-        out.behind.push(rp.uid);
-        break;
+    let placed = false;
+    for (const tUid of targetUids) {
+      const tKey = boardKeyOf(ps, tUid);
+      if (!tKey) continue;
+      const [tr, tc] = parseKey(tKey);
+      for (const d of DIR_ORDER) {
+        const [br, bc] = frontOf(tr, tc, d, -1);
+        const bKey = tileKey(br, bc);
+        if (!legal.has(bKey)) continue;
+        const there = ps.board.get(bKey);
+        if (there && there.uid === tUid) continue;
+        if (moveOnto(m, ps, rp.uid, bKey, d, roles, { locked, forbidBandTiles })) {
+          locked.add(rp.uid);
+          locked.add(tUid);
+          out.moved++;
+          out.behind.push(rp.uid);
+          placed = true;
+          break;
+        }
       }
+      if (placed) break;
     }
   }
   // the strategy's pick must still be the engine after the moves (a piece swapped out may have taken a tile it sorts

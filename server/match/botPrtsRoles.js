@@ -209,6 +209,37 @@ export function hasWarmEngineMilestone(gd, ps) {
 }
 
 /**
+ * True when any active unblocked deck-counting engine bond on `ps` has crossed its
+ * infinite-unlock threshold (derived strictly from `data/bonds.json` buff keys):
+ * - obtain-repeat (`bond_layer_char_garrison_bonus`): `layers >= buff.bb.layer` (when `> 0`)
+ * - shop discount (`bond_multi_layer_char_goods_price_bond_discount`): `layers >= buff.bb.layer2`
+ * - refresh discount (`bond_refresh_shop_next_free`): `baseprob + prob * layers >= 0.33`
+ */
+export function hasUnlockedEngine(m, ps, gd = ps?.gd || m?.gd) {
+  if (!gd || !ps) return false;
+  for (const id of deckCountingBonds(gd)) {
+    if (!ps?.bonds?.[id]?.active || isBondBlockedSimple(m, gd, id)) continue;
+    const bondRec = typeof gd.bond === 'function' ? gd.bond(id) : gd.bonds?.[id];
+    const buffs = Array.isArray(bondRec?.buffs) ? bondRec.buffs : [];
+    const curLayers = ps?.layers?.[id] ?? ps?.bonds?.[id]?.layers ?? 0;
+    for (const bf of buffs) {
+      if (bf?.key === 'bond_layer_char_garrison_bonus') {
+        const at = Number(bf.bb?.layer ?? 0) || 0;
+        if (at > 0 && curLayers >= at) return true;
+      } else if (bf?.key === 'bond_multi_layer_char_goods_price_bond_discount') {
+        const layer2 = Number(bf.bb?.layer2 ?? 0) || 0;
+        if (layer2 > 0 && curLayers >= layer2) return true;
+      } else if (bf?.key === 'bond_refresh_shop_next_free') {
+        const baseProb = Number(bf.bb?.baseprob ?? 0) || 0;
+        const perLayer = Number(bf.bb?.prob ?? 0) || 0;
+        if (baseProb + perLayer * curLayers >= 0.33 - 1e-9) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Frozen list of bond IDs whose `countMode` is `'BOARD_AND_DECK'` (cached per `gd` object).
  * Reads `gd.bondIds` + `gd.bond(id)` on real `GameData`, falling back to plain `gd.bonds` objects.
  */
@@ -549,12 +580,14 @@ export function effectivePrtsRole(m, ps, { stance = 'auto', rawRole = null } = {
   if (!ps || !m) return 'anchor';
   if (!isInfiniteViableSeed(m, ps)) return 'anchor';
 
-  if (!m.isSolo && prtsLpDanger(m, ps)) return 'anchor';
+  const unlocked = (ps.lp ?? 0) >= HYPER_UNLOCKED_MIN_LP && hasUnlockedEngine(m, ps, ps.gd || m.gd);
+  if (!m.isSolo && !unlocked && prtsLpDanger(m, ps)) return 'anchor';
   return 'hyper';
 }
 
 // Bot tuning: the LP below which a co-op hyper seat plays anchor (the seat's own LP, the team's average LP).
 export const HYPER_MIN_LP = 14;
+export const HYPER_UNLOCKED_MIN_LP = 1;
 export const HYPER_TEAM_MIN_AVG_LP = 16;
 
 /**
@@ -590,7 +623,9 @@ export function isHyperFarmingActive(m, ps, role) {
   const gd = ps.gd || m.gd;
   const round = m.round ?? 0;
   const bossRound = gd?.bossRound ?? 14;
-  return round >= 4 && round < bossRound && (ps.lp ?? 0) >= 16 && isInfiniteViableSeed(m, ps);
+  const unlocked = hasUnlockedEngine(m, ps, gd);
+  const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : 16;
+  return round >= 4 && round < bossRound && (ps.lp ?? 0) >= minLp && isInfiniteViableSeed(m, ps);
 }
 
 /**

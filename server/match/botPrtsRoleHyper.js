@@ -9,10 +9,12 @@ import {
   hasActiveEngineBond,
   hasRetriggerOwned,
   hasRoundGainPrinter,
+  hasUnlockedEngine,
   hasWarmEngineMilestone,
   HYPER_MIN_LP,
   HYPER_PRINTER_ACTIVE_BONDS,
   HYPER_PRINTER_PRIORITY,
+  HYPER_UNLOCKED_MIN_LP,
   INVESTOR_BOND,
   investorKeepUids,
   investorOfferPick,
@@ -232,13 +234,11 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const bossRound = ctx.bossRound ?? gd?.bossRound ?? 14;
     const price = ctx.price ?? 0;
     const reserve = ctx.reserve ?? 0;
-    const ownedN = ctx.ownedN ?? 0;
     const visiL = ctx.visiL ?? 0;
     const invL = ctx.invL ?? 0;
-    const investActive = !!ctx.investActive;
     const investMissing = !!ctx.investMissing;
     const warmEngine = !!gd && hasWarmEngineMilestone(gd, ps);
-    const anyEngineActive = !!gd && hasActiveEngineBond(m, ps, gd);
+    const unlocked = !!gd && hasUnlockedEngine(m, ps, gd);
     const eliteCount = typeof ps?.allChess === 'function'
       ? ps.allChess().filter((p) => p?.kind === 'chess' && gd?.isGolden?.(p.id)).length
       : (ctx.eliteCount ?? 0);
@@ -253,13 +253,15 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
         } else if (price <= 4 && eliteCount >= 3 && ps.lp >= 16 && ps.funds >= price + 6 + reserve) {
           allowFastL6 = true;
         }
-      } else if (price <= 4 && ps.funds >= price + 3 + reserve) {
+      } else if (price <= 4 && ps.funds >= price + 4 + reserve) {
         allowFastL6 = true;
-      } else if ((visiL >= 80 || invL >= 100 || warmEngine) && ps.lp >= 14 && ps.funds >= price + 4 + reserve) {
+      } else if (
+        (visiL >= 150 || invL >= 100 || warmEngine)
+        && (ps.lp >= 14 || unlocked)
+        && ps.funds >= price + 6 + reserve
+      ) {
         allowFastL6 = true;
-      } else if (anyEngineActive && ps.funds >= price + 6 + reserve && ps.lp >= 14) {
-        allowFastL6 = true;
-      } else if (investActive && ownedN >= 7 && ps.lp >= 18 && ps.funds >= price + 4 + reserve) {
+      } else if (r >= 13 && !investMissing && ps.lp >= 16 && ps.funds >= price + 10 + reserve) {
         allowFastL6 = true;
       }
     }
@@ -284,7 +286,8 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const gd = ps.gd || m.gd;
     const round = m.round ?? 0;
     const bossRound = gd?.bossRound ?? 14;
-    return round >= 4 && round < bossRound && (ps.lp ?? 0) >= HYPER_MIN_LP && isInfiniteViableSeed(m, ps);
+    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : HYPER_MIN_LP;
+    return round >= 4 && round < bossRound && (ps.lp ?? 0) >= minLp && isInfiniteViableSeed(m, ps);
   }
 
   /** @returns {boolean} */
@@ -555,9 +558,10 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     return isInfiniteViableSeed(m, ps);
   }
 
-  multiplierRigConfig() {
+  multiplierRigConfig(m, ps) {
+    const minLp = (m && ps && this.hasUnlockedEngine(m, ps)) ? HYPER_UNLOCKED_MIN_LP : HYPER_MIN_LP;
     return {
-      minLp: HYPER_MIN_LP,
+      minLp,
       civilightBase: CIVILIGHT_BASE,
       civilightTargets: CIVILIGHT_TARGET_PRIORITY,
       sariaBase: SARIA_BASE,
@@ -569,8 +573,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   /** @returns {boolean} */
   keepsEngineThroughTeamLpDip(m, ps) {
     if (!this.isDesignatedEngineSeat(m, ps)) return false;
-    if ((ps?.lp ?? 0) < 10) return false;
     const gd = ps?.gd || m?.gd;
+    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : 10;
+    if ((ps?.lp ?? 0) < minLp) return false;
     return deckCountingBonds(gd).some((b) => !!ps?.bonds?.[b]?.active);
   }
 
@@ -617,28 +622,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
    * @returns {boolean}
    */
   hasUnlockedEngine(m, ps, gd) {
-    const g = gd || ps?.gd || m?.gd;
-    if (!g || !ps) return false;
-    for (const b of deckCountingBonds(g)) {
-      if (!ps?.bonds?.[b]?.active || isBondBlockedSimple(m, g, b)) continue;
-      const rec = typeof g.bond === 'function' ? g.bond(b) : g.bonds?.[b];
-      const buffs = Array.isArray(rec?.buffs) ? rec.buffs : [];
-      const curLayers = ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0;
-      for (const bf of buffs) {
-        if (bf?.key === 'bond_layer_char_garrison_bonus') {
-          const at = Number(bf.bb?.layer ?? 0) || 0;
-          if (at > 0 && curLayers >= at) return true;
-        } else if (bf?.key === 'bond_multi_layer_char_goods_price_bond_discount') {
-          const layer2 = Number(bf.bb?.layer2 ?? 0) || 0;
-          if (layer2 > 0 && curLayers >= layer2) return true;
-        } else if (bf?.key === 'bond_refresh_shop_next_free') {
-          const baseProb = Number(bf.bb?.baseprob ?? 0) || 0;
-          const perLayer = Number(bf.bb?.prob ?? 0) || 0;
-          if (baseProb + perLayer * curLayers >= 0.33 - 1e-9) return true;
-        }
-      }
-    }
-    return false;
+    return hasUnlockedEngine(m, ps, gd);
   }
 
   /** @returns {number} */
@@ -647,11 +631,13 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (!g || !this.isDesignatedEngineSeat(m, ps)) return 0;
     const round = m?.round ?? 0;
     const bossRound = g.bossRound ?? 14;
-    if (round < 8 || round >= bossRound || (ps?.lp ?? 0) < 12) return 0;
+    const unlocked = this.hasUnlockedEngine(m, ps, g);
+    const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : 12;
+    if (round < 8 || round >= bossRound || (ps?.lp ?? 0) < minLp) return 0;
 
     // Two-regime discipline: once any full infinite unlock is active, preserve rolling cash
     // strictly for cash-neutral/profit units unless cash is overflowing (>= 25g).
-    if (this.hasUnlockedEngine(m, ps, g)) {
+    if (unlocked) {
       return (ps?.funds ?? 0) >= 25 ? 1 : 0;
     }
 
@@ -686,8 +672,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {boolean} */
   usesSelfishEconomyJudge(m, ps) {
+    const minLp = this.hasUnlockedEngine(m, ps, ps?.gd || m?.gd) ? HYPER_UNLOCKED_MIN_LP : 14;
     return this.isDesignatedEngineSeat(m, ps)
-      && (ps?.lp ?? 0) >= 14
+      && (ps?.lp ?? 0) >= minLp
       && this.hasInfinityStonesOnline(m, ps, ps?.gd || m?.gd);
   }
 
@@ -714,16 +701,18 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   locksActiveRoundGainPrintersOnBoard(m, ps) {
     const gd = ps?.gd || m?.gd;
     if (!gd || !this.isDesignatedEngineSeat(m, ps)) return false;
-    if ((ps?.lp ?? 0) < 12 || (m?.round ?? 0) >= (gd.bossRound ?? 14)) return false;
+    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : 12;
+    if ((ps?.lp ?? 0) < minLp || (m?.round ?? 0) >= (gd.bossRound ?? 14)) return false;
     return hasActiveEngineBond(m, ps, gd);
   }
 
   /** @returns {boolean} */
   relaxesPlanHoldForEngine(m, ps) {
     const gd = ps?.gd || m?.gd;
+    const unlocked = this.hasUnlockedEngine(m, ps, gd);
     return this.isDesignatedEngineSeat(m, ps)
-      && (ps?.lp ?? 0) >= 10
-      && this.hasUnlockedEngine(m, ps, gd);
+      && (ps?.lp ?? 0) >= (unlocked ? HYPER_UNLOCKED_MIN_LP : 10)
+      && unlocked;
   }
 
   /** @returns {boolean} */
@@ -736,10 +725,12 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (!gd || !rec || !info?.roleTag) return 0;
     const round = m?.round ?? 0;
     const bossRound = gd.bossRound ?? 14;
-    if (round < 6 || round >= bossRound || (ps?.lp ?? 0) < 10) return 0;
-    if (info.owned && !info.merges) return 0;
-
+    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : 10;
+    if (round < 6 || round >= bossRound || (ps?.lp ?? 0) < minLp) return 0;
     const tag = info.roleTag;
+    const wantConverterCopy = tag.isConverter && round >= 8 && !gd.isGolden?.(rec.id);
+    if (info.owned && !info.merges && !wantConverterCopy) return 0;
+
     const hasActiveEngine = hasActiveEngineBond(m, ps, gd);
     let bonus = 0;
 
@@ -878,7 +869,9 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {boolean} */
   keepsMultipliersWhenTeamLow(m, ps) {
-    return (ps?.lp ?? 0) >= 12 && hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
+    const gd = ps?.gd || m?.gd;
+    const minLp = this.hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : 12;
+    return (ps?.lp ?? 0) >= minLp && hasActiveEngineBond(m, ps, gd);
   }
 
   /**

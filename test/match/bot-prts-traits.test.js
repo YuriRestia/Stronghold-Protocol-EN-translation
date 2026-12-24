@@ -1051,13 +1051,20 @@ test('HY4 keeps engine active through teammate LP dip on Investor Hyper, shuts d
     assert.equal(canHoldEngineBridges(h.m, p0, { role: 'hyper', forBuy: true }), true, 'bridge holding allowed at lp=16 despite team dip');
     assert.ok(engineTarget(h.m, p0, { gd }) !== null || stDip.active, 'engineTarget not killed by team LP dip');
 
-    // prtsEngineSync protects owned Suzuran, Ptilopsis, and Saria
+    // prtsEngineSync protects owned Suzuran and Saria, but NOT Ptilopsis when Suzuran is the only SERVER_PREP_START op.
     prtsEngineSync(h.m, p0, { gd });
-    const keepUids = prtsState(p0).engineKeep.uids;
-    for (const base of [SUZURAN, PTILOPSIS, SARIA]) {
+    let keepUids = prtsState(p0).engineKeep.uids;
+    for (const base of [SUZURAN, SARIA]) {
       const piece = p0.allChess().find((p) => gd.baseIdOf(p.id) === base);
       assert.ok(piece && keepUids.includes(piece.uid), `engineKeep includes ${base}`);
     }
+    const ptilo = p0.allChess().find((p) => gd.baseIdOf(p.id) === PTILOPSIS);
+    assert.ok(ptilo && !keepUids.includes(ptilo.uid), `engineKeep excludes ${PTILOPSIS} without non-retrigger prepStart op`);
+    // Adding a real SERVER_PREP_START stack supplier (Archetto) brings Ptilopsis into engineKeep.
+    give(h.m, p0, 'chess_char_3_21_a', { area: 'hand' });
+    prtsEngineSync(h.m, p0, { gd });
+    keepUids = prtsState(p0).engineKeep.uids;
+    assert.ok(keepUids.includes(ptilo.uid), `engineKeep includes ${PTILOPSIS} once Archetto is owned`);
 
     // Drop own LP below 10 -> shutdown
     p0.lp = 9;

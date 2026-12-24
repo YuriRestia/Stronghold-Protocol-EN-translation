@@ -129,9 +129,13 @@ test('Pillar 1c OOP hooks: Base/Anchor/Support return false/0 and Hyper override
     activateBond(gd, p0, 'miraShip', 66);
     assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), true, 'miraShip 66L+ unlocks plan hold');
 
-    // Low LP guards on Hyper even when unlocked.
-    p0.lp = 9;
-    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), false);
+    // Unlocked engines stay active down to HYPER_UNLOCKED_MIN_LP (1) and shut down at LP=0.
+    p0.lp = 2;
+    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), true, 'unlocked miraShip 66L+ stays relaxed at LP=2');
+    assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, mtnRec, info), 55, 'unlocked engine still values multiplier buys at LP=2');
+    assert.equal(hyper.keepsMultipliersWhenTeamLow(h.m, p0), true, 'unlocked engine keeps multipliers at LP=2');
+    p0.lp = 0;
+    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), false, 'below HYPER_UNLOCKED_MIN_LP shuts down plan hold');
     assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, mtnRec, info), 0);
     assert.equal(hyper.keepsMultipliersWhenTeamLow(h.m, p0), false);
 

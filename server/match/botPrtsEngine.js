@@ -28,6 +28,8 @@ import {
   DUSK_BASE,
   EXECUTOR_ALTER_BASE,
   hasRoundGainPrinter,
+  hasUnlockedEngine,
+  HYPER_UNLOCKED_MIN_LP,
   INES_BASE,
   INVESTOR_BOND,
   isCustomKeepId,
@@ -308,7 +310,8 @@ export function canHoldEngineBridges(m, ps, { role = 'anchor', forBuy = false } 
   ) {
     if (!isInfiniteViableSeed(m, ps)) return false;
     if ((ps.shop?.level ?? 1) < 4) return false;
-    return (ps.lp ?? 0) >= (forBuy ? 12 : 10);
+    const minLp = hasUnlockedEngine(m, ps, gd) ? HYPER_UNLOCKED_MIN_LP : (forBuy ? 12 : 10);
+    return (ps.lp ?? 0) >= minLp;
   }
   const effPolicy = prtsEffectivePolicy(m, ps, { rawRole: role });
   const policy = effPolicy.rolePolicyConfig();
@@ -521,6 +524,15 @@ export function shouldRunNaturalInfinite(m, ps) {
   return false;
 }
 
+function isCoinGrantReward(gd, r) {
+  if (!r || r.kind !== 'item' || !r.trait || !(r.funds > 0)) return false;
+  const gar = typeof gd?.garrison === 'function' ? gd.garrison(r.trait) : null;
+  if (gar?.effectKey !== 'SERVER_GAIN_EQUIP') return false;
+  const itemId = gar.bbStr?.chess;
+  const item = itemId && typeof gd?.item === 'function' ? gd.item(itemId) : null;
+  return Array.isArray(item?.buffs) && item.buffs.some((b) => b?.key === 'equip_destory_gain_random_coin');
+}
+
 function crackCoinItems(ps) {
   const coins = [...ps.hand, ...(ps.temp || [])].filter((it) => it?.kind === 'item' && isCoinItemId(it.id));
   if (!coins.length) return;
@@ -569,6 +581,8 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   for (const r of tv.rewards) {
     if (r.on === 'hold') continue;
     if (r.kind === 'funds' || r.kind === 'refresh') {
+      cashBack += r.funds;
+    } else if (isCoinGrantReward(gd, r)) {
       cashBack += r.funds;
     } else if (countUnitSell && (r.kind === 'unit' || r.kind === 'offer')) {
       const unitAmt = Math.max(0, r.amount || 1);
@@ -765,10 +779,15 @@ export function* naturalInfiniteSteps(m, ps, {
         || tag.isCopyPrepStart
         || tag.isCopyPrepFin
       );
+      const isConverterMergeCopy = tag.isConverter
+        && !gd.isGolden(q.id)
+        && !ps.allChess().some((x) => gd.baseIdOf(x.id) === base && gd.isGolden(x.id));
+      const isSecondCopyFin = tag.isCopyPrepFin
+        && ps.allChess().filter((x) => gd.baseIdOf(x.id) === base).length <= 2;
       const isNewEngineBridge = !beforeBases.has(base) && (rec.bonds || []).some(
         (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
       );
-      if (isKeyMeta || isNewEngineRole || isNewEngineBridge) {
+      if (isKeyMeta || isNewEngineRole || isConverterMergeCopy || isSecondCopyFin || isNewEngineBridge) {
         keepUids.add(q.uid);
       }
     }
@@ -837,7 +856,7 @@ export function* naturalInfiniteSteps(m, ps, {
 
     if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
       && (!needInvestFill || m.round >= 12)
-      && (visiL >= 80 || invMul >= 3 || (invMul >= 2 && m.round >= 11))
+      && (visiL >= 150 || invMul >= 3)
       && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + 6 + reserve
       && ps.funds - Math.max(0, ps.shop.upgradePrice || 0) >= floor
       && prtsEffectivePolicy(m, ps).isLevelUpAllowed(m, ps)) {
@@ -862,6 +881,10 @@ export function* naturalInfiniteSteps(m, ps, {
       const huntExtras = prtsDesignatedPolicy(m, ps).isDesignatedEngineSeat(m, ps);
       let ex501Count = 0;
       let swire304Count = 0;
+      let hasGoldenDusk = false;
+      let hasGoldenAstgenne = false;
+      let sariaCount = 0;
+      let hasConverter = false;
       let hasObtainOwned = false;
       let hasPrepStartTrigger = false;
       let hasInBattleEngineStacker = false;
@@ -871,6 +894,10 @@ export function* naturalInfiniteSteps(m, ps, {
         const qTag = qRec ? classifyEngineRole(gd, qRec) : null;
         if (qb === EXECUTOR_ALTER_BASE && !gd.isGolden(q.id)) ex501Count++;
         if (qb === SWIRE_ALTER_BASE) swire304Count++;
+        if (qb === DUSK_BASE && gd.isGolden(q.id)) hasGoldenDusk = true;
+        if (qb === ASTGENNE_BASE && gd.isGolden(q.id)) hasGoldenAstgenne = true;
+        if (qb === SARIA_BASE) sariaCount++;
+        if (qTag?.isConverter) hasConverter = true;
         if (qb === MOUNTAIN_BASE || qb === INES_BASE || qb === DUSK_BASE || qb === ASTGENNE_BASE) {
           hasPrinter = true;
         }
@@ -879,12 +906,7 @@ export function* naturalInfiniteSteps(m, ps, {
         if (qRec && traitsOf(gd, qRec).some((t) => t.kind === 'stacks' && t.event === 'prepEnd' && t.counter === 'obtained' && t.inBoard)) {
           hasPrinter = true;
         }
-        if (retriggerBases.has(qb)) {
-          if (retTable.operators.some((s) => gd.baseIdOf(s.chessId) === qb && s.when === 'prepStart')) {
-            hasPrepStartTrigger = true;
-          }
-        }
-        if (qRec && traitsOf(gd, qRec).some((t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront')) {
+        if (!retriggerBases.has(qb) && qRec && traitsOf(gd, qRec).some((t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront')) {
           hasPrepStartTrigger = true;
         }
         if (obtainBases.has(qb)) hasObtainOwned = true;
@@ -901,11 +923,11 @@ export function* naturalInfiniteSteps(m, ps, {
       const wantDusk = m.round >= 8
         && (investActive || visiActive || swire304Count >= 2)
         && (!isBondBlocked(m, gd, 'yanShip') || !isBondBlocked(m, gd, 'arcaneShip'))
-        && !ownedBases.has(DUSK_BASE);
+        && !hasGoldenDusk;
       const wantAstgenne = m.round >= 8
         && (investActive || visiActive || swire304Count >= 2)
         && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip'))
-        && !ownedBases.has(ASTGENNE_BASE);
+        && !hasGoldenAstgenne;
       let engineIdx = -1;
       let engineScore = 0;
       ps.shop.slots.forEach((slot, idx) => {
@@ -924,8 +946,8 @@ export function* naturalInfiniteSteps(m, ps, {
           && (ex501Count >= 1 || hasInBattleEngineStacker || (visiActive && visiL < 150))
           && !ownedBases.has(base);
         const wantsSaria = base === SARIA_BASE
-          && (hasPrinter || (m.round >= 8 && (investActive || visiActive || !!ps.bonds?.miraShip?.active)))
-          && !ownedBases.has(base);
+          && (hasPrinter || hasConverter || (m.round >= 8 && (investActive || visiActive || !!ps.bonds?.miraShip?.active)))
+          && sariaCount < 2;
         const wantsSwire = base === SWIRE_ALTER_BASE && wantSwireBank;
         const wantsConverter = (base === DUSK_BASE && wantDusk) || (base === ASTGENNE_BASE && wantAstgenne);
         const wantsRetrigger = huntExtras && !ownedBases.has(base) && retriggerBases.has(base) && (hasObtainOwned || investActive);
@@ -948,8 +970,10 @@ export function* naturalInfiniteSteps(m, ps, {
         );
         const hotSpin = invMul >= 3 || visiHot || miraHot;
         if (!merges && !isPrinter && !fillsBridge) return;
-        if (hotSpin && !merges && !completesBridge
+        if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria
           && (countFree(ps.hand) < 5 || ps.funds - price < reserve + 8)) return;
+        if ((wantsConverter || wantsSaria) && !merges && !completesBridge
+          && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
         if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd
           && (countFree(ps.hand) < 2 || ps.funds - price < reserve + 2)) return;
         const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsEx501 ? 155 : 0)
@@ -969,6 +993,7 @@ export function* naturalInfiniteSteps(m, ps, {
             if (!beforeUids.has(q.uid)) keepUids.add(q.uid);
           }
           takeTrackedOffers();
+          crackCoinItems(ps);
           acts++;
           dry = 0;
           yield;

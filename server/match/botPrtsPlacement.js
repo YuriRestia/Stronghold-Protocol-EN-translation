@@ -51,6 +51,7 @@ import { prtsDesignatedPolicy, prtsEffectivePolicy } from './botPrtsPolicy.js';
 import {
   customKeepUids,
   deckCountingBonds,
+  hasUnlockedEngine,
   MOUNTAIN_BASE,
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
@@ -3956,7 +3957,7 @@ function pairSupporterBehindTarget(m, ps, gd, supporter, target, lockedUids) {
   if (sLoc?.area !== 'board' || tLoc?.area !== 'board') return false;
   const [sr, sc] = parseKey(sLoc.key);
   const [tr, tc] = parseKey(tLoc.key);
-  const supClass = placeClass(gd.chess(supporter.id));
+  const supClass = placeClass(ps, gd.chess(supporter.id));
   const legalSet = new Set(legalTiles(ps.deployMap(), supClass).map(([r, c]) => tileKey(r, c)));
 
   // Already adjacent: rotate in place so supporter directly faces target.
@@ -3979,15 +3980,58 @@ function pairSupporterBehindTarget(m, ps, gd, supporter, target, lockedUids) {
     const occ = ps.board.get(k);
     if (occ) {
       if (lockedUids.has(occ.uid)) continue;
-      const occClass = placeClass(gd.chess(occ.id));
-      const occLegal = legalTiles(ps.deployMap(), occClass).some(([r, c]) => r === sr && c === sc);
-      if (!occLegal) continue;
+      const occClass = placeClass(ps, gd.chess(occ.id));
+      const occAllLegal = legalTiles(ps.deployMap(), occClass);
+      const occLegal = occAllLegal.some(([r, c]) => r === sr && c === sc);
+      if (occLegal) {
+        const prio = (inf.has(k) ? 0 : 100) + 10;
+        candidates.push({ nr, nc, d, prio, relocate: null });
+      } else {
+        const freeTiles = occAllLegal
+          .filter(([r, c]) => {
+            const fk = tileKey(r, c);
+            return fk !== k && !(r === sr && c === sc) && !ps.board.has(fk);
+          })
+          .sort((a, b) => {
+            const ai = inf.has(tileKey(a[0], a[1])) ? 1 : 0;
+            const bi = inf.has(tileKey(b[0], b[1])) ? 1 : 0;
+            const ad = Math.abs(a[0] - nr) + Math.abs(a[1] - nc);
+            const bd = Math.abs(b[0] - nr) + Math.abs(b[1] - nc);
+            return (ai - bi) || (ad - bd) || (a[0] - b[0]) || (a[1] - b[1]);
+          });
+        if (!freeTiles.length) continue;
+        const prio = (inf.has(k) ? 0 : 100) + 5;
+        candidates.push({
+          nr,
+          nc,
+          d,
+          prio,
+          relocate: {
+            occUid: occ.uid,
+            occDir: occ.dir || 'RIGHT',
+            freeRow: freeTiles[0][0],
+            freeCol: freeTiles[0][1],
+          },
+        });
+      }
+      continue;
     }
-    const prio = (inf.has(k) ? 0 : 100) + (occ ? 0 : 20);
-    candidates.push({ nr, nc, d, prio });
+    const prio = (inf.has(k) ? 0 : 100) + 20;
+    candidates.push({ nr, nc, d, prio, relocate: null });
   }
   candidates.sort((a, b) => b.prio - a.prio || a.nr - b.nr || a.nc - b.nc);
   for (const cand of candidates) {
+    if (cand.relocate) {
+      const { occUid, occDir, freeRow, freeCol } = cand.relocate;
+      if (!tryAction(() => ps.move(occUid, { area: 'board', row: freeRow, col: freeCol }, occDir))) {
+        continue;
+      }
+      if (tryAction(() => ps.move(supporter.uid, { area: 'board', row: cand.nr, col: cand.nc }, cand.d))) {
+        return true;
+      }
+      tryAction(() => ps.move(occUid, { area: 'board', row: cand.nr, col: cand.nc }, occDir));
+      continue;
+    }
     if (tryAction(() => ps.move(supporter.uid, { area: 'board', row: cand.nr, col: cand.nc }, cand.d))) {
       return true;
     }
@@ -4031,7 +4075,7 @@ function activeRoundGainPrinterPieces(gd, ps, pieces) {
         const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
         const topMs = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
         const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
-        if (cur < topMs || (ps.round?.gainedChess || 0) >= 3) {
+        if (cur < topMs) {
           live = true;
           break;
         }
@@ -4043,6 +4087,31 @@ function activeRoundGainPrinterPieces(gd, ps, pieces) {
     const prev = byBase.get(base);
     if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
       byBase.set(base, p);
+    }
+  }
+  const hasConvActivity = (ps.round?.gainedChess || 0) >= 3
+    || (ps.round?.spent || 0) >= 9
+    || hasUnlockedEngine(null, ps, gd);
+  if (hasConvActivity) {
+    for (const p of pieces) {
+      if (!p || p.kind !== 'chess') continue;
+      const rec = gd.chess(p.id);
+      if (!rec) continue;
+      const tag = classifyEngineRole(gd, rec);
+      if (!tag.isConverter || !(rec.bonds || []).some((b) => !!ps.bonds?.[b]?.active)) continue;
+      const base = gd.baseIdOf(p.id);
+      const prev = byBase.get(base);
+      if (!prev || (gd.isGolden(p.id) && !gd.isGolden(prev.id))) {
+        byBase.set(base, p);
+      }
+    }
+  }
+  if (byBase.size > 0) {
+    const finCopiers = pieces
+      .filter((p) => p?.kind === 'chess' && classifyEngineRole(gd, gd.chess(p.id)).isCopyPrepFin)
+      .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid);
+    for (const s of finCopiers.slice(0, 2)) {
+      byBase.set(`${gd.baseIdOf(s.id)}#${s.uid}`, s);
     }
   }
   const activeInBattle = [];
@@ -4102,7 +4171,24 @@ export function applyHyperMultiplierRig(m, ps) {
   const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
   if (boardPieces.length < 2) return 0;
 
-  const lockedUids = new Set();
+  const pairedSupporters = new Set();
+  const lockedMoveUids = new Set();
+  const retSt = prtsEngineSync(m, ps);
+  if (retSt?.active && !retSt.lpDanger) {
+    if (retSt.engine?.uid != null && ps.find(retSt.engine.uid)?.area === 'board') {
+      lockedMoveUids.add(retSt.engine.uid);
+    }
+    for (const r of retSt.retriggers || []) {
+      if (r?.uid != null && ps.find(r.uid)?.area === 'board') {
+        lockedMoveUids.add(r.uid);
+      }
+      for (const t of r?.targets || []) {
+        if (t?.uid != null && ps.find(t.uid)?.area === 'board') {
+          lockedMoveUids.add(t.uid);
+        }
+      }
+    }
+  }
   let paired = 0;
 
   const tagOf = (p) => {
@@ -4115,20 +4201,32 @@ export function applyHyperMultiplierRig(m, ps) {
       || a.uid - b.uid,
   );
   const targetsActiveEngine = (tag) => !!tag?.targetEngineBonds?.some((b) => !!ps.bonds?.[b]?.active);
+  const hasActiveOwnBond = (p) => (gd.chess(p.id)?.bonds || []).some((b) => !!ps.bonds?.[b]?.active);
+  const bondTopMilestone = (bondId) => {
+    const bondRec = typeof gd.bond === 'function' ? gd.bond(bondId) : gd.bonds?.[bondId];
+    const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+    return ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
+  };
+  const hasUnreachedEngine = (tag) => !!tag?.targetEngineBonds?.some((b) => {
+    if (!ps.bonds?.[b]?.active) return false;
+    const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+    return cur < bondTopMilestone(b);
+  });
   const tryPairRole = (supporters, pickTarget) => {
     for (const sup of sortBest(supporters)) {
-      if (lockedUids.has(sup.uid)) continue;
-      const pool = boardPieces.filter((p) => p.uid !== sup.uid && !lockedUids.has(p.uid));
-      const tgt = pickTarget(pool);
-      if (tgt && pairSupporterBehindTarget(m, ps, gd, sup, tgt, lockedUids)) {
-        lockedUids.add(sup.uid);
-        lockedUids.add(tgt.uid);
+      if (pairedSupporters.has(sup.uid) || lockedMoveUids.has(sup.uid)) continue;
+      const pool = boardPieces.filter((p) => p.uid !== sup.uid && !pairedSupporters.has(p.uid));
+      const tgt = pickTarget(pool, sup);
+      if (tgt && pairSupporterBehindTarget(m, ps, gd, sup, tgt, lockedMoveUids)) {
+        pairedSupporters.add(sup.uid);
+        lockedMoveUids.add(sup.uid);
+        lockedMoveUids.add(tgt.uid);
         paired++;
       }
     }
   };
 
-  // 1. Battle-stack doublers (e.g. Civilight Eterna -> Executor Alter / Warfarin / active in-battle stacker).
+  // 1. Battle-stack doublers (e.g. Civilight Eterna -> active in-battle engine stacker, else active-bond IN_BATTLE stacker).
   const doublers = boardPieces.filter((p) => tagOf(p)?.isBattleStackDoubler || gd.baseIdOf(p.id) === rig.civilightBase);
   tryPairRole(doublers, (pool) => {
     const inBattle = pool.filter((p) => {
@@ -4139,53 +4237,89 @@ export function applyHyperMultiplierRig(m, ps) {
       const prioBattle = findPriorityBoardTarget(gd, inBattle, rig.civilightTargets);
       return prioBattle || sortBest(inBattle)[0];
     }
-    return findPriorityBoardTarget(gd, pool, rig.civilightTargets);
+    const activeBattle = pool.filter((p) => {
+      const rec = gd.chess(p.id);
+      const hasInBattleGar = (rec?.garrisonIds || []).some((gid) => gd.garrison(gid)?.eventType === 'IN_BATTLE');
+      return hasInBattleGar && hasActiveOwnBond(p);
+    });
+    if (!activeBattle.length) return null;
+    return findPriorityBoardTarget(gd, activeBattle, rig.civilightTargets) || null;
   });
 
-  // 2. Prep-end copiers (e.g. Saria -> Mountain / Santalla / Thorns Alter / Ines / Astgenne Alter / Dusk).
+  // 2. Prep-end copiers (e.g. Saria -> unreached engine printer, else active converter, else remaining active engine printer).
   const finCopiers = boardPieces.filter((p) => tagOf(p)?.isCopyPrepFin || gd.baseIdOf(p.id) === rig.sariaBase);
-  tryPairRole(finCopiers, (pool) => {
-    const genericFin = sortBest(pool.filter((p) => {
-      const t = tagOf(p);
-      return !!t?.isEnginePrinter && t.isPrepFin && targetsActiveEngine(t);
-    }));
-    if (genericFin.length) {
-      const priorityBases = [
-        MOUNTAIN_BASE,
-        SANTALLA_BASE,
-        ...rig.printerPriority.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
-      ];
-      for (const base of priorityBases) {
-        const hit = genericFin.find((p) => gd.baseIdOf(p.id) === base);
-        if (hit) return hit;
-      }
-      return genericFin[0];
+  const sariaPriorityBases = [
+    MOUNTAIN_BASE,
+    SANTALLA_BASE,
+    ...rig.printerPriority.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
+  ];
+  const pickByPriority = (list) => {
+    for (const base of sariaPriorityBases) {
+      const hit = list.find((p) => gd.baseIdOf(p.id) === base);
+      if (hit) return hit;
     }
-    const activeOrder = [
-      MOUNTAIN_BASE,
-      SANTALLA_BASE,
-      ...rig.printerPriority.filter((b) => b !== MOUNTAIN_BASE && b !== SANTALLA_BASE),
-    ].filter((base) => {
+    return list[0] || null;
+  };
+  tryPairRole(finCopiers, (pool) => {
+    const unreachedPrinters = sortBest(pool.filter((p) => {
+      const t = tagOf(p);
+      return !!t?.isEnginePrinter && !t.isConverter && t.isPrepFin && hasUnreachedEngine(t);
+    }));
+    if (unreachedPrinters.length) return pickByPriority(unreachedPrinters);
+
+    const activeConverters = sortBest(pool.filter((p) => {
+      const t = tagOf(p);
+      return !!t?.isConverter && t.isPrepFin && hasActiveOwnBond(p);
+    }));
+    if (activeConverters.length) return pickByPriority(activeConverters);
+
+    const otherActivePrinters = sortBest(pool.filter((p) => {
+      const t = tagOf(p);
+      return !!t?.isEnginePrinter && !t.isConverter && t.isPrepFin && targetsActiveEngine(t);
+    }));
+    if (otherActivePrinters.length) return pickByPriority(otherActivePrinters);
+
+    const activeOrder = sariaPriorityBases.filter((base) => {
       const activeBonds = rig.printerActiveBonds[base];
       return Array.isArray(activeBonds) && activeBonds.some((b) => !!ps.bonds?.[b]?.active);
     });
     return findPriorityBoardTarget(gd, pool, activeOrder);
   });
 
-  // 3. Prep-start copiers (e.g. Ptilopsis -> Santalla / Suzuran / active prep-start printer or retrigger).
+  // 3. Prep-start copiers (e.g. Ptilopsis -> active prep-start engine printer, else active prep-start stack supplier; never retriggers).
   const startCopiers = boardPieces.filter((p) => tagOf(p)?.isCopyPrepStart);
-  tryPairRole(startCopiers, (pool) => {
-    const hasPrepStartGar = (p) => {
-      const rec = gd.chess(p.id);
-      return (rec?.garrisonIds || []).some((gid) => gd.garrison(gid)?.eventType === 'SERVER_PREP_START');
-    };
-    const prepStartTargets = sortBest(pool.filter((p) => {
+  const isPrepStartStackSupplier = (tgt, sup) => {
+    const rec = gd.chess(tgt.id);
+    if (!rec) return false;
+    for (const gid of rec.garrisonIds || []) {
+      const g = gd.garrison(gid);
+      if (!g || g.eventType !== 'SERVER_PREP_START') continue;
+      if (g.effectKey === 'SERVER_FRONT_SAME_EFFECT_PREP_START' || g.effectKey === 'SERVER_TRIGGER_ANOTHER') continue;
+      if (g.effectKey === 'SERVER_ADD_BOND_POSITION') {
+        if (hasActiveOwnBond(tgt) || hasActiveOwnBond(sup)) return true;
+      } else if (g.effectKey === 'SERVER_ADD_BOND_CHESS_ALL') {
+        if (hasActiveOwnBond(sup)) return true;
+      } else if (g.effectKey === 'SERVER_ADD_BOND') {
+        const bs = String(g.bbStr?.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (bs.some((b) => !!ps.bonds?.[b]?.active)) return true;
+      }
+    }
+    return false;
+  };
+  tryPairRole(startCopiers, (pool, sup) => {
+    const enginePrinters = sortBest(pool.filter((p) => {
       const t = tagOf(p);
-      if (!t || t.isCopyPrepStart) return false;
-      return (t.isEnginePrinter && t.isPrepStart && targetsActiveEngine(t))
-        || (t.isRetrigger && hasPrepStartGar(p));
+      if (!t || t.isCopyPrepStart || t.isRetrigger) return false;
+      return t.isEnginePrinter && t.isPrepStart && targetsActiveEngine(t);
     }));
-    return prepStartTargets[0] || null;
+    if (enginePrinters.length) return enginePrinters[0];
+
+    const stackSuppliers = sortBest(pool.filter((p) => {
+      const t = tagOf(p);
+      if (!t || t.isCopyPrepStart || t.isRetrigger) return false;
+      return isPrepStartStackSupplier(p, sup);
+    }));
+    return stackSuppliers[0] || null;
   });
 
   return paired;
@@ -4235,8 +4369,8 @@ export function prtsFinishLayout(m, ps) {
     return;
   }
   deployBenchedInvestorMembers(m, ps);
-  applyHyperMultiplierRig(m, ps);
   optimizeLisaGainTrigger(m, ps);
+  applyHyperMultiplierRig(m, ps);
 }
 
 /**

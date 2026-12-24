@@ -208,12 +208,18 @@ test('Pillar 1d Foresight & funds-gated L5 (R8+) and L6 (R10+) unlock on Hyper o
     p0.funds = 16; // 8 + 8 = 16
     assert.equal(hyper.isLevelUpAllowed(h.m, p0), true);
 
-    // R12 L5->L6: active investShip with funds >= price + 6 is allowed (R12-R13 preserved).
+    // R12 L5->L6: cold active investShip (30L) with only price + 6 is refused; unlocked (100L) or R13 +10 is allowed.
     h.m.round = 12;
     p0.bonds = {};
     p0.layers = {};
     activateBond(gd, p0, 'investShip', 30);
     p0.funds = 14; // 8 + 6 = 14
+    assert.equal(hyper.isLevelUpAllowed(h.m, p0), false);
+    p0.layers.investShip = 100;
+    assert.equal(hyper.isLevelUpAllowed(h.m, p0), true);
+    h.m.round = 13;
+    p0.layers.investShip = 30;
+    p0.funds = 18; // 8 + 10 = 18
     assert.equal(hyper.isLevelUpAllowed(h.m, p0), true);
 
     // Anchor policy remains completely unchanged.

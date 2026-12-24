@@ -86,7 +86,7 @@ function activateBond(gd, p0, bondId, layers = 0, exclude = []) {
 }
 
 function placeAnywhere(m, p0, id, usedKeys = new Set()) {
-  const cls = placeClass(m.gd.chess(id));
+  const cls = placeClass(p0, m.gd.chess(id));
   const tiles = legalTiles(p0.deployMap(), cls).filter(([r, c]) => !usedKeys.has(tileKey(r, c)));
   assert.ok(tiles.length > 0, `no legal tile for ${id}`);
   const [r, c] = tiles[0];
@@ -276,6 +276,7 @@ test('Pillar 1e applyHyperMultiplierRig pairs Saria/Civilight/Ptilopsis generica
     const civ = placeAnywhere(h.m, p0, CIVILIGHT, used);
     const execAlt = placeAnywhere(h.m, p0, EXECUTOR_ALTER, used);
     const ptilo = placeAnywhere(h.m, p0, PTILOPSIS, used);
+    ptilo.dir = 'DOWN';
     const suz = placeAnywhere(h.m, p0, SUZURAN, used);
     p0.recompute();
     // Active miraShip + visiShip enable Thorns Alter (Saria) and Executor Alter (Civilight Eterna) targeting.
@@ -287,7 +288,7 @@ test('Pillar 1e applyHyperMultiplierRig pairs Saria/Civilight/Ptilopsis generica
     assert.ok(paired >= 2, `expected at least 2 generic rig pairs, got ${paired}`);
     assert.ok(isBehind(p0, civ.uid, execAlt.uid), 'Civilight Eterna should pair behind Executor the Ex Foedere');
     assert.ok(isBehind(p0, saria.uid, thorns.uid), 'Saria should pair behind Thorns the Lodestar');
-    assert.ok(isBehind(p0, ptilo.uid, suz.uid), 'Ptilopsis should pair behind Suzuran');
+    assert.equal(isBehind(p0, ptilo.uid, suz.uid), false, 'Ptilopsis must not copy Suzuran (SERVER_TRIGGER_ANOTHER no-op)');
   } finally {
     h.m.dispose();
   }
