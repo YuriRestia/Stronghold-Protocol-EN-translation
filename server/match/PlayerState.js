@@ -248,7 +248,14 @@ export class PlayerState {
        * that never reached a boss round. */
       faUnitStats: [],
     };
-    this.challengeStats = { manualRefreshes: 0, operatorBuys: 0 };
+    this.challengeStats = {
+      manualRefreshes: 0,
+      operatorBuys: 0,
+      operatorBaseCopies: {},
+      operatorEliteCopies: {},
+      itemBaseCopies: {},
+      itemEliteCopies: {},
+    };
     this.eliminatedRound = null;
     this.creditedKills = 0;
     /** (fork) match chat, the kill wallet (chatWallet.js): letters left, the round they were earned in (0: none yet) */

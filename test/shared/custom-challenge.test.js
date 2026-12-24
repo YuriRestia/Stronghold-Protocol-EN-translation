@@ -26,9 +26,23 @@ test('validateCustomChallenge: accepts valid defaults and rejects conflicting ba
   const badEnd = structuredClone(base);
   badEnd.endAt = { kind: 'prep', round: 5 };
   assert.equal(validateCustomChallenge(badEnd, DATA).ok, false);
+
+  const withShopBand = structuredClone(base);
+  withShopBand.start.startShopLevel = 4;
+  withShopBand.start.forcedBandId = 'band_amiya';
+  withShopBand.goals.minShopLevel = 3;
+  withShopBand.goals.maxShopLevel = 5;
+  withShopBand.goals.minOperatorCopies = [{ id: 'chess_char_1_01_a', count: 3 }];
+  withShopBand.goals.minItemCopies = [{ id: 'chess_item_6_09_e_a', count: 1 }];
+  assert.equal(validateCustomChallenge(withShopBand, DATA).ok, true);
+
+  const badShopRange = structuredClone(withShopBand);
+  badShopRange.goals.minShopLevel = 6;
+  badShopRange.goals.maxShopLevel = 4;
+  assert.equal(validateCustomChallenge(badShopRange, DATA).ok, false);
 });
 
-test('evaluateCustomChallenge: evaluates all 10 optional victory goals accurately', () => {
+test('evaluateCustomChallenge: evaluates all optional victory goals accurately', () => {
   const ch = createEmptyChallenge('c2');
   ch.endAt = { kind: 'battle', round: 15 };
   ch.goals = {
@@ -42,6 +56,10 @@ test('evaluateCustomChallenge: evaluates all 10 optional victory goals accuratel
     minFundsGenerated: 150,
     minManualRefreshes: 10,
     minOperatorPurchases: 20,
+    minShopLevel: 4,
+    maxShopLevel: 6,
+    minOperatorCopies: [{ id: 'chess_char_1_01_a', count: 3 }],
+    minItemCopies: [{ id: 'chess_item_6_09_e_a', count: 1 }],
   };
 
   const passSnap = {
@@ -57,15 +75,19 @@ test('evaluateCustomChallenge: evaluates all 10 optional victory goals accuratel
     fundsGained: 180,
     manualRefreshes: 12,
     operatorBuys: 25,
+    shopLevel: 5,
+    operatorCopies: { chess_char_1_01_a: 3 },
+    itemCopies: { chess_item_6_09_e_a: 1 },
   };
   const pass = evaluateCustomChallenge(ch, passSnap);
   assert.equal(pass.victory, true);
-  assert.equal(pass.checks.length, 10);
+  assert.equal(pass.checks.length, 14);
   assert.ok(pass.checks.every((c) => c.ok));
 
-  const failSnap = { ...passSnap, bossSeconds: 48.0, manualRefreshes: 9 };
+  const failSnap = { ...passSnap, bossSeconds: 48.0, manualRefreshes: 9, shopLevel: 3 };
   const fail = evaluateCustomChallenge(ch, failSnap);
   assert.equal(fail.victory, false);
   assert.equal(fail.checks.find((c) => c.kind === 'bossMaxSeconds')?.ok, false);
   assert.equal(fail.checks.find((c) => c.kind === 'minManualRefreshes')?.ok, false);
+  assert.equal(fail.checks.find((c) => c.kind === 'minShopLevel')?.ok, false);
 });

@@ -74,6 +74,12 @@ export class PlayerAcquire {
       this.stow(piece, { allowTemp: true, toTemp });
       if (rec.isGolden) this.grantModZBonds(piece); // (Fish Edition) Mod Z Kal'tsit Esperanta: an elite obtained directly
     }
+    if (!rec.isGolden) {
+      this.challengeStats.operatorBaseCopies[base] = (this.challengeStats.operatorBaseCopies[base] || 0) + 1;
+    } else {
+      this.challengeStats.operatorBaseCopies[base] = (this.challengeStats.operatorBaseCopies[base] || 0) + this.gd.goldenCopies;
+      this.challengeStats.operatorEliteCopies[chessId] = (this.challengeStats.operatorEliteCopies[chessId] || 0) + 1;
+    }
     this.recompute();
     // [ASSUMED] Custom gain fires for the acquired copy, not the elite produced by a merge.
     // Silent setup acquisitions are still acquisitions; official gain behavior stays unchanged.
@@ -135,6 +141,7 @@ export class PlayerAcquire {
     // A deployed elite receives its summon stacks after the returned equipment.
     if (where === 'board') this.grantTokensFor(elite);
     this.stats.merges++;
+    this.challengeStats.operatorEliteCopies[goldenId] = (this.challengeStats.operatorEliteCopies[goldenId] || 0) + 1;
     this.pushRewardOffer('merge');
     // (named as everyone sees the elite: a chess this player fields as its stand-in by the stand-in's name — 0.2.0 补位,
     // the owner's recall of the official mode, 2026-10-06 [ASSUMED for the ticker])
@@ -426,6 +433,14 @@ export class PlayerAcquire {
     } else {
       this.stow(piece, { allowTemp: true, toTemp });
     }
+    const baseItemId = rec.baseId || itemId;
+    if (!rec.isGolden) {
+      this.challengeStats.itemBaseCopies[baseItemId] = (this.challengeStats.itemBaseCopies[baseItemId] || 0) + 1;
+    } else {
+      const needBase = Number.isInteger(rec.upgradeNum) ? rec.upgradeNum : this.gd.itemMergeCount;
+      this.challengeStats.itemBaseCopies[baseItemId] = (this.challengeStats.itemBaseCopies[baseItemId] || 0) + needBase;
+      this.challengeStats.itemEliteCopies[itemId] = (this.challengeStats.itemEliteCopies[itemId] || 0) + 1;
+    }
     if (displayed && !unlimitedGift && !offStock) {
       const shortfall = leftBefore === Infinity ? 0 : Math.max(0, need - leftBefore);
       if (shortfall > 0) pool.owe(itemId, shortfall);
@@ -449,6 +464,7 @@ export class PlayerAcquire {
     if (off > 0) golden.offStock = Math.min(this.m.itemPool.need(golden.id), off);
     this.stow(golden, { allowTemp: true });
     this.stats.itemMerges++;
+    this.challengeStats.itemEliteCopies[golden.id] = (this.challengeStats.itemEliteCopies[golden.id] || 0) + 1;
     this.m.dispatch(this, 'onMerge', { kind: 'item', piece: golden, itemId, consumed: consumed.map((l) => l.piece.uid) });
     return golden;
   }

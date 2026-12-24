@@ -43,12 +43,11 @@ export function deliverChallengeGifts(m, ps, challenge) {
     for (let k = 0; k < (g.count || 1); k++) ps.acquireChess(g.id, { source: 'challenge' });
   }
   for (const g of s.giftItems || []) {
-    for (let k = 0; k < (g.count || 1); k++) ps.acquireItem(g.id, { source: 'challenge', requirePool: false });
+    for (let k = 0; k < (g.count || 1); k++) ps.acquireItem(g.id, { source: 'challenge', requirePool: false, offStock: true });
   }
   for (const g of s.giftStacks || []) {
     if (!m.gd.bond(g.bondId)) continue;
-    if ((Array.isArray(m.disabledBonds) && m.disabledBonds.includes(g.bondId))
-      || (Array.isArray(m.staticInactiveBonds) && m.staticInactiveBonds.includes(g.bondId))) continue;
+    if (Array.isArray(m.staticInactiveBonds) && m.staticInactiveBonds.includes(g.bondId)) continue;
     ps.addLayers(g.bondId, g.count, { reason: 'challenge' });
   }
   if (s.giftFunds > 0) ps.funds += s.giftFunds;
@@ -64,15 +63,46 @@ export function installCustomChallenge(m, challenge) {
   m._challengeBossCleared = false;
 
   const startRound = challenge.start?.startRound || 1;
-  if (startRound > 1) {
+  const startShopLevel = challenge.start?.startShopLevel || 1;
+  if (startRound > 1 || startShopLevel > 1) {
     const origStartRound = m.startRound.bind(m);
-    let jumped = false;
+    let started = false;
     m.startRound = (r, after) => {
-      if (!jumped && r === 1) {
-        jumped = true;
-        return origStartRound(startRound, after);
+      if (!started && r === 1) {
+        started = true;
+        if (startShopLevel > 1) {
+          for (const ps of m.alivePlayers()) {
+            if (ps.isBot) continue;
+            const lv = Math.min(startShopLevel, m.gd.maxShopLevel);
+            ps.shop.level = lv;
+            ps._openLevelSlots();
+            ps.shop.upgradePrice = ps.upgradeBaseOf(lv);
+          }
+        }
+        const out = origStartRound(startRound, after);
+        if (startShopLevel > 1) {
+          for (const ps of m.alivePlayers()) {
+            if (ps.isBot) continue;
+            ps.shop.upgradePrice = ps.upgradeBaseOf(ps.shop.level);
+          }
+        }
+        return out;
       }
       return origStartRound(r, after);
+    };
+  }
+
+  const forcedBandId = challenge.start?.forcedBandId;
+  if (forcedBandId && m.gd.band(forcedBandId)) {
+    const origEnterBandDraft = m.enterBandDraft.bind(m);
+    m.enterBandDraft = (...args) => {
+      const out = origEnterBandDraft(...args);
+      if (m.phase === PHASE.BAND_DRAFT && m.draft) {
+        for (const ps of m.order) {
+          if (!ps.isBot && !m.draft.picks?.[ps.playerId]) m._applyBand(ps, forcedBandId);
+        }
+      }
+      return out;
     };
   }
 
@@ -112,6 +142,19 @@ export function evaluateMatchChallenge(m, outcome) {
   const bossCleared = !!(m._challengeBossCleared || m.hiddenReached || (outcome?.victory && roundsPassed >= bossRound));
   const hiddenCleared = !!(outcome?.hiddenCleared || (outcome?.victory && m.hiddenReached && roundsPassed >= hiddenRound));
 
+  const operatorCopies = {};
+  for (const c of ch.goals?.minOperatorCopies || []) {
+    const rec = ps?.gd?.chess(c.id) || m.gd.chess(c.id);
+    if (rec?.isGolden) operatorCopies[c.id] = ps?.challengeStats?.operatorEliteCopies?.[c.id] || 0;
+    else operatorCopies[c.id] = ps?.challengeStats?.operatorBaseCopies?.[m.gd.baseIdOf(c.id)] || 0;
+  }
+  const itemCopies = {};
+  for (const c of ch.goals?.minItemCopies || []) {
+    const rec = m.gd.item(c.id);
+    if (rec?.isGolden) itemCopies[c.id] = ps?.challengeStats?.itemEliteCopies?.[c.id] || 0;
+    else itemCopies[c.id] = ps?.challengeStats?.itemBaseCopies?.[rec?.baseId || c.id] || 0;
+  }
+
   const res = evaluateCustomChallenge(ch, {
     alive,
     endedReason: outcome?.reason ?? null,
@@ -126,6 +169,9 @@ export function evaluateMatchChallenge(m, outcome) {
     fundsGained: ps?.stats?.fundsGained || 0,
     manualRefreshes: ps?.challengeStats?.manualRefreshes || 0,
     operatorBuys: ps?.challengeStats?.operatorBuys || 0,
+    shopLevel: ps?.shop?.level || 1,
+    operatorCopies,
+    itemCopies,
   });
 
   return {

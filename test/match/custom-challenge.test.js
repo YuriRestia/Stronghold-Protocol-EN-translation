@@ -197,3 +197,51 @@ test('Match customChallenge: gifting normal and elite forced custom operators (i
     h.m.dispose();
   }
 });
+
+test('Match customChallenge: gifted stacks on banned alliance, startShopLevel, forcedBandId, and lifetime copy / shop goals', () => {
+  const checked = validateCustomChallenge({
+    id: 'ch_new_opts',
+    name: 'New Options Test',
+    start: {
+      difficulty: 'NORMAL',
+      startRound: 1,
+      startShopLevel: 4,
+      forcedBandId: 'band_amiya',
+      bannedAlliances: ['kjeragShip'],
+      giftStacks: [{ bondId: 'kjeragShip', count: 40 }],
+      giftChess: [{ id: 'chess_char_1_01_a', count: 3 }],
+      giftItems: [{ id: 'chess_item_6_09_e_a', count: 1 }],
+    },
+    endAt: { kind: 'prep', round: 2 },
+    goals: {
+      stacks: [{ bondId: 'kjeragShip', count: 40 }],
+      minShopLevel: 4,
+      maxShopLevel: 5,
+      minOperatorCopies: [
+        { id: 'chess_char_1_01_a', count: 3 },
+        { id: 'chess_char_1_01_b', count: 1 },
+      ],
+      minItemCopies: [{ id: 'chess_item_6_09_e_a', count: 1 }],
+    },
+  }, DATA);
+  assert.equal(checked.ok, true, checked.error);
+
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'NORMAL',
+    fake: true,
+    customChallenge: checked.challenge,
+    seats: [{ seat: 0, playerId: 'p_1', name: 'Tester', isBot: false, connected: true }],
+  });
+  try {
+    h.start();
+    assert.ok(h.drive(() => h.ended != null));
+    const ps = h.m.order[0];
+    assert.equal(ps.bandId, 'band_amiya', 'forcedBandId auto-picked Amiya');
+    assert.equal(ps.shop.level, 4, 'startShopLevel set shop to tier 4');
+    assert.equal(ps.layers.kjeragShip, 40, 'gifted stacks delivered even when alliance is in disabledBonds');
+    assert.equal(h.m.challengeResult?.victory, true);
+  } finally {
+    h.m.dispose();
+  }
+});

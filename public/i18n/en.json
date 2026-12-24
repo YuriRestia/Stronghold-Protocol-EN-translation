@@ -3221,5 +3221,14 @@
   "挑战编辑器": "Challenge Editor",
   "自选槽位": "Custom Slot",
   "自选干员（自动填入槽位）": "Custom Operators (auto-fills slot)",
-  "没有可用的空自选槽位（请先清空或解除禁用）": "No free custom operator slot available (clear or unban a slot first)"
+  "没有可用的空自选槽位（请先清空或解除禁用）": "No free custom operator slot available (clear or unban a slot first)",
+  "起始调度中心等级 (1–6)": "Starting Shop Tier (1–6)",
+  "强制指挥官": "Forced Commander",
+  "调度中心等级 ≥ X": "Shop Tier ≥ X",
+  "调度中心等级 ≤ X": "Shop Tier ≤ X",
+  "调度中心等级 ≥ {n}": "Shop Tier ≥ {n}",
+  "调度中心等级 ≤ {n}": "Shop Tier ≤ {n}",
+  "累计获得干员份数目标…": "Operator lifetime copies goal…",
+  "累计获得装备份数目标…": "Item lifetime copies goal…",
+  "累计获得 {name} ≥ {n} 份": "Lifetime {name} copies ≥ {n}"
 }

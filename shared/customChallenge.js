@@ -56,6 +56,8 @@ export function createEmptyChallenge(id = 'ch_1') {
     start: {
       difficulty: null,
       startRound: 1,
+      startShopLevel: 1,
+      forcedBandId: null,
       bannedAlliances: [],
       unbannedAlliances: [],
       bossId: null,
@@ -79,6 +81,10 @@ export function createEmptyChallenge(id = 'ch_1') {
       minFundsGenerated: null,
       minManualRefreshes: null,
       minOperatorPurchases: null,
+      minShopLevel: null,
+      maxShopLevel: null,
+      minOperatorCopies: [],
+      minItemCopies: [],
     },
   };
 }
@@ -105,6 +111,14 @@ export function validateCustomChallenge(raw, data = null) {
 
   const startRound = sRaw.startRound == null ? 1 : Number(sRaw.startRound);
   if (!intIn(startRound, 1, 15)) return { ok: false, error: `bad startRound ${sRaw.startRound}` };
+
+  const startShopLevel = sRaw.startShopLevel == null ? 1 : Number(sRaw.startShopLevel);
+  if (!intIn(startShopLevel, 1, 6)) return { ok: false, error: `bad startShopLevel ${sRaw.startShopLevel}` };
+
+  const forcedBandId = sRaw.forcedBandId == null || sRaw.forcedBandId === '' ? null : String(sRaw.forcedBandId);
+  if (forcedBandId && data?.bands && !data.bands[forcedBandId]) {
+    return { ok: false, error: `unknown forcedBandId ${forcedBandId}` };
+  }
 
   /** @returns {{ ok: true, list: string[] } | { ok: false, error: string }} */
   const normBondList = (arr, label) => {
@@ -293,6 +307,34 @@ export function validateCustomChallenge(raw, data = null) {
   if ('error' in minRefreshesRes) return { ok: false, error: minRefreshesRes.error };
   const minBuysRes = optInt(gRaw.minOperatorPurchases, 1, 10000, 'goals.minOperatorPurchases');
   if ('error' in minBuysRes) return { ok: false, error: minBuysRes.error };
+  const minShopRes = optInt(gRaw.minShopLevel, 1, 6, 'goals.minShopLevel');
+  if ('error' in minShopRes) return { ok: false, error: minShopRes.error };
+  const maxShopRes = optInt(gRaw.maxShopLevel, 1, 6, 'goals.maxShopLevel');
+  if ('error' in maxShopRes) return { ok: false, error: maxShopRes.error };
+  if (minShopRes.val != null && maxShopRes.val != null && minShopRes.val > maxShopRes.val) {
+    return { ok: false, error: 'goals.minShopLevel cannot exceed goals.maxShopLevel' };
+  }
+
+  /** @returns {{ ok: true, list: Array<{ id: string, count: number }> } | { ok: false, error: string }} */
+  const normCopyGoals = (arr, label, checkFn) => {
+    if (arr == null) return { ok: true, list: [] };
+    if (!Array.isArray(arr) || arr.length > MAX_STACK_GOALS) return { ok: false, error: `${label} must be an array (<= ${MAX_STACK_GOALS})` };
+    const byId = new Map();
+    for (let i = 0; i < arr.length; i++) {
+      const e = arr[i];
+      if (!isObj(e) || typeof e.id !== 'string' || !e.id) return { ok: false, error: `${label}[${i}]: id required` };
+      const count = Number(e.count);
+      if (!intIn(count, 1, 99)) return { ok: false, error: `${label}[${i}]: count must be 1..99` };
+      if (data && !checkFn(e.id)) return { ok: false, error: `${label}[${i}]: unknown id ${e.id}` };
+      byId.set(e.id, Math.max(byId.get(e.id) || 0, count));
+    }
+    return { ok: true, list: [...byId.entries()].map(([id, count]) => ({ id, count })) };
+  };
+
+  const minOpCopiesRes = normCopyGoals(gRaw.minOperatorCopies, 'goals.minOperatorCopies', (cid) => !!data?.chess?.[cid]);
+  if ('error' in minOpCopiesRes) return { ok: false, error: minOpCopiesRes.error };
+  const minItemCopiesRes = normCopyGoals(gRaw.minItemCopies, 'goals.minItemCopies', (iid) => !!data?.items?.[iid]);
+  if ('error' in minItemCopiesRes) return { ok: false, error: minItemCopiesRes.error };
 
   return {
     ok: true,
@@ -305,6 +347,8 @@ export function validateCustomChallenge(raw, data = null) {
       start: {
         difficulty,
         startRound,
+        startShopLevel,
+        forcedBandId,
         bannedAlliances: bannedRes.list,
         unbannedAlliances: unbannedRes.list,
         bossId,
@@ -328,6 +372,10 @@ export function validateCustomChallenge(raw, data = null) {
         minFundsGenerated: minFundsRes.val,
         minManualRefreshes: minRefreshesRes.val,
         minOperatorPurchases: minBuysRes.val,
+        minShopLevel: minShopRes.val,
+        maxShopLevel: maxShopRes.val,
+        minOperatorCopies: minOpCopiesRes.list,
+        minItemCopies: minItemCopiesRes.list,
       },
     },
   };
@@ -337,7 +385,7 @@ export function validateCustomChallenge(raw, data = null) {
  * Evaluate a finished (or aborted) solo match snapshot against a custom challenge's end condition and optional goals.
  * @param {object} challenge validated challenge
  * @param {object} snap match snapshot
- * @returns {{ victory: boolean, checks: Array<{ kind: string, ok: boolean, target: any, actual: any, bondId?: string }>, stats: object }}
+ * @returns {{ victory: boolean, checks: Array<{ kind: string, ok: boolean, target: any, actual: any, bondId?: string, id?: string }>, stats: object }}
  */
 export function evaluateCustomChallenge(challenge, snap) {
   const g = challenge?.goals || {};
@@ -351,6 +399,9 @@ export function evaluateCustomChallenge(challenge, snap) {
   const fundsGained = Number(snap?.fundsGained) || 0;
   const manualRefreshes = Number(snap?.manualRefreshes) || 0;
   const operatorBuys = Number(snap?.operatorBuys) || 0;
+  const shopLevel = Number(snap?.shopLevel) || 1;
+  const operatorCopies = snap?.operatorCopies || {};
+  const itemCopies = snap?.itemCopies || {};
   const bossCleared = !!snap?.bossCleared;
   const hiddenCleared = !!snap?.hiddenCleared;
   const bossSeconds = Number.isFinite(snap?.bossSeconds) ? snap.bossSeconds : null;
@@ -392,6 +443,20 @@ export function evaluateCustomChallenge(challenge, snap) {
   if (g.minOperatorPurchases != null) {
     checks.push({ kind: 'minOperatorPurchases', target: g.minOperatorPurchases, actual: operatorBuys, ok: operatorBuys >= g.minOperatorPurchases });
   }
+  if (g.minShopLevel != null) {
+    checks.push({ kind: 'minShopLevel', target: g.minShopLevel, actual: shopLevel, ok: shopLevel >= g.minShopLevel });
+  }
+  if (g.maxShopLevel != null) {
+    checks.push({ kind: 'maxShopLevel', target: g.maxShopLevel, actual: shopLevel, ok: shopLevel <= g.maxShopLevel });
+  }
+  for (const c of g.minOperatorCopies || []) {
+    const actual = Number(operatorCopies[c.id]) || 0;
+    checks.push({ kind: 'minOperatorCopies', id: c.id, target: c.count, actual, ok: actual >= c.count });
+  }
+  for (const c of g.minItemCopies || []) {
+    const actual = Number(itemCopies[c.id]) || 0;
+    checks.push({ kind: 'minItemCopies', id: c.id, target: c.count, actual, ok: actual >= c.count });
+  }
 
   if (!checks.length) {
     checks.push({ kind: 'surviveToEnd', target: endAt, actual: { alive, highestPrep, roundsPassed }, ok: endReached });
@@ -409,6 +474,7 @@ export function evaluateCustomChallenge(challenge, snap) {
       fundsGained,
       manualRefreshes,
       operatorBuys,
+      shopLevel,
       bossCleared,
       hiddenCleared,
       bossSeconds,
