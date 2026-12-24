@@ -594,7 +594,9 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     return -1;
   }
   const relaxHold = desigPolicy.relaxesPlanHoldForEngine(m, ps);
-  if (floor > 0 && ps.funds - price < floor && !(relaxHold && (withinCashBack || cheapNetSpendOk))) {
+  const allowFloorBypass = (withinCashBack && (enforceCash || relaxHold))
+    || (cheapNetSpendOk && relaxHold);
+  if (floor > 0 && ps.funds - price < floor && !allowFloorBypass) {
     return -1;
   }
   const momentum = profitOnly ? 0 : desigPolicy.cycleMomentumBonus(m, ps, gd);
@@ -847,7 +849,6 @@ export function* naturalInfiniteSteps(m, ps, {
     }
 
     let hasPrinter = false;
-    let hasRetriggerOwned = false;
     if (!profitOnly && (invMul >= 2 || visiHot || miraHot || needInvestFill || !!ps.bonds?.visiShip?.active)
       && freeSlot(ps.hand) >= 0) {
       const ownedBases = new Set();
@@ -879,7 +880,6 @@ export function* naturalInfiniteSteps(m, ps, {
           hasPrinter = true;
         }
         if (retriggerBases.has(qb)) {
-          hasRetriggerOwned = true;
           if (retTable.operators.some((s) => gd.baseIdOf(s.chessId) === qb && s.when === 'prepStart')) {
             hasPrepStartTrigger = true;
           }
@@ -988,7 +988,6 @@ export function* naturalInfiniteSteps(m, ps, {
       && (
         (ps.layers?.investShip || 0) >= 80
         || ps.funds >= refreshCost + 8 + reserve
-        || ((hasPrinter || hasRetriggerOwned) && dry < 12)
       )
       && ps.funds >= refreshCost + 3 + reserve;
     const ownedInvestCount = needInvestFill
@@ -1001,7 +1000,7 @@ export function* naturalInfiniteSteps(m, ps, {
     const useRefreshDiscount = prtsDesignatedPolicy(m, ps).usesRefreshDiscountInEngineRoll(m, ps);
     const miraP = useRefreshDiscount ? activeRefreshDiscountProb(gd, ps) : 0;
     const discountRoll = !profitOnly && useRefreshDiscount
-      && (miraP >= 0.45 - 1e-9 || (invMul >= 2 && (hasPrinter || hasRetriggerOwned) && dry < 20))
+      && miraP >= 0.45 - 1e-9
       && ps.funds >= refreshCost + reserve;
     const canPaidRoll = profitOnly
       ? ((miraHot || visiConfirmed) && ps.funds >= refreshCost + reserve)

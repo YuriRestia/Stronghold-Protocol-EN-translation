@@ -77,6 +77,7 @@ import {
   topUncappedActiveBond,
 } from './botPrtsEngine.js';
 import {
+  buildForesightEngineCtx,
   foresightHasCycleHit,
   foresightSmartLevelSix,
   foresightSnipeSteps,
@@ -3681,7 +3682,7 @@ function levelRoundsAhead(m, ps) {
 }
 
 function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = null, cur = null, shops = null,
-  maxDepth = PLAN_MAX_DEPTH, levelWorth = false } = {}, levelCut = 0) {
+  maxDepth = null, levelWorth = false } = {}, levelCut = 0) {
   const gd = ctx.gd;
   const full = boardFull ?? ps.allChess().length >= ps.deployCap;
   const lineup = cur ?? prtsChooseLineup(m, ps, ctx, { fast: true });
@@ -3690,11 +3691,14 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
   const handFree = countFree(ps.hand);
   const free = Math.max(0, ps.shop.freeRefreshes || 0);
   const refreshPrice = Math.max(1, gd.refreshPrice ?? 1);
-  const maxPaid = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).maxPaidRefreshesForRound(m, ps, gd);
+  const rolePolicy = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role });
+  const roleMaxDepth = rolePolicy.spendPlanMaxDepth(m, ps);
+  const maxPaid = rolePolicy.maxPaidRefreshesForRound(m, ps, gd);
   const paidReach = maxPaid <= 0 ? 0 : Math.min(maxPaid, Math.floor(Math.max(0, budget) / refreshPrice));
   const reach = free + paidReach;
-  const capped = Math.min(PLAN_MAX_DEPTH, maxDepth);
+  const capped = Math.min(roleMaxDepth, maxDepth ?? roleMaxDepth);
   const depth = Math.max(0, Math.min(capped, reach, shops ? shops.length : capped));
+  const maxEvals = depth > PLAN_MAX_DEPTH ? 44 : PLAN_MAX_EVALS;
   const minBuyScore = full ? 6 : 2;
   const evalOpts = { fillOnly, reserve, boardFull: full, cur: lineup, funds };
   const plan = { horizon: 0, buys: [], total: 0, depth, freezeLook: false };
@@ -3710,7 +3714,8 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
     if (engineBond && (gd.chess(piece.id)?.bonds || []).includes(engineBond)) ownedInvestBases.add(pb);
   }
-  const snipeOpts = { role, focus: ctx.focus, ownedCounts, ownedInvestBases, ownedSwire304 };
+  const engineCtx = buildForesightEngineCtx(m, ps, gd);
+  const snipeOpts = { role, focus: ctx.focus, ownedCounts, ownedInvestBases, ownedSwire304, engineCtx };
   // row 6o: the needs of her field (the co-op sustain need) are value terms of the cards that fill them
   const needOf = prtsNeedTerms(m, ps, ctx);
   // step 4: an unused once-per-round price token (prtsPriceToken): its cards are priced without it and the plan spends
@@ -3725,8 +3730,8 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
   // (planCopyContext), whose need terms the copies before it already filled; `priced`: { price } of a token card
   // (evalShopChess)
   const unitValue = (slot, offerAt = undefined, vctx = ctx, priced = null) => {
-    // past PLAN_MAX_EVALS distinct cards a card counts by the snipe list alone (the plan's cost bound)
-    if (evals++ >= PLAN_MAX_EVALS) return null;
+    // past maxEvals distinct cards a card counts by the snipe list alone (the plan's cost bound)
+    if (evals++ >= maxEvals) return null;
     const ev = evalShopChess(m, ps, slot, vctx, { ...evalOpts, offerAt, ...(priced || {}) });
     if (!ev) return null;
     return {
@@ -4087,23 +4092,56 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     plan.freezeLook = holdsFreezeTarget(m, ps, ctx, next?.slots);
   }
   if (levelWorth) {
-    // what the level opens: the best card of the next tier in the first shop at the new level (prtsSpendPlan),
-    // falling back to the best higher-odds card if the seat holds a live pair (merge reward tier lifts to lv + 1)
+    // What the level opens across affordable refreshes at the new level, plus any immediate merge reward lifted to
+    // the higher reward tier (predictMergeOffer with level override).
     const lv = ps.shop.level + 1;
-    const nextShop = peekFutureShops(m, ps, 1, { level: lv })[0];
+    const lvlBudget = Math.max(0, funds - levelCut - (full ? reserve : 0));
+    const lvlPaidReach = maxPaid <= 0 ? 0 : Math.min(maxPaid, Math.floor(lvlBudget / refreshPrice));
+    const lvlDepth = Math.max(1, Math.min(roleMaxDepth >= 8 ? 4 : 2, free + lvlPaidReach));
+    const nextShops = peekFutureShops(m, ps, lvlDepth, { level: lv });
     let worth = 0;
-    for (const slot of nextShop?.slots || []) {
-      if (!slot || slot.kind !== 'chess' || gd.tierOf(slot.id) !== lv) continue;
-      const c = valueOf(slot);
-      if (c && c.v > worth) worth = c.v;
+    for (const s of nextShops) {
+      const rCost = refreshCostForSteps(gd, ps, s.step);
+      if (rCost > lvlBudget) continue;
+      for (const slot of s?.slots || []) {
+        if (!slot || slot.kind !== 'chess') continue;
+        if (gd.tierOf(slot.id) === lv) {
+          const c = valueOf(slot);
+          if (c && rCost + c.price <= lvlBudget + (full ? reserve : 0)) {
+            worth = Math.max(worth, c.v - rCost);
+          }
+        }
+        const hit = scoreForesightSlot(m, ps, gd, slot, snipeOpts);
+        if (hit && hit.score >= 96 && rCost + hit.price <= lvlBudget + (full ? reserve : 0)) {
+          worth = Math.max(worth, hit.score - hit.price - rCost);
+        }
+      }
     }
-    if (worth === 0 && ctx.pairs > 0) {
-      for (const slot of nextShop?.slots || []) {
+    if (worth === 0 && ctx.pairs > 0 && nextShops[0]) {
+      for (const slot of nextShops[0].slots || []) {
         if (!slot || slot.kind !== 'chess') continue;
         const c = valueOf(slot);
         if (c && c.v > worth) worth = c.v;
       }
       worth *= 0.5;
+    }
+    for (const slot of ps.shop.slots || []) {
+      if (!slot || slot.sold || slot.kind !== 'chess' || !prtsMergesNow(m, ps, slot.id)) continue;
+      const slotPrice = ps.priceOf(slot);
+      if (slotPrice > lvlBudget) continue;
+      const curOffer = predictMergeOffer(m, ps, slot.id);
+      const nextOffer = predictMergeOffer(m, ps, slot.id, { level: lv });
+      if (!curOffer || !nextOffer) continue;
+      const bestOf = (offer) => {
+        let top = 0;
+        for (const oid of offer.ids || []) {
+          const sc = prtsBuyScore(m, ps, oid, ctx);
+          if (sc > top) top = sc;
+        }
+        return top;
+      };
+      const gain = bestOf(nextOffer) - bestOf(curOffer);
+      if (gain > 0) worth = Math.max(worth, gain);
     }
     plan.levelWorth = worth;
   }
@@ -4293,7 +4331,8 @@ export function* prtsBuyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 24, 
     // (prtsCurrentPlan: the plan of this state, which the paths' hold reads too; its inputs are this loop's)
     const evalOpts = { fillOnly, reserve, boardFull, cur };
     const remRefreshes = Math.max(0, maxPaidRefreshes - paidRefreshes) + Math.max(0, ps.shop.freeRefreshes || 0);
-    const maxDepth = !fillOnly && remRefreshes < PLAN_MAX_DEPTH ? remRefreshes : null;
+    const rolePlanMaxDepth = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).spendPlanMaxDepth(m, ps);
+    const maxDepth = !fillOnly && remRefreshes < rolePlanMaxDepth ? remRefreshes : null;
     const plan = foresight
       ? prtsCurrentPlan(m, ps, { foresight: true, ctx, cur, ...(maxDepth != null ? { maxDepth } : {}) })
       : null;
@@ -5460,7 +5499,7 @@ function* foresightSnipePass(m, ps, { role, reserve, hold = null }) {
   // row 6o: the snipes come after the plan's buys and leave what it still holds
   const snipeReserve = hold ? Math.max(reserve, hold()) : reserve;
   if (ps.funds < snipeReserve + 4) return;
-  const { depth: maxDepth, maxSnipes } = prtsPolicyForRole(role).foresightSnipeBudget(4);
+  const { depth: maxDepth, maxSnipes } = prtsPolicyForRole(role).foresightSnipeBudget(8);
   traceForesightSnipe(m, ps, role, snipeReserve, maxDepth, maxSnipes);
   const steps = foresightSnipeSteps(m, ps, { reserve: snipeReserve, role, maxDepth, maxSnipes });
   yield* investorFirstSteps(m, ps, steps, { reserve, hold });

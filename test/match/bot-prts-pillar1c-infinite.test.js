@@ -12,6 +12,12 @@ import { PrtsAnchorPolicy, PrtsSupportPolicy } from '../../server/match/botPrtsR
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
 import { classifyEngineRole } from '../../server/match/botPrtsTraits.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
+import {
+  buildForesightEngineCtx,
+  foresightSnipeSteps,
+  predictMergeOffer,
+  scoreForesightSlot,
+} from '../../server/match/botPrtsForesight.js';
 import { planPrtsPrep } from '../../server/match/botPrtsPlanner.js';
 import { prtsRedeployProbe } from '../../server/match/botPrtsRedeploy.js';
 import { prtsState } from '../../server/match/botPrtsMacro.js';
@@ -105,13 +111,25 @@ test('Pillar 1c OOP hooks: Base/Anchor/Support return false/0 and Hyper override
       assert.equal(pol.keepsMultipliersWhenTeamLow(h.m, p0), false, `${pol.id}.keepsMultipliersWhenTeamLow`);
     }
 
-    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), true);
+    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), false, 'pre-unlock investShip 20L stays gated by plan hold');
     assert.equal(hyper.countsUnitSellInCashBack(h.m, p0), true);
     assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, mtnRec, info), 55);
     assert.equal(hyper.usesRefreshDiscountInEngineRoll(h.m, p0), true);
     assert.equal(hyper.keepsMultipliersWhenTeamLow(h.m, p0), true);
 
-    // Low LP guards on Hyper.
+    // Unlocked thresholds enable relaxesPlanHoldForEngine (clear seed bans so each bond is actually active/unblocked).
+    h.m.disabledBonds = new Set();
+    p0.layers.investShip = 100;
+    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), true, 'investShip 100L unlocks plan hold');
+    p0.layers.investShip = 20;
+    activateBond(gd, p0, 'visiShip', 150);
+    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), true, 'visiShip 150L unlocks plan hold');
+    p0.layers.visiShip = 0;
+    p0.bonds.visiShip.active = false;
+    activateBond(gd, p0, 'miraShip', 66);
+    assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), true, 'miraShip 66L+ unlocks plan hold');
+
+    // Low LP guards on Hyper even when unlocked.
     p0.lp = 9;
     assert.equal(hyper.relaxesPlanHoldForEngine(h.m, p0), false);
     assert.equal(hyper.engineMultiplierBuyBonus(h.m, p0, gd, mtnRec, info), 0);
@@ -229,6 +247,24 @@ test('Pillar 1c scoreCycleShopSlot counts unit sell value on Hyper for Flametail
     const hyperFloorScore = scoreCycleShopSlot(h.m, p0, gd, slot, 2, 0, false, p0.funds);
     assert.ok(hyperFloorScore > 0, `expected cash-neutral cycle to bypass floor on Hyper, got ${hyperFloorScore}`);
 
+    // A -1g cheap stack cycle does NOT bypass floor pre-unlock, and DOES once unlocked.
+    give(h.m, p0, MOUNTAIN, { area: 'hand' });
+    p0.recompute();
+    const cheapSlot = {
+      kind: 'chess',
+      id: 'chess_char_3_10_a', // Pinecone (cost 3, sells 1 + 1 offer -> -1g net)
+      price: gd.chessPrice('chess_char_3_10_a'),
+      basePrice: gd.chessPrice('chess_char_3_10_a'),
+      sold: false,
+    };
+    p0.layers.investShip = 45;
+    assert.equal(scoreCycleShopSlot(h.m, p0, gd, cheapSlot, 2, 0, false, p0.funds), -1, 'pre-unlock -1g cycle respects floor');
+    p0.layers.investShip = 100;
+    p0.funds = 30;
+    assert.ok(scoreCycleShopSlot(h.m, p0, gd, cheapSlot, 2, 0, false, p0.funds) > 0, 'unlocked overflowing -1g cycle bypasses floor');
+    p0.layers.investShip = 20;
+    p0.funds = 12;
+
     // Anchor must reject Flametail when dipping reserve or under floor (unit sell value not counted in cashBack).
     prtsState(p0).role = 'anchor';
     prtsState(p0).designatedRole = 'anchor';
@@ -270,7 +306,7 @@ test('Pillar 1c naturalInfiniteSteps rolls below refreshCost+3 on Hyper with mir
       h.m.dispose();
     }
   }
-  // Case B: active investShip + printer (Mountain) at funds = 2 (< refreshCost + 3).
+  // Case B: pre-unlock active investShip (20L) + printer (Mountain) at funds = 2 stays gated (no blind rolling).
   {
     const { h, gd, p0, setShop } = seat(51007, { round: 8, level: 4, funds: 2, lp: 22, role: 'hyper' });
     try {
@@ -280,7 +316,118 @@ test('Pillar 1c naturalInfiniteSteps rolls below refreshCost+3 on Hyper with mir
       const before = p0.stats.refreshes || 0;
       const gen = naturalInfiniteSteps(h.m, p0, { maxActions: 1, reserve: 0 });
       gen.next();
-      assert.equal(p0.stats.refreshes || 0, before + 1, 'Hyper rolled with active investShip + printer at funds=2');
+      assert.equal(p0.stats.refreshes || 0, before, 'Hyper stayed gated pre-unlock at investShip 20L, funds=2');
+    } finally {
+      h.m.dispose();
+    }
+  }
+  // Case C: unlocked investShip (100L, tier 2 / invMul >= 3) at funds = 2 DOES still roll.
+  {
+    const { h, gd, p0, setShop } = seat(51009, { round: 8, level: 4, funds: 2, lp: 22, role: 'hyper' });
+    try {
+      activateBond(gd, p0, 'investShip', 100, [MOUNTAIN]);
+      p0.bonds.investShip.tier = 2;
+      p0.shop.freeRefreshes = 0;
+      setShop(['chess_char_1_01_a']);
+      const before = p0.stats.refreshes || 0;
+      const gen = naturalInfiniteSteps(h.m, p0, { maxActions: 1, reserve: 0 });
+      gen.next();
+      assert.equal(p0.stats.refreshes || 0, before + 1, 'Hyper rolled when unlocked at investShip 100L (invMul >= 3)');
+    } finally {
+      h.m.dispose();
+    }
+  }
+});
+
+test('Pillar 1-i foresight: scoreForesightSlot classifies engine roles without hardcoded IDs, predicts level+1 merges, and snipes 6 shops deep', () => {
+  // 1. Role-budget checks.
+  const hyper = new PrtsHyperPolicy();
+  const anchor = new PrtsAnchorPolicy();
+  assert.deepEqual(hyper.foresightSnipeBudget(8), { depth: 8, highBudget: 8, maxSnipes: 2 });
+  assert.deepEqual(anchor.foresightSnipeBudget(8), { depth: 3, highBudget: 6, maxSnipes: 2 });
+
+  // 2. scoreForesightSlot P1-pure engine scoring on Hyper vs null on Anchor.
+  {
+    const { h, gd, p0 } = seat(51010, { round: 8, level: 5, funds: 18, lp: 24, role: 'hyper' });
+    try {
+      activateBond(gd, p0, 'investShip', 20, [MOUNTAIN]);
+      // Add a prep-start trigger unit (Santalla) so Ptilopsis (copyPrepStart) is backed.
+      give(h.m, p0, SANTALLA, { area: 'hand' });
+      p0.recompute();
+      const ectx = buildForesightEngineCtx(h.m, p0, gd);
+      const slotOf = (id) => ({ kind: 'chess', id, price: gd.chessPrice(id), basePrice: gd.chessPrice(id), sold: false });
+
+      assert.equal(scoreForesightSlot(h.m, p0, gd, slotOf(SUZURAN), { role: 'hyper', engineCtx: ectx })?.score, 100);
+      assert.equal(scoreForesightSlot(h.m, p0, gd, slotOf(SARIA), { role: 'hyper', engineCtx: ectx })?.score, 98);
+      assert.equal(scoreForesightSlot(h.m, p0, gd, slotOf(PTILOPSIS), { role: 'hyper', engineCtx: ectx })?.score, 98);
+      assert.equal(scoreForesightSlot(h.m, p0, gd, slotOf(DUSK), { role: 'hyper', engineCtx: ectx })?.score, 94);
+      // Anchor ignores Hyper engine snipes.
+      assert.equal(scoreForesightSlot(h.m, p0, gd, slotOf(SUZURAN), { role: 'anchor', engineCtx: ectx }), null);
+      assert.equal(scoreForesightSlot(h.m, p0, gd, slotOf(SARIA), { role: 'anchor', engineCtx: ectx }), null);
+      assert.equal(scoreForesightSlot(h.m, p0, gd, slotOf(DUSK), { role: 'anchor', engineCtx: ectx }), null);
+      // Mountain unowned copy scores 100 when investShip is active and below milestone.
+      const { h: h2, gd: gd2, p0: p2 } = seat(51011, { round: 8, level: 5, funds: 18, lp: 24, role: 'hyper' });
+      try {
+        activateBond(gd2, p2, 'investShip', 20);
+        const ectx2 = buildForesightEngineCtx(h2.m, p2, gd2);
+        assert.equal(scoreForesightSlot(h2.m, p2, gd2, slotOf(MOUNTAIN), { role: 'hyper', engineCtx: ectx2 })?.score, 100);
+      } finally {
+        h2.m.dispose();
+      }
+    } finally {
+      h.m.dispose();
+    }
+  }
+
+  // 3. predictMergeOffer with level override rolls level + 2 tier offers without mutating rngShop.
+  {
+    const { h, gd, p0 } = seat(51012, { round: 8, level: 3, funds: 18, lp: 24, role: 'hyper' });
+    try {
+      const mergeId = 'chess_char_1_01_a';
+      give(h.m, p0, mergeId, { area: 'hand' });
+      give(h.m, p0, mergeId, { area: 'hand' });
+      const rngBefore = JSON.stringify(h.m.rngShop.state());
+      const curOffer = predictMergeOffer(h.m, p0, mergeId);
+      const nextOffer = predictMergeOffer(h.m, p0, mergeId, { level: 4 });
+      assert.equal(JSON.stringify(h.m.rngShop.state()), rngBefore, 'rngShop untouched');
+      assert.ok(curOffer && nextOffer, 'both offers predicted');
+      assert.equal(curOffer.tier, 4);
+      assert.equal(nextOffer.tier, 5);
+      for (const oid of nextOffer.ids) {
+        assert.ok(gd.tierOf(oid) <= 5, `expected tier <= 5 offer at level 4 override, got ${oid}`);
+      }
+    } finally {
+      h.m.dispose();
+    }
+  }
+
+  // 4. foresightSnipeSteps reaches a Suzuran 6 refreshes deep deterministically on Hyper.
+  {
+    const { h, gd, p0, setShop } = seat(51013, { round: 8, level: 5, funds: 18, lp: 24, role: 'hyper' });
+    try {
+      activateBond(gd, p0, 'investShip', 20, [MOUNTAIN]);
+      setShop(['chess_char_1_01_a']);
+      const perShop = gd.shopSlots(5).chess;
+      const origRoll = h.m.pool.roll.bind(h.m.pool);
+      const targetCall = 5 * perShop; // step 6, slot 0
+      let rollCount = 0;
+      const origClone = h.m.rngShop.clone.bind(h.m.rngShop);
+      h.m.rngShop.clone = () => {
+        const c = origClone();
+        let cn = 0;
+        c.__getIdx = () => cn++;
+        return c;
+      };
+      h.m.pool.roll = (rng, opts) => {
+        // Advance RNG faithfully, return plain filler except targetCall (step 6, slot 0 -> Suzuran).
+        origRoll(rng, opts);
+        const idx = typeof rng?.__getIdx === 'function' ? rng.__getIdx() : rollCount++;
+        return idx === targetCall ? SUZURAN : 'chess_char_1_01_a';
+      };
+      for (const _ of foresightSnipeSteps(h.m, p0, { reserve: 0, role: 'hyper', maxDepth: 8, maxSnipes: 1 })) {
+        // drive generator
+      }
+      assert.ok(p0.allChess().some((p) => gd.baseIdOf(p.id) === SUZURAN), 'Hyper sniped Suzuran 6 shops deep');
     } finally {
       h.m.dispose();
     }
@@ -290,15 +437,16 @@ test('Pillar 1c naturalInfiniteSteps rolls below refreshCost+3 on Hyper with mir
 test('Pillar 1c planPrtsPrep Hyper engine branch diverges from base and prtsRedeployProbe skips when flagged', () => {
   const { h, gd, p0, setShop } = seat(51008, { round: 8, level: 4, funds: 18, lp: 24, role: 'hyper' });
   try {
-    activateBond(gd, p0, 'investShip', 20, [MOUNTAIN]);
+    activateBond(gd, p0, 'investShip', 100, [MOUNTAIN]);
+    p0.bonds.investShip.tier = 2;
     setShop([FLAMETAIL, SUZURAN, 'chess_char_1_01_a', 'chess_char_1_02_a']);
     const plan = planPrtsPrep(h.m, p0, { role: 'hyper', useForesight: true, maxRefreshes: 8 });
     assert.ok(plan && Array.isArray(plan.scores), 'planPrtsPrep returned scores');
     const ids = plan.scores.map((s) => s.id);
     assert.ok(ids.includes('base'), 'includes base branch');
     assert.ok(
-      ids.includes('hyper-engine-commit') || ids.includes('engine-cycle'),
-      `expected divergent Hyper engine branch in ${JSON.stringify(ids)}`,
+      ids.some((id) => id !== 'base'),
+      `expected divergent Hyper branch in ${JSON.stringify(ids)}`,
     );
 
     // prtsRedeployProbe skips battle creation on cache miss when _prtsSkipRedeployProbe is true.

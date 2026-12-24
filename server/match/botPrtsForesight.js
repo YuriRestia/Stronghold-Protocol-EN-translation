@@ -15,6 +15,7 @@ import { MODZ_PREFIX } from '../../shared/modZ.js';
 import { ruleOption } from '../../shared/plugins/rules.js';
 import {
   gdOf,
+  isBondBlocked,
   prtsMergesNow,
   prtsState,
   tryAction,
@@ -27,18 +28,22 @@ import {
 } from './botPrtsItems.js';
 import {
   ENGINE_BONDS,
-  PROJECTION_ENGINE_BASES,
   scoreCycleShopSlot,
 } from './botPrtsEngine.js';
 import { obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { prtsPolicyForRole } from './botPrtsPolicy.js';
 import {
   EXECUTOR_ALTER_BASE,
+  hasActiveEngineBond,
   INVESTOR_BOND,
   SWIRE_ALTER_BASE,
   VISI_BOND,
 } from './botPrtsRoles.js';
-import { engineSnipeScore } from './botPrtsTraits.js';
+import {
+  classifyEngineRole,
+  engineSnipeScore,
+  retriggerTable,
+} from './botPrtsTraits.js';
 
 function diyRollEntriesAtLevel(ps, lvl) {
   if (!ps?.diyStock?.entries?.size) return null;
@@ -185,7 +190,7 @@ function eliteRunsModuleCode(gd, goldenId) {
  * no merge, the match has no clonable shop stream or pool, or the elite runs module code first (eliteRunsModuleCode).
  * The read is exact at the moment it is made; mergeReadHolds says how long it stays exact.
  */
-export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null, ahead = 0 } = {}) {
+export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null, ahead = 0, level = null } = {}) {
   const before = Math.max(0, Math.trunc(Number(ahead) || 0));
   if (!ps || typeof ps.completesChessMerge !== 'function') return null;
   if (!before && !ps.completesChessMerge(chessId)) return null;
@@ -233,7 +238,8 @@ export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null, ah
   }
 
   const ro = gd.rewardOffer();
-  const tier = Math.min((ps.shop?.level ?? 1) + ro.tierOffset, ro.maxTier);
+  const shopLevel = level ?? (ps.shop?.level ?? 1);
+  const tier = Math.min(shopLevel + ro.tierOffset, ro.maxTier);
   const r = stream.clone();
   const ids = [];
   const fresh = (id) => !ids.includes(id);
@@ -266,6 +272,40 @@ export function refreshCostForSteps(gd, ps, steps) {
 }
 
 /**
+ * Pure P1 summary of a seat's currently owned engine pieces, built once per foresight scan
+ * so `scoreForesightSlot` never rescans `ps.allChess()` on every slot.
+ */
+export function buildForesightEngineCtx(m, ps, gd = gdOf(m, ps)) {
+  const hasActiveEngine = hasActiveEngineBond(m, ps, gd);
+  let hasObtainEngine = false;
+  let hasOwnedPrinter = false;
+  let hasPrepStartTrigger = false;
+  let hasInBattleEngineStacker = false;
+  if (!gd || !ps) {
+    return { hasActiveEngine, hasObtainEngine, hasOwnedPrinter, hasPrepStartTrigger, hasInBattleEngineStacker };
+  }
+  const obtainBases = new Set(retriggerTable(gd).obtain.map((oid) => gd.baseIdOf(oid)));
+  for (const q of ps.allChess()) {
+    if (!q || q.kind !== 'chess') continue;
+    const qb = gd.baseIdOf(q.id);
+    if (obtainBases.has(qb)) hasObtainEngine = true;
+    const qRec = gd.chess(q.id);
+    if (!qRec) continue;
+    const qTag = classifyEngineRole(gd, qRec);
+    if (qTag.isEnginePrinter) hasOwnedPrinter = true;
+    if (qTag.isInBattle && qTag.targetEngineBonds.length > 0) hasInBattleEngineStacker = true;
+    if (qTag.isPrepStart) hasPrepStartTrigger = true;
+  }
+  return {
+    hasActiveEngine,
+    hasObtainEngine,
+    hasOwnedPrinter,
+    hasPrepStartTrigger,
+    hasInBattleEngineStacker,
+  };
+}
+
+/**
  * The snipe list's score of one shop card (85 and up), or null: a finished merge, a tier 6 (or hyper tier 5) focus /
  * active core / custom unit, a hyper seat's engine units, a bond-giving item, Doctor's Projection, a golden item merge.
  * foresightSnipeSteps acts on it alone; the prep's spending plan (botPrtsEconomy.js prtsSpendPlan) takes it as one input.
@@ -276,6 +316,7 @@ export function scoreForesightSlot(m, ps, gd, slot, {
   ownedCounts = null,
   ownedInvestBases = null,
   ownedSwire304 = 0,
+  engineCtx = null,
 } = {}) {
   if (!slot || !slot.id) return null;
   const price = ps.priceOf(slot);
@@ -319,9 +360,40 @@ export function scoreForesightSlot(m, ps, gd, slot, {
       score = extras.t6FocusScore;
     } else if (extras.allowTier5Focus && (isFocus || isActiveCore || isDiy) && tier >= 5 && owned >= 1) {
       score = 86;
-    } else if (extras.allowProjectionEngine && PROJECTION_ENGINE_BASES.has(base) && owned === 0
-      && ENGINE_BONDS.some((b) => ps.bonds?.[b]?.active && bonds.includes(b))) {
-      score = 90;
+    }
+
+    if (extras.allowProjectionEngine && (owned === 0 || merges)
+      && m.round >= 6 && m.round < gd.bossRound && (ps.lp ?? 0) >= 10) {
+      const ectx = engineCtx ?? buildForesightEngineCtx(m, ps, gd);
+      const tag = classifyEngineRole(gd, rec);
+      if (tag.isRetrigger && (ectx.hasActiveEngine || ectx.hasObtainEngine)) {
+        score = Math.max(score, 100);
+      }
+      if (tag.isEnginePrinter && !tag.isConverter) {
+        for (const bondId of tag.targetEngineBonds) {
+          if (isBondBlocked(m, gd, bondId) || !ps.bonds?.[bondId]?.active) continue;
+          const bondRec = typeof gd.bond === 'function' ? gd.bond(bondId) : gd.bonds?.[bondId];
+          const milestones = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+          const topMs = milestones.reduce(
+            (mx, ms) => ((ms?.layer ?? 0) >= 100 ? Math.max(mx, ms.layer) : mx),
+            0,
+          ) || 150;
+          const curLayers = ps.layers?.[bondId] ?? ps.bonds?.[bondId]?.layers ?? 0;
+          if (curLayers < topMs) {
+            score = Math.max(score, 100);
+            break;
+          }
+        }
+      }
+      if ((tag.isCopyPrepFin && ectx.hasOwnedPrinter) || (tag.isCopyPrepStart && ectx.hasPrepStartTrigger)) {
+        score = Math.max(score, 98);
+      }
+      if (tag.isBattleStackDoubler && m.round >= 7 && (ectx.hasInBattleEngineStacker || ectx.hasActiveEngine)) {
+        score = Math.max(score, 94);
+      }
+      if (tag.isConverter && m.round >= 8 && ectx.hasActiveEngine) {
+        score = Math.max(score, 94);
+      }
     }
 
     if (extras.minOverrideScore > 0) {
@@ -361,7 +433,7 @@ export function scoreForesightSlot(m, ps, gd, slot, {
  * Role-budgeted deterministic shop sniping: refreshes straight to confirmed merges, T6/DIY focus hits,
  * Damazti Isomorph, Doctor's Projection, or golden item merges when affordable above `reserve`.
  */
-export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxDepth = 4, maxSnipes = 2 } = {}) {
+export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxDepth = 8, maxSnipes = 2 } = {}) {
   if (!ps || freeSlot(ps.hand) < 0) return;
   const gd = gdOf(m, ps);
   const focus = prtsState(ps).focus ?? null;
@@ -374,7 +446,9 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
     const hasStep0Merge = ps.shop.slots.some((s) => s && !s.sold && s.kind === 'chess'
       && prtsMergesNow(m, ps, s.id) && ps.priceOf(s) + reserve <= ps.funds);
     if (hasStep0Merge) break;
-    const shops = peekFutureShops(m, ps, depth);
+    const freeLeft = Math.max(0, ps.shop?.freeRefreshes || 0);
+    const peekDepth = Math.min(16, depth + freeLeft);
+    const shops = peekFutureShops(m, ps, peekDepth);
     if (!shops.length) break;
 
     const ownedCounts = ownedNonGoldenCounts(gd, ps);
@@ -385,6 +459,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
       if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
       if ((gd.chess(piece.id)?.bonds || []).includes(INVESTOR_BOND)) ownedInvestBases.add(pb);
     }
+    const engineCtx = buildForesightEngineCtx(m, ps, gd);
     let best = null;
 
     for (const shop of shops) {
@@ -398,6 +473,7 @@ export function* foresightSnipeSteps(m, ps, { reserve = 0, role = 'anchor', maxD
           ownedCounts,
           ownedInvestBases,
           ownedSwire304,
+          engineCtx,
         });
         if (!hit) continue;
         const maxPaid = hit.score >= 98 ? highBudget : Math.min(baseBudget, highBudget);
@@ -468,7 +544,16 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
   if (!l6Policy.allowed) return false;
   const { peekDepth, allowTier5Spike, maxPaid } = l6Policy;
 
-  const shops = peekFutureShops(m, ps, peekDepth, { level: 6 });
+  const peekSteps = Math.min(10, peekDepth + Math.max(0, ps.shop?.freeRefreshes || 0));
+  const shops = peekFutureShops(m, ps, peekSteps, { level: 6 });
+  const ownedInvestBases = new Set();
+  let ownedSwire304 = 0;
+  for (const piece of ps.allChess()) {
+    const pb = gd.baseIdOf(piece.id);
+    if (pb === SWIRE_ALTER_BASE) ownedSwire304++;
+    if ((gd.chess(piece.id)?.bonds || []).includes(INVESTOR_BOND)) ownedInvestBases.add(pb);
+  }
+  const engineCtx = buildForesightEngineCtx(m, ps, gd);
   let hasJackpot = false;
 
   for (const shop of shops) {
@@ -488,13 +573,33 @@ export function foresightSmartLevelSix(m, ps, { reserve = 0, role = 'anchor' } =
         const isT6PairHit = merges && tier >= 6 && m.round >= 10 && upgradePrice <= 11;
         const isDiyT6LateSurplus = !!rec?.diyFor && tier >= 6 && m.round >= 13
           && ps.funds >= upgradePrice + refreshCost + price + 4 + reserve;
-        if (!isDiyT6LateSurplus && !isT6PairHit && !isFocusOrCoreT6 && !isHyperTier5Spike && !(merges && tier >= 5)) continue;
-        if (upgradePrice + refreshCost + price + reserve <= ps.funds) {
+        if (isDiyT6LateSurplus || isT6PairHit || isFocusOrCoreT6 || isHyperTier5Spike || (merges && tier >= 5)) {
+          if (upgradePrice + refreshCost + price + reserve <= ps.funds) {
+            hasJackpot = true;
+            break;
+          }
+        }
+        const hit = scoreForesightSlot(m, ps, gd, slot, {
+          role,
+          focus,
+          ownedCounts,
+          ownedInvestBases,
+          ownedSwire304,
+          engineCtx,
+        });
+        if (hit && hit.score >= 98 && upgradePrice + refreshCost + hit.price + reserve <= ps.funds) {
           hasJackpot = true;
           break;
         }
       } else if (slot.kind === 'item') {
-        const hit = scoreForesightSlot(m, ps, gd, slot, { role, focus, ownedCounts });
+        const hit = scoreForesightSlot(m, ps, gd, slot, {
+          role,
+          focus,
+          ownedCounts,
+          ownedInvestBases,
+          ownedSwire304,
+          engineCtx,
+        });
         if (hit && hit.score >= 104 && upgradePrice + refreshCost + hit.price + reserve <= ps.funds) {
           hasJackpot = true;
           break;

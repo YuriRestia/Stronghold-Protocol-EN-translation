@@ -468,10 +468,15 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   foresightSnipeBudget(maxDepth) {
     return {
-      depth: maxDepth,
+      depth: Math.min(Math.max(0, Math.trunc(maxDepth || 8)), 8),
       highBudget: 8,
       maxSnipes: 2,
     };
+  }
+
+  /** @returns {number} */
+  spendPlanMaxDepth(m, _ps) {
+    return (m?.round ?? 0) >= 7 ? 8 : 4;
   }
 
   scoreForesightExtras(m, ps, gd, _slot, state) {
@@ -528,7 +533,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     return {
       allowed: !denyBeforeCheck,
       denyBeforeCheck,
-      peekDepth: 2,
+      peekDepth: 4,
       allowTier5Spike: r >= 9 && upgradePrice <= 6 && (ps?.funds ?? 0) >= upgradePrice + 8 + reserve,
       maxPaid: 4,
     };
@@ -603,6 +608,39 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       && hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
   }
 
+  /**
+   * True when at least one active deck-counting engine bond on `ps` has crossed its
+   * infinite-unlock threshold (derived strictly from `data/bonds.json` buff keys).
+   * @param {any} m
+   * @param {any} ps
+   * @param {any} [gd]
+   * @returns {boolean}
+   */
+  hasUnlockedEngine(m, ps, gd) {
+    const g = gd || ps?.gd || m?.gd;
+    if (!g || !ps) return false;
+    for (const b of deckCountingBonds(g)) {
+      if (!ps?.bonds?.[b]?.active || isBondBlockedSimple(m, g, b)) continue;
+      const rec = typeof g.bond === 'function' ? g.bond(b) : g.bonds?.[b];
+      const buffs = Array.isArray(rec?.buffs) ? rec.buffs : [];
+      const curLayers = ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0;
+      for (const bf of buffs) {
+        if (bf?.key === 'bond_layer_char_garrison_bonus') {
+          const at = Number(bf.bb?.layer ?? 0) || 0;
+          if (at > 0 && curLayers >= at) return true;
+        } else if (bf?.key === 'bond_multi_layer_char_goods_price_bond_discount') {
+          const layer2 = Number(bf.bb?.layer2 ?? 0) || 0;
+          if (layer2 > 0 && curLayers >= layer2) return true;
+        } else if (bf?.key === 'bond_refresh_shop_next_free') {
+          const baseProb = Number(bf.bb?.baseprob ?? 0) || 0;
+          const perLayer = Number(bf.bb?.prob ?? 0) || 0;
+          if (baseProb + perLayer * curLayers >= 0.33 - 1e-9) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /** @returns {number} */
   maxCycleNetSpend(m, ps, gd) {
     const g = gd || ps?.gd || m?.gd;
@@ -613,28 +651,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
     // Two-regime discipline: once any full infinite unlock is active, preserve rolling cash
     // strictly for cash-neutral/profit units unless cash is overflowing (>= 25g).
-    let unlocked = false;
-    for (const b of deckCountingBonds(g)) {
-      if (!ps?.bonds?.[b]?.active) continue;
-      const rec = typeof g.bond === 'function' ? g.bond(b) : g.bonds?.[b];
-      const buffs = Array.isArray(rec?.buffs) ? rec.buffs : [];
-      const curLayers = ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0;
-      for (const bf of buffs) {
-        if (bf?.key === 'bond_layer_char_garrison_bonus') {
-          const at = Number(bf.bb?.layer ?? 0) || 0;
-          if (at > 0 && curLayers >= at) unlocked = true;
-        } else if (bf?.key === 'bond_multi_layer_char_goods_price_bond_discount') {
-          const layer2 = Number(bf.bb?.layer2 ?? 0) || 0;
-          if (layer2 > 0 && curLayers >= layer2) unlocked = true;
-        } else if (bf?.key === 'bond_refresh_shop_next_free') {
-          const baseProb = Number(bf.bb?.baseprob ?? 0) || 0;
-          const perLayer = Number(bf.bb?.prob ?? 0) || 0;
-          if (baseProb + perLayer * curLayers >= 0.33 - 1e-9) unlocked = true;
-        }
-      }
-      if (unlocked) break;
-    }
-    if (unlocked) {
+    if (this.hasUnlockedEngine(m, ps, g)) {
       return (ps?.funds ?? 0) >= 25 ? 1 : 0;
     }
 
@@ -703,9 +720,10 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
 
   /** @returns {boolean} */
   relaxesPlanHoldForEngine(m, ps) {
+    const gd = ps?.gd || m?.gd;
     return this.isDesignatedEngineSeat(m, ps)
       && (ps?.lp ?? 0) >= 10
-      && hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
+      && this.hasUnlockedEngine(m, ps, gd);
   }
 
   /** @returns {boolean} */

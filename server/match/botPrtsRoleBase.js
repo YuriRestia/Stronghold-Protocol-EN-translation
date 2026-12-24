@@ -339,6 +339,16 @@ export class PrtsRoleBase {
   }
 
   /**
+   * Maximum future-shop depth `prtsSpendPlan` peeks for this role (still bounded by affordable refreshes).
+   * @param {any} _m
+   * @param {any} _ps
+   * @returns {number}
+   */
+  spendPlanMaxDepth(_m, _ps) {
+    return 4;
+  }
+
+  /**
    * Role-specific slot scoring parameters used by `scoreForesightSlot`.
    * @param {any} _m
    * @param {any} _ps

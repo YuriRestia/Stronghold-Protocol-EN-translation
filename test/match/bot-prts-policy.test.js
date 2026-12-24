@@ -253,6 +253,11 @@ test('ANCHOR_POLICY, SUPPORT_POLICY (all 5 overrides), and HYPER_POLICY match ex
   assert.equal(HYPER_POLICY.defersEconBehindCombat(), false);
   assert.equal(HYPER_POLICY.grantWorthEngineBonus({ hasUnblockedEngineBond: true, bonusPoints: 14, pointsPerFund: 3.5 }), 4);
   assert.deepEqual(HYPER_POLICY.foresightSnipeBudget(4), { depth: 4, highBudget: 8, maxSnipes: 2 });
+  assert.deepEqual(HYPER_POLICY.foresightSnipeBudget(8), { depth: 8, highBudget: 8, maxSnipes: 2 });
+  assert.deepEqual(ANCHOR_POLICY.foresightSnipeBudget(8), { depth: 3, highBudget: 6, maxSnipes: 2 });
+  assert.equal(HYPER_POLICY.spendPlanMaxDepth(makeMockMatch({ round: 6 }), ps), 4);
+  assert.equal(HYPER_POLICY.spendPlanMaxDepth(makeMockMatch({ round: 7 }), ps), 8);
+  assert.equal(ANCHOR_POLICY.spendPlanMaxDepth(makeMockMatch({ round: 10 }), ps), 4);
   assert.equal(HYPER_POLICY.scoreForesightExtras(m, ps, gd, null, { isInvestCompletion: true }).minOverrideScore, 118);
   assert.equal(HYPER_POLICY.foresightSmartLevelSixPolicy(m, ps, gd, 6, 0).denyBeforeCheck, true);
   assert.equal(HYPER_POLICY.judgeOrder(m, ps, { hyperJudge: 'signal', anchorsQuiet: () => true }), 'hyper');
