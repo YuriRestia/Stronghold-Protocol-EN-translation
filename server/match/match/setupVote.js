@@ -89,7 +89,7 @@ export class MatchSetupVote {
       // a chosen map / chosen bans stay (Custom Lobby Modifications): only what is still random rerolls
       const chStart = this.customChallenge?.start;
       const setup = setupMatchWaves(this.gd, rng, {
-        stageId: this.lobbyRules?.stage ?? null,
+        stageId: chStart?.stageId ?? this.lobbyRules?.stage ?? null,
         bossId: chStart?.bossId ?? null,
         hiddenBossId: chStart?.hiddenBossId ?? null,
       });

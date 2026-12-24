@@ -245,3 +245,75 @@ test('Match customChallenge: gifted stacks on banned alliance, startShopLevel, f
     h.m.dispose();
   }
 });
+
+test('Match customChallenge: startRound 15 opens teamLp so overtime drains LP, and abandoned runs never count as victory', () => {
+  const checked = validateCustomChallenge({
+    id: 'ch_r15_overtime',
+    name: 'R15 Overtime',
+    start: { difficulty: 'ABYSS', startRound: 15 },
+    endAt: { kind: 'battle', round: 15 },
+    goals: { beatHiddenBoss: true },
+  }, DATA);
+  assert.equal(checked.ok, true);
+
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'ABYSS',
+    fake: true,
+    customChallenge: checked.challenge,
+    seats: [{ seat: 0, playerId: 'p_1', name: 'Tester', isBot: false, connected: true }],
+  });
+  try {
+    h.start();
+    assert.ok(h.drive(() => h.m.phase === 'HIDDEN_CORE'));
+    assert.ok(h.m.teamLp > 0, 'teamLp initialized on direct R15 jump');
+    assert.equal(h.m.hiddenReached, true, 'hiddenReached set on R15 Hidden Core');
+    h.m._applyOvertime(400);
+    assert.ok(h.m.teamLp < h.m.order[0].lpAtFinal, 'overtime drains teamLp at R15');
+    h.m.onLeave('p_1');
+    assert.equal(h.m.outcome?.reason, 'abandoned');
+    assert.equal(h.m.challengeResult?.victory, false, 'abandoned run cannot win');
+    assert.equal(h.m.challengeResult?.checks.find((c) => c.kind === 'abandoned')?.ok, false);
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('Match customChallenge: overrideFunds, banBuy, banSell, and stageId are enforced', () => {
+  const checked = validateCustomChallenge({
+    id: 'ch_econ_bans',
+    name: 'Economy Bans',
+    start: {
+      difficulty: 'NORMAL',
+      startRound: 1,
+      overrideFunds: 7,
+      banBuy: true,
+      banSell: true,
+      stageId: 'act1autochess_m04',
+      giftChess: [{ id: 'chess_char_1_01_a', count: 1 }],
+    },
+    endAt: { kind: 'prep', round: 2 },
+  }, DATA);
+  assert.equal(checked.ok, true, checked.error);
+
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'NORMAL',
+    fake: true,
+    customChallenge: checked.challenge,
+    seats: [{ seat: 0, playerId: 'p_1', name: 'Tester', isBot: false, connected: true }],
+  });
+  try {
+    assert.equal(h.m.stageId, 'act1autochess_m04');
+    h.start();
+    assert.ok(h.drive(() => h.m.phase === 'PREP'));
+    const ps = h.m.order[0];
+    assert.equal(ps.funds, 7, 'overrideFunds sets exact R1 starting funds');
+    assert.equal(h.m.handle('p_1', { t: 'g.buy', slot: 0 }).error, 'CUSTOM_RULES');
+    const gifted = ps.hand.find(Boolean);
+    assert.ok(gifted);
+    assert.equal(h.m.handle('p_1', { t: 'g.sell', uid: gifted.uid }).error, 'CUSTOM_RULES');
+  } finally {
+    h.m.dispose();
+  }
+});

@@ -50,7 +50,8 @@ export function deliverChallengeGifts(m, ps, challenge) {
     if (Array.isArray(m.staticInactiveBonds) && m.staticInactiveBonds.includes(g.bondId)) continue;
     ps.addLayers(g.bondId, g.count, { reason: 'challenge' });
   }
-  if (s.giftFunds > 0) ps.funds += s.giftFunds;
+  if (Number.isInteger(s.overrideFunds) && s.overrideFunds >= 0) ps.funds = s.overrideFunds;
+  else if (s.giftFunds > 0) ps.funds += s.giftFunds;
   ps.checkItemMerges();
   ps.recompute();
 }
@@ -130,14 +131,17 @@ export function evaluateMatchChallenge(m, outcome) {
   const ch = m?.customChallenge;
   if (!ch) return null;
   const ps = m.order.find((p) => !p.isBot) || m.order[0];
-  const alive = !!ps?.alive;
+  const abandoned = outcome?.reason === 'abandoned';
+  const alive = !abandoned && !!ps?.alive && outcome?.reason !== 'eliminated' && outcome?.reason !== 'defeat';
   const bossRound = m.gd?.bossRound ?? 14;
   const hiddenRound = m.gd?.hiddenRound ?? 15;
   const roundsPassed = !alive && ps?.eliminatedRound != null
     ? Math.max(0, ps.eliminatedRound - 1)
-    : outcome?.reason === 'challenge_end' && ch.endAt?.kind === 'prep'
+    : abandoned || outcome?.reason === 'defeat' || outcome?.reason === 'eliminated'
       ? Math.max(0, m.round - 1)
-      : (m.phase === PHASE.PREP ? Math.max(0, m.round - 1) : m.round);
+      : outcome?.reason === 'challenge_end' && ch.endAt?.kind === 'prep'
+        ? Math.max(0, m.round - 1)
+        : (m.phase === PHASE.PREP ? Math.max(0, m.round - 1) : m.round);
 
   const bossCleared = !!(m._challengeBossCleared || m.hiddenReached || (outcome?.victory && roundsPassed >= bossRound));
   const hiddenCleared = !!(outcome?.hiddenCleared || (outcome?.victory && m.hiddenReached && roundsPassed >= hiddenRound));

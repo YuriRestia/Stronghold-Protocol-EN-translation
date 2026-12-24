@@ -1485,6 +1485,12 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 .ced-history li.is-lose { border-left-color: #ef4444; }
 .ced-err { color: #fca5a5; margin: 0; font-size: calc(.125 * var(--t)); }
 .ced-empty { opacity: .65; list-style: none; }
-.settle-ced { margin-top: .1rem; padding: .08rem .12rem; border: 1px solid rgba(255, 255, 255, .18); background: rgba(0, 0, 0, .28); }
-.settle-ced ul { list-style: none; margin: .05rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: .08rem; font-size: calc(.125 * var(--t)); }
+.settle-ced { position: absolute; z-index: 6; padding: .1rem .16rem; border: 1px solid rgba(255, 255, 255, .28); background: rgba(10, 14, 13, .84); color: #eef2f1; font-size: calc(.18 * var(--t)); max-width: 5.4rem; }
+.settle-ced.is-lose { border-color: rgba(239, 68, 68, .75); }
+.settle-ced.is-win { border-color: rgba(34, 197, 94, .75); }
+.settle-ced--self { left: 5.3rem; top: 6.7rem; }
+.settle-ced--team { right: .44rem; top: .28rem; max-width: 6.8rem; }
+.settle-ced ul { list-style: none; margin: .05rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: .08rem; font-size: calc(.16 * var(--t)); }
+.settle-ced li.is-fail { color: #fca5a5; }
+.settle-ced li.is-ok { color: #86efac; }
 @media (max-width: 44rem) { .ced { grid-template-columns: 1fr; height: auto; max-height: 75vh; } .ced-side { border-right: none; border-bottom: 1px solid rgba(255, 255, 255, .14); padding-right: 0; padding-bottom: .1rem; } }

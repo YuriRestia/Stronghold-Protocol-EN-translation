@@ -66,6 +66,10 @@ export function createEmptyChallenge(id = 'ch_1') {
       giftItems: [],
       giftStacks: [],
       giftFunds: 0,
+      overrideFunds: null,
+      banBuy: false,
+      banSell: false,
+      stageId: null,
       forcedDiy: { banTier5: false, banTier6: false, slots: {} },
       forcedLoadouts: {},
     },
@@ -196,6 +200,17 @@ export function validateCustomChallenge(raw, data = null) {
 
   const giftFunds = sRaw.giftFunds == null ? 0 : Number(sRaw.giftFunds);
   if (!intIn(giftFunds, 0, 10000)) return { ok: false, error: `bad giftFunds ${sRaw.giftFunds}` };
+
+  const overrideFunds = sRaw.overrideFunds == null || sRaw.overrideFunds === '' ? null : Number(sRaw.overrideFunds);
+  if (overrideFunds !== null && !intIn(overrideFunds, 0, 10000)) {
+    return { ok: false, error: `bad overrideFunds ${sRaw.overrideFunds}` };
+  }
+  const banBuy = sRaw.banBuy === true;
+  const banSell = sRaw.banSell === true;
+  const stageId = sRaw.stageId == null || sRaw.stageId === '' ? null : String(sRaw.stageId);
+  if (stageId && data?.stages && (!data.stages[stageId] || stageId.includes('escaped'))) {
+    return { ok: false, error: `unknown stageId ${stageId}` };
+  }
 
   const fDiyRaw = sRaw.forcedDiy == null ? {} : sRaw.forcedDiy;
   if (!isObj(fDiyRaw)) return { ok: false, error: 'forcedDiy must be an object' };
@@ -357,6 +372,10 @@ export function validateCustomChallenge(raw, data = null) {
         giftItems: giftItemsRes.list,
         giftStacks: giftStacksRes.list,
         giftFunds,
+        overrideFunds,
+        banBuy,
+        banSell,
+        stageId,
         forcedDiy: { banTier5, banTier6, slots },
         forcedLoadouts,
       },
@@ -407,7 +426,9 @@ export function evaluateCustomChallenge(challenge, snap) {
   const bossSeconds = Number.isFinite(snap?.bossSeconds) ? snap.bossSeconds : null;
   const hiddenBossSeconds = Number.isFinite(snap?.hiddenBossSeconds) ? snap.hiddenBossSeconds : null;
 
-  const endReached = alive && (endAt.kind === 'prep' ? highestPrep >= endAt.round : roundsPassed >= endAt.round);
+  const endReached = snap?.endedReason !== 'abandoned' && alive
+    && (endAt.kind === 'prep' ? highestPrep >= endAt.round : roundsPassed >= endAt.round);
+  const abandoned = snap?.endedReason === 'abandoned';
 
   for (const s of g.stacks || []) {
     const actual = Number(layers[s.bondId]) || 0;
@@ -458,11 +479,15 @@ export function evaluateCustomChallenge(challenge, snap) {
     checks.push({ kind: 'minItemCopies', id: c.id, target: c.count, actual, ok: actual >= c.count });
   }
 
-  if (!checks.length) {
+  if (abandoned) {
+    checks.push({ kind: 'abandoned', target: false, actual: true, ok: false });
+  } else if (!endReached && !checks.some((c) => !c.ok)) {
+    checks.push({ kind: 'surviveToEnd', target: endAt, actual: { alive, highestPrep, roundsPassed }, ok: false });
+  } else if (!checks.length) {
     checks.push({ kind: 'surviveToEnd', target: endAt, actual: { alive, highestPrep, roundsPassed }, ok: endReached });
   }
 
-  const victory = alive && endReached && checks.every((c) => c.ok);
+  const victory = !abandoned && alive && endReached && checks.every((c) => c.ok);
   return {
     victory,
     checks,

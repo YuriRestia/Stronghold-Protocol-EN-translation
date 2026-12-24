@@ -564,7 +564,7 @@ export class Match {
     // per-match setup (DESIGN §6.5)
     const chStart = this.customChallenge?.start;
     const setup = setupMatchWaves(this.gd, this.rngSetup, {
-      stageId: this.lobbyRules.stage,
+      stageId: chStart?.stageId ?? this.lobbyRules.stage,
       bossId: chStart?.bossId ?? null,
       hiddenBossId: chStart?.hiddenBossId ?? null,
     });

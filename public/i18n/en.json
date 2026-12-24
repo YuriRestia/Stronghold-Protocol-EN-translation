@@ -3230,5 +3230,12 @@
   "调度中心等级 ≤ {n}": "Shop Tier ≤ {n}",
   "累计获得干员份数目标…": "Operator lifetime copies goal…",
   "累计获得装备份数目标…": "Item lifetime copies goal…",
-  "累计获得 {name} ≥ {n} 份": "Lifetime {name} copies ≥ {n}"
+  "累计获得 {name} ≥ {n} 份": "Lifetime {name} copies ≥ {n}",
+  "中途退出挑战": "Abandoned challenge",
+  "未击败": "not defeated",
+  "止步第 {r} 回合": "stopped at R{r}",
+  "强制战场": "Forced Stage",
+  "覆盖首回合资金 (:= X)": "Override R1 Funds (:= X)",
+  "禁止购买": "Ban Buying",
+  "禁止出售": "Ban Selling"
 }

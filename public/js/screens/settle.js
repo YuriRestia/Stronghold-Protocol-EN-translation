@@ -438,6 +438,14 @@ function Medal({ m, i }) {
 }
 
 /** The 测试 mark of a match of the 「测试」 mode (0.3.1, DESIGN §34.8) with its command count, as on the detail view. */
+function ChallengeResultCard({ cr, gd, cls }) {
+  if (!cr) return null;
+  return html`<div class=${cx('settle-ced', cr.victory ? 'is-win' : 'is-lose', cls)} data-testid="settle-custom-challenge">
+    <b>${cr.name || cr.id}: ${cr.victory ? t('挑战成功') : t('挑战失败')}</b>
+    <ul>${(cr.checks || []).map((ck, i) => html`<li key=${i} class=${ck.ok ? 'is-ok' : 'is-fail'}>${ck.ok ? '✓' : '✗'} ${formatGoalCheck(ck, gd?.raw?.bonds, gd?.raw, { withActual: true })}</li>`)}</ul>
+  </div>`;
+}
+
 function SettleTestMark({ res }) {
   if (res?.test !== true) return null;
   return html`<span class="settle__test" data-testid="settle-test"><${TestMark} /> ${t('测试对局')}${Number.isInteger(res.testActions) ? html` · ${t('测试指令 {n} 次', { n: res.testActions })}` : null}</span>`;
@@ -501,6 +509,7 @@ function SelfPage({ r, res, raw, self, gd, prog, content, onNext, version = null
         <div class="sops__row sops__row--2">${slots.slice(5).map((u, i) => html`<${OpCard} key=${i} u=${u} gd=${gd} ownerId=${self.playerId} i=${i + 5} />`)}</div>
       </div>
       <${BondBar} bonds=${self.bonds} gd=${gd} />
+      <${ChallengeResultCard} cr=${res?.challengeResult} gd=${gd} cls="settle-ced--self" />
       ${alt ? html`<a class="result__credit" href=${ALT_ART_SOURCE} target="_blank" rel="noopener noreferrer">${t('鸣谢：{name}，匿名委托', { name: ALT_ART_ARTIST })}</a>` : null}
       <div class="settle__barbg" aria-hidden="true"><${Sprite} k="settle/bottom_bg" /></div>
       ${Array.isArray(milestones) && milestones.length ? html`<${LevelStrip} prog=${prog} milestones=${milestones} />` : null}
@@ -684,10 +693,7 @@ function TeamPage({ r, res, gd, myId, at: when, content, backLabel, onBack, onDe
         <${SettleTitle} as="b" class="steam__title">${r.victory ? t('模拟完成') : t('模拟中断')}</${SettleTitle}>
       </div>
       <div class="steam__rounds"><span>${t('同盟通过回合')}</span><b class="num">${rounds}</b></div>
-      ${res?.challengeResult ? html`<div class="settle-ced" data-testid="settle-custom-challenge">
-        <b>${res.challengeResult.name || res.challengeResult.id}: ${res.challengeResult.victory ? t('挑战成功') : t('挑战失败')}</b>
-        <ul>${(res.challengeResult.checks || []).map((ck, i) => html`<li key=${i}>${ck.ok ? '✓' : '✗'} ${formatGoalCheck(ck, gd?.raw?.bonds)}</li>`)}</ul>
-      </div>` : null}
+      <${ChallengeResultCard} cr=${res?.challengeResult} gd=${gd} cls="settle-ced--team" />
       <div class="steam__when">
         <span class="steam__row"><${Sprite} k="settle/date_time_bg" class="steam__rowbg" /><${Sprite} k="settle/time_icon" class="steam__ico" />${fmtDuration(r.durationMs)}</span>
         <span class="steam__row"><${Sprite} k="settle/date_time_bg" class="steam__rowbg" /><${Sprite} k="settle/date_icon" class="steam__ico" />${fmtDate(when)}</span>

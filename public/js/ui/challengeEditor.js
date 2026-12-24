@@ -59,12 +59,24 @@ const GOAL_LABEL = {
     const nm = it?.[c.id]?.name || c.id;
     return t('累计获得 {name} ≥ {n} 份', { name: `${nm}${it?.[c.id]?.isGolden ? ' ★' : ''}`, n: c.target });
   },
+  abandoned: () => t('中途退出挑战'),
   surviveToEnd: () => t('存活至挑战结束'),
 };
 
-export function formatGoalCheck(check, bonds, gameData = null) {
+export function formatGoalCheck(check, bonds, gameData = null, { withActual = false } = {}) {
   const fn = GOAL_LABEL[check?.kind];
-  return fn ? fn(check, bonds, gameData) : String(check?.kind || '');
+  const base = fn ? fn(check, bonds, gameData) : String(check?.kind || '');
+  if (!withActual || check?.ok) return base;
+  if (check.kind === 'bossMaxSeconds' || check.kind === 'hiddenBossMaxSeconds') {
+    return `${base} (${check.actual != null ? `${check.actual}s` : t('未击败')})`;
+  }
+  if (check.kind === 'surviveToEnd') {
+    return `${base} (${t('止步第 {r} 回合', { r: check.actual?.roundsPassed ?? 0 })})`;
+  }
+  if (['stacks', 'minFundsGenerated', 'minManualRefreshes', 'minOperatorPurchases', 'minShopLevel', 'maxShopLevel', 'maxLeaks', 'minOperatorCopies', 'minItemCopies', 'surviveToPrepRound'].includes(check.kind)) {
+    return `${base} (${check.actual ?? 0})`;
+  }
+  return base;
 }
 
 function chessDisplayName(id, gameData, forcedSlots) {
@@ -112,7 +124,7 @@ export function ChallengeEditorModal({ open, onClose }) {
   useEffect(() => {
     if (!open) return;
     setStore(loadCustomChallengeStore());
-    Promise.all(['chess', 'items', 'bonds', 'bosses', 'backups', 'bands'].map((k) => loadData(k)))
+    Promise.all(['chess', 'items', 'bonds', 'bosses', 'backups', 'bands', 'stages'].map((k) => loadData(k)))
       .then(() => setReady(true))
       .catch(() => setReady(true));
   }, [open]);
@@ -124,6 +136,7 @@ export function ChallengeEditorModal({ open, onClose }) {
     bosses: data.get('bosses') || {},
     backups: data.get('backups') || {},
     bands: data.get('bands') || {},
+    stages: data.get('stages') || {},
   } : null), [ready]);
 
   const selected = useMemo(
@@ -146,6 +159,9 @@ export function ChallengeEditorModal({ open, onClose }) {
     .sort((a, b) => byName(a[1].name || a[0], b[1].name || b[0])), [gameData]);
   const hiddenBosses = useMemo(() => Object.entries(gameData?.bosses || {})
     .filter(([, b]) => b && b.hidden)
+    .sort((a, b) => byName(a[1].name || a[0], b[1].name || b[0])), [gameData]);
+  const stageList = useMemo(() => Object.entries(gameData?.stages || {})
+    .filter(([id, st]) => st && !id.includes('escaped'))
     .sort((a, b) => byName(a[1].name || a[0], b[1].name || b[0])), [gameData]);
 
   const [kitted, setKitted] = useState(() => loadoutStore.get().diyKitted);
@@ -427,6 +443,12 @@ export function ChallengeEditorModal({ open, onClose }) {
                   ${bandList.map(([id, b]) => html`<option key=${id} value=${id}>${b.name || id} (${id})</option>`)}
                 </select>
               </label>
+              <label>${t('强制战场')}
+                <select value=${selected.start.stageId || ''} onChange=${(e) => updateSelected((c) => { c.start.stageId = e.target.value || null; return c; })}>
+                  <option value="">${t('随机')}</option>
+                  ${stageList.map(([id, st]) => html`<option key=${id} value=${id}>${st.name || id} (${id})</option>`)}
+                </select>
+              </label>
               <label>${t('最终领袖')}
                 <select value=${selected.start.bossId || ''} onChange=${(e) => updateSelected((c) => { c.start.bossId = e.target.value || null; return c; })}>
                   <option value="">${t('随机')}</option>
@@ -443,6 +465,17 @@ export function ChallengeEditorModal({ open, onClose }) {
                 <input type="number" min="0" max="10000" value=${selected.start.giftFunds}
                   onInput=${(e) => updateSelected((c) => { c.start.giftFunds = Math.max(0, Math.min(10000, Number(e.target.value) || 0)); return c; })} />
               </label>
+              <label>${t('覆盖首回合资金 (:= X)')}
+                <input type="number" min="0" max="10000" placeholder="—" value=${selected.start.overrideFunds ?? ''}
+                  onInput=${(e) => updateSelected((c) => { c.start.overrideFunds = e.target.value === '' ? null : Math.max(0, Math.min(10000, Number(e.target.value) || 0)); return c; })} />
+              </label>
+            </div>
+
+            <div class="ced-row">
+              <label><input type="checkbox" checked=${selected.start.banBuy === true}
+                onChange=${(e) => updateSelected((c) => { c.start.banBuy = e.target.checked; return c; })} /> ${t('禁止购买')}</label>
+              <label><input type="checkbox" checked=${selected.start.banSell === true}
+                onChange=${(e) => updateSelected((c) => { c.start.banSell = e.target.checked; return c; })} /> ${t('禁止出售')}</label>
             </div>
 
             <div class="ced-sec">
