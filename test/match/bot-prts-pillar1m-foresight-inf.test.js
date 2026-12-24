@@ -5,19 +5,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsChooseLineup, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
-import { naturalInfiniteSteps, scoreCycleShopSlot } from '../../server/match/botPrtsEngine.js';
-import { prtsFinishLayout, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
+import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
+import { applyHyperMultiplierRig, prtsFinishLayout, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
 import {
   ASTGENNE_BASE,
+  CIVILIGHT_BASE,
   closingUnlockGap,
   DUSK_BASE,
   effectivePrtsRole,
   HYPER_WARM_MIN_LP,
+  investorKeepUids,
   isHyperFarmingActive,
   MOUNTAIN_BASE,
   SARIA_BASE,
+  SWIRE_ALTER_BASE,
 } from '../../server/match/botPrtsRoles.js';
 import { classifyEngineRole, converterTargetBonds } from '../../server/match/botPrtsTraits.js';
 import { frontOf } from '../../server/sim/dir.js';
@@ -923,6 +926,166 @@ test('Pillar 1-m v6: prtsPrepareTwoPicks falls back from hyper pick when leak wo
     assert.equal(pickedIdx, 1, 'must fall back to anchor pick when hyper pick leaks below HYPER_WARM_MIN_LP');
     assert.equal(ps._prtsAnchorFallback, true, 'must flag _prtsAnchorFallback to skip unrehearsed rig swaps');
     assert.ok(15 - 8 < HYPER_WARM_MIN_LP);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v7: boss/hidden rounds keep non-combat infinite, investorKeepUids, and 2x Saria converter rig (skip Civilight)', () => {
+  const { m, gd, ps } = makeHyper(105, { round: gdRoundDefault(14), lp: 15, funds: 12, level: 6 });
+  try {
+    const policy = new PrtsHyperPolicy();
+    setInvest(m, ps, 110);
+    const astId = gd.goldenIdOf(ASTGENNE_BASE);
+    const meleeTiles = new Set(legalTiles(ps.deployMap(), 'melee').map(([r, c]) => tileKey(r, c)));
+    const rangedTiles = legalTiles(ps.deployMap(), 'ranged');
+    const astTile = rangedTiles.find(([r, c]) => {
+      const adj = [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]]
+        .filter(([nr, nc]) => meleeTiles.has(tileKey(nr, nc)));
+      return adj.length >= 2;
+    }) || legalTileFor(m, ps, astId);
+    const ast = give(m, ps, astId, 'board', astTile);
+    const s1 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const s2 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const civ = give(m, ps, CIVILIGHT_BASE, 'board', legalTileFor(m, ps, CIVILIGHT_BASE));
+    const ex = give(m, ps, 'chess_char_5_01_a', 'board', legalTileFor(m, ps, 'chess_char_5_01_a'));
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 20 };
+
+    const bossRound = gd.bossRound ?? 14;
+    const hiddenRound = gd.hiddenRound ?? 15;
+    for (const r of [bossRound, hiddenRound]) {
+      m.round = r;
+      assert.equal(isHyperFarmingActive(m, ps, 'hyper'), false, `combat farming stays off on R${r}`);
+      assert.equal(policy.isHyperPrepEndRigActive(m, ps), true, `prepEnd rig stays active on R${r}`);
+      assert.equal(shouldRunNaturalInfinite(m, ps), true, `natural infinite stays active on R${r}`);
+      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, `unlocked cash-out floor is 12g on R${r}`);
+      assert.ok(investorKeepUids(m, ps).size >= 3, `active investor members stay locked on R${r}`);
+    }
+
+    // Check R15 rig: Civilight is skipped, both Sarias pair adjacent facing golden *Astgenne.
+    m.round = hiddenRound;
+    m.wave = null;
+    const civBefore = ps.find(civ.uid)?.key;
+    const civDirBefore = ps.find(civ.uid)?.piece?.dir;
+    const exBefore = ps.find(ex.uid)?.key;
+    const paired = applyHyperMultiplierRig(m, ps);
+    assert.ok(paired >= 2, `expected 2x Saria paired on R15, got ${paired}`);
+    const astLoc = ps.find(ast.uid);
+    const [ar, ac] = parseKey(astLoc.key);
+    for (const sar of [s1, s2]) {
+      const sLoc = ps.find(sar.uid);
+      const [sr, sc] = parseKey(sLoc.key);
+      const [fr, fc] = frontOf(sr, sc, sLoc.piece?.dir || 'RIGHT');
+      assert.equal(fr === ar && fc === ac, true, `Saria uid=${sar.uid} must face golden *Astgenne on R15`);
+    }
+    assert.equal(ps.find(civ.uid)?.key, civBefore, 'Civilight must not be moved on R15');
+    assert.equal(ps.find(civ.uid)?.piece?.dir, civDirBefore, 'Civilight must not be rotated on R15');
+    assert.equal(ps.find(ex.uid)?.key, exBefore, 'Executor Alter must not be displaced for Civilight on R15');
+
+    // prtsFinishLayout on R15 also invokes applyHyperMultiplierRig cleanly.
+    ps.funds = 0;
+    prtsFinishLayout(m, ps);
+    assert.equal(ps.find(ast.uid)?.area, 'board');
+  } finally {
+    m.dispose();
+  }
+});
+
+function gdRoundDefault(r) {
+  return r;
+}
+
+test('Pillar 1-m v7: pre-unlock inv=40 with Mountain allows -1g cycling and lineup keeps retrigger engine', () => {
+  const { m, gd, ps } = makeHyper(106, { round: 11, lp: 15, funds: 5, level: 5 });
+  try {
+    setInvest(m, ps, 40);
+    const t1Id = 'chess_char_1_01_a';
+    const price = gd.chessPrice(t1Id);
+    const slot = { kind: 'chess', id: t1Id, price, basePrice: price, sold: false, frozen: false };
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 2, 0, false, 0) > 0, 'pre-unlock inv=40 with Mountain at funds=5 must allow 2g ramp buy');
+    ps.funds = 4;
+    assert.equal(scoreCycleShopSlot(m, ps, gd, slot, 2, 0, false, 0), -1, 'funds=4 cushion still blocks -1g ramp buy');
+
+    // Retrigger engine (*Suzuran + *Swire Alter) stays fielded in prtsChooseLineup when roster exceeds deployCap.
+    ps.lp = 18;
+    const suzu = give(m, ps, gd.goldenIdOf('chess_char_5_10_a'), 'hand'); // *Suzuran
+    const swire = give(m, ps, gd.goldenIdOf(SWIRE_ALTER_BASE), 'hand'); // *Swire Alter
+    for (const id of ['chess_char_6_01_a', 'chess_char_6_02_a', 'chess_char_6_03_a', 'chess_char_6_04_a', 'chess_char_6_06_a', 'chess_char_6_08_a']) {
+      give(m, ps, id, 'hand');
+    }
+    assert.ok(ps.allChess().length > ps.deployCap, 'test roster must exceed deployCap so lineup benches extras');
+    ps.recompute();
+    ps.layers.investShip = 40;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 40 };
+    prtsEngineSync(m, ps);
+    const chosen = prtsChooseLineup(m, ps, buildContext(m, ps));
+    const uids = new Set(chosen.set.map((p) => p.uid));
+    assert.ok(uids.has(swire.uid), 'prtsChooseLineup must keep active retrigger target (*Swire Alter) on board');
+    assert.ok(uids.has(suzu.uid), 'prtsChooseLineup must keep active retrigger operator (*Suzuran) on board');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v7: allowLevelSix guards visiShip>=150 without Investor while allowing invL>=100', () => {
+  const { m, ps } = makeHyper(107, { round: 12, lp: 12, funds: 16, level: 5 });
+  try {
+    const policy = new PrtsHyperPolicy();
+    ps.layers.visiShip = 170;
+    ps.bonds.visiShip = { count: 3, active: true, tier: 2, layers: 170 };
+
+    const holdRes = policy.allowLevelSix(m, ps, {
+      r: 12,
+      bossRound: 14,
+      price: 8,
+      reserve: 0,
+      visiL: 170,
+      invL: 0,
+      investActive: false,
+      investMissing: false,
+    });
+    assert.equal(holdRes.allowFastL6, false, 'visiShip>=150 without Investor should not drain cash to L6 at price+8');
+
+    const cheapRes = policy.allowLevelSix(m, ps, {
+      r: 12,
+      bossRound: 14,
+      price: 4,
+      reserve: 0,
+      visiL: 170,
+      invL: 0,
+      investActive: false,
+      investMissing: false,
+    });
+    assert.equal(cheapRes.allowFastL6, true, 'cheap L6 upgrade (<=4g) allowed at funds>=price+6');
+
+    ps.funds = 26;
+    const richRes = policy.allowLevelSix(m, ps, {
+      r: 12,
+      bossRound: 14,
+      price: 8,
+      reserve: 0,
+      visiL: 170,
+      invL: 0,
+      investActive: false,
+      investMissing: false,
+    });
+    assert.equal(richRes.allowFastL6, true, 'overflow funds>=price+18 allow L6 for visiOnlyNoInv');
+
+    ps.funds = 16;
+    const invRes = policy.allowLevelSix(m, ps, {
+      r: 12,
+      bossRound: 14,
+      price: 8,
+      reserve: 0,
+      visiL: 170,
+      invL: 110,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(invRes.allowFastL6, true, 'invL>=100 keeps normal L6 upgrade rule');
   } finally {
     m.dispose();
   }

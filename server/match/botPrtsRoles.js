@@ -611,6 +611,30 @@ export function prtsAutoHyperSlots({ prts = 0, humans = 0, hyperHumans = 0, carr
 }
 
 /**
+ * Public-state engine tier of a seat for team role ranking: 2 unlocked, 1 warm milestone, 0 otherwise.
+ * Reads only alive status, active bonds, layers, and match bans so every seat's Worker agrees.
+ */
+function seatEngineTier(m, p, gd) {
+  if (!p || p.alive === false || !gd) return 0;
+  if (hasUnlockedEngine(m, p, gd)) return 2;
+  if (hasWarmEngineMilestone(gd, p)) return 1;
+  return 0;
+}
+
+/**
+ * Sum of active, unblocked deck-counting engine layers on an alive seat (tie-breaker for team role ranking).
+ */
+function seatEngineLayers(m, p, gd) {
+  if (!p || p.alive === false || !gd) return 0;
+  let sum = 0;
+  for (const b of deckCountingBonds(gd)) {
+    if (!p.bonds?.[b]?.active || isBondBlockedSimple(m, gd, b)) continue;
+    sum += Number(p.layers?.[b] ?? p.bonds?.[b]?.layers ?? 0) || 0;
+  }
+  return sum;
+}
+
+/**
  * The team role of every alive seat the AI plays: Map(seat -> 'hyper' | 'anchor' | 'support'). Touch seats are
  * 'support'; the other PRTS seats are ranked by the hyper affinity of the strategy they hold, then by how well its own
  * alliances fit a hyper focus, then by the lower seat, and the first N of them play hyper: in the auto mode (the
@@ -645,27 +669,38 @@ export function prtsTeamRoles(m, gd = m?.gd, { bandFactor = null } = {}) {
   const viable = !!gd
     && PRIMARY_ENGINE_BONDS.some((b) => !isBondBlockedSimple(m, gd, b));
   if (!viable) return roles;
-  const hyperHumans = humans.filter((p) => isHyperLeaningBand(gd, p.bandId)).length;
+  const hyperHumans = humans.filter((p) => seatEngineTier(m, p, gd) > 0 || isHyperLeaningBand(gd, p.bandId)).length;
   const ranked = candidates
     .map((p) => ({
       p,
+      engTier: aliveSet.has(p) ? seatEngineTier(m, p, gd) : 0,
+      engLayers: aliveSet.has(p) ? seatEngineLayers(m, p, gd) : 0,
       affinity: bandHyperAffinity(gd, p.bandId) * (bandFactor && p.bandId ? bandFactor(p.bandId) : 1),
       fit: bandFocusFit(gd, p.bandId),
       seat: seatOf(p),
     }))
-    .sort((a, b) => (b.affinity - a.affinity) || (b.fit - a.fit) || (a.seat - b.seat));
+    .sort((a, b) => (b.engTier - a.engTier)
+      || (b.engLayers - a.engLayers)
+      || (b.affinity - a.affinity)
+      || (b.fit - a.fit)
+      || (a.seat - b.seat));
   const mode = prtsHyperMode(m);
   const team = { prts: ai.length, humans: humans.length, hyperHumans };
   const wanted = mode === 'auto'
     ? prtsAutoHyperSlots({
       ...team,
-      carry: ranked.filter((x) => x.p.bandId && x.affinity >= CARRY_SUITED_AFFINITY).length,
+      carry: ranked.filter((x) => x.engTier > 0 || (x.p.bandId && x.affinity >= CARRY_SUITED_AFFINITY)).length,
     })
     : prtsHyperSlots({ ...team, target: mode });
   const slots = Math.min(candidates.length, wanted);
   for (let i = 0; i < slots; i++) {
     if (aliveSet.has(ranked[i].p)) {
       roles.set(ranked[i].p, 'hyper');
+    }
+  }
+  for (const x of ranked) {
+    if (aliveSet.has(x.p) && x.engTier > 0) {
+      roles.set(x.p, 'hyper');
     }
   }
   return roles;
@@ -874,7 +909,11 @@ export function investorKeepUids(m, ps, role = designatedPrtsRole(m, ps)) {
   const keep = new Set();
   if (!isInvestorHyperSeat(m, ps, role)) return keep;
   const gd = gdFor(m, ps);
-  if (!beforeBossRound(m, gd)) return keep;
+  const lastRound = gd.hiddenRound ?? gd.bossRound ?? 15;
+  const activeBossKeep = !beforeBossRound(m, gd)
+    && (m.round ?? 0) <= lastRound
+    && !!ps.bonds?.[INVESTOR_BOND]?.active;
+  if (!beforeBossRound(m, gd) && !activeBossKeep) return keep;
   const need = gd.bond(INVESTOR_BOND)?.thresholds?.[0] ?? 3;
   const members = ps.allChess()
     .filter((p) => p?.kind === 'chess' && isInvestorMemberId(gd, p.id))
@@ -935,7 +974,11 @@ export function engineKeepUids(m, ps) {
   const st = ps?.botStrategyState?.prts?.engineKeep;
   if (!st || !Array.isArray(st.uids)) return keep;
   const gd = gdFor(m, ps);
-  if (!beforeBossRound(m, gd)) return keep;
+  const lastRound = gd.hiddenRound ?? gd.bossRound ?? 15;
+  const activeBossKeep = !beforeBossRound(m, gd)
+    && (m.round ?? 0) <= lastRound
+    && !!ps.bonds?.[INVESTOR_BOND]?.active;
+  if (!beforeBossRound(m, gd) && !activeBossKeep) return keep;
   const owned = new Set(ps.allChess().map((p) => p.uid));
   for (const uid of st.uids) {
     if (owned.has(uid)) keep.add(uid);

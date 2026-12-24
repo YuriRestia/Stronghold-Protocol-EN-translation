@@ -459,3 +459,26 @@ test('Slice 5c: at R8+ a dead designated Hyper keeps occupying its slot instead 
     h.m.dispose();
   }
 });
+
+test('Pillar 1-m v7: seat with live warm engine outranks cold higher-affinity bands and all seats agree', () => {
+  const h = teamMatch([], { hypers: 2 });
+  try {
+    setBands(h, ['band_amedic', 'band_lisa', 'band_mlyss', 'band_justin']);
+    h.m.round = 9;
+    const s3 = h.m.order[3];
+    s3.layers.visiShip = 121;
+    s3.layers.investShip = 30;
+    s3.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 121 };
+    s3.bonds.investShip = { count: 3, active: true, tier: 1, layers: 30 };
+
+    const refMap = prtsRoles.prtsTeamRoles(h.m, h.m.gd);
+    assert.equal(refMap.get(s3), 'hyper', 'warm+active engine seat must be designated hyper despite lower band affinity');
+    assert.equal(refMap.get(h.m.order[0]), 'support', 'Touch stays support');
+
+    for (const seat of h.m.order) {
+      assert.equal(prtsRoleOf(h.m, seat), refMap.get(seat), `seat ${seat.seat} agrees with public team role map`);
+    }
+  } finally {
+    h.m.dispose();
+  }
+});

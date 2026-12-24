@@ -141,6 +141,14 @@ export class PrtsRoleBase {
   }
 
   /**
+   * True while the seat may run non-combat prepEnd multiplier rigs (including boss/hidden rounds).
+   * @returns {boolean}
+   */
+  isHyperPrepEndRigActive(_m, _ps, _ctx) {
+    return false;
+  }
+
+  /**
    * True when the seat is assembling/capping under the unbanned Investor engine curve.
    * @param {any} _m
    * @param {any} _ps

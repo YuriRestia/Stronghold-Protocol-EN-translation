@@ -32,6 +32,7 @@ import {
 import {
   bestZeroTouchSustainPiece,
   buildContext,
+  naturalInfinitePass,
   prtsAfterTapeSteps,
   prtsChooseLineup,
   prtsFillBuySteps,
@@ -47,6 +48,7 @@ import {
   protectPrtsBenchDiy,
   protectPrtsEnginePieces,
 } from './botPrtsEconomy.js';
+import { shouldRunNaturalInfinite } from './botPrtsEngine.js';
 import { planPrtsPrep, replayPrtsTapeSteps } from './botPrtsPlanner.js';
 import {
   beginHook,
@@ -535,6 +537,18 @@ export const PRTS_ECONOMY = defineTactic({
         protectPrtsBenchDiy(m, ps);
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+          if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
+            const infGen = naturalInfinitePass(m, ps, {
+              role: roleOf(ctx),
+              reserve: 0,
+              useForesight: ctx.params?.foresight !== false,
+              maxActions: 240,
+              hold: null,
+            });
+            while (!infGen.next().done) {
+              // Drain synchronous hidden-round infinite spin before final gear hunt.
+            }
+          }
           const st = prtsState(ps);
           emitPrtsTrace(m, ps, {
             stage: 'BOSS_PREP',
@@ -592,6 +606,17 @@ function* prtsMainPassSteps(ctx, opts) {
   }
 
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+    if (shouldRunNaturalInfinite(m, ps)) {
+      useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+      prtsTakeOffers(m, ps);
+      yield* naturalInfinitePass(m, ps, {
+        role,
+        reserve: 0,
+        useForesight,
+        maxActions: 520,
+        hold: null,
+      });
+    }
     traceWhy(ctx, 'hiddenCore');
     return yield* hiddenCoreBuySteps(m, ps, gd, { useForesight });
   }

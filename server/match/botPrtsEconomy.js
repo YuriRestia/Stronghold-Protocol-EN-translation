@@ -125,6 +125,7 @@ import {
 import { nnueScoreBoard, nnueUnitPrior } from './botPrtsNnue.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { prtsProbeBuyPick } from './botPrtsProbe.js';
+import { prtsEngineState } from './botPrtsRetrigger.js';
 import { prtsTraceOf, pushPrtsTrace, traceNum, tracePiece } from './botPrtsTrace.js';
 import {
   ANSWERED_AT,
@@ -1086,7 +1087,7 @@ function computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGo
   return isDupNonGolden ? val * 0.6 : val;
 }
 
-function buildHyperEngineFieldInfo(gd, pieces, ps = null, bonds = null, round = 0) {
+function buildHyperEngineFieldInfo(gd, pieces, ps = null, bonds = null, round = 0, { bossPrepEndOnly = false } = {}) {
   const table = retriggerTable(gd);
   const retriggerBases = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
   const prepStartTriggerBases = new Set(
@@ -1106,11 +1107,14 @@ function buildHyperEngineFieldInfo(gd, pieces, ps = null, bonds = null, round = 
   for (const p of pieces) {
     if (!p || p.kind !== 'chess') continue;
     const base = gd.baseIdOf(p.id);
-    if (obtainBases.has(base)) hasObtain = true;
-    if (prepStartTriggerBases.has(base)) hasPrepStartTrigger = true;
+    if (!bossPrepEndOnly) {
+      if (obtainBases.has(base)) hasObtain = true;
+      if (prepStartTriggerBases.has(base)) hasPrepStartTrigger = true;
+    }
     const rec = typeof gd.chess === 'function' ? gd.chess(p.id) : null;
     if (
-      rec
+      !bossPrepEndOnly
+      && rec
       && !retriggerBases.has(base)
       && traitsOf(gd, rec).some((t) => t.event === 'prepStart' && t.kind !== 'none' && t.rule !== 'copyFront')
     ) {
@@ -1125,7 +1129,8 @@ function buildHyperEngineFieldInfo(gd, pieces, ps = null, bonds = null, round = 
       if (!bonds) hasInBoardPrepEndPrinter = true;
     }
     if (
-      rec
+      !bossPrepEndOnly
+      && rec
       && traitsOf(gd, rec).some(
         (t) => t.kind === 'stacks'
           && t.event === 'prepEnd'
@@ -1155,11 +1160,32 @@ function buildHyperEngineFieldInfo(gd, pieces, ps = null, bonds = null, round = 
   };
 }
 
-function hyperEnginePieceBonus(gd, ps, piece, info, bonds = null, round = 0, { isDupNonGolden = false } = {}) {
+function hyperEnginePieceBonus(
+  gd,
+  ps,
+  piece,
+  info,
+  bonds = null,
+  round = 0,
+  { isDupNonGolden = false, bossPrepEndOnly = false, engineTargetUid = null } = {},
+) {
   const rec = typeof gd.chess === 'function' ? gd.chess(piece.id) : null;
   if (!rec) return 0;
   let bonus = 0;
   const tag = classifyEngineRole(gd, rec);
+  const base = gd.baseIdOf(piece.id);
+  if (bossPrepEndOnly) {
+    if (tag.isConverter) {
+      bonus += computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGolden);
+    }
+    if (info.copyEndBases.has(base) && info.hasInBoardPrepEndPrinter) {
+      bonus += 90 + Math.min(120, (info.bestPrepEndCopyBonus || 0) * 0.4);
+    }
+    return bonus;
+  }
+  if (engineTargetUid != null && piece.uid === engineTargetUid) {
+    bonus += 90;
+  }
   const isUnreachedPrinter = traitsOf(gd, rec).some(
     (t) => t.kind === 'stacks'
       && t.event === 'prepEnd'
@@ -1182,7 +1208,6 @@ function hyperEnginePieceBonus(gd, ps, piece, info, bonds = null, round = 0, { i
   if (tag.isConverter) {
     bonus += computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGolden);
   }
-  const base = gd.baseIdOf(piece.id);
   if (info.copyEndBases.has(base) && info.hasInBoardPrepEndPrinter) {
     bonus += 90;
   } else if (
@@ -1247,7 +1272,12 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     if (!b.tier) continue;
 
     v += b.tier * (bond.isCore ? 34 : 16) * (offPlanActive && !chosen ? SPLASH_LINEUP_TIER_SCALE : 1);
-    v += Math.min(400, (b.layers || 0) * (isBoss ? 0.90 : 0.45));
+    if (isBoss) {
+      const lyr = b.layers || 0;
+      v += Math.min(400, lyr * 0.90) + Math.max(0, lyr - 444) * 0.45;
+    } else {
+      v += Math.min(400, (b.layers || 0) * 0.45);
+    }
     if (id === ctx.focus) v += 14;
     if (bond.isCore && b.tier >= 2) {
       const lyr = b.layers || 0;
@@ -1370,19 +1400,35 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
     }
   }
 
+  const bossPrepEndRig = !ignoreHyperRig
+    && m.round >= gd.bossRound
+    && prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperPrepEndRigActive(m, ps);
   if (
     !ignoreHyperRig
     && m.round < gd.bossRound
     && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps)
   ) {
     const info = buildHyperEngineFieldInfo(gd, set, ps, bonds, m.round);
+    const engSt = prtsEngineState(m, ps, ctx);
+    const engineTargetUid = engSt.active && !engSt.lpDanger ? (engSt.engine?.uid ?? null) : null;
     const seenConvBases = new Set();
     for (const p of set) {
       const rec = gd.chess(p.id);
       const base = gd.baseIdOf(p.id);
       const isConv = !!rec && classifyEngineRole(gd, rec).isConverter;
       const isDupNonGolden = isConv && !gd.isGolden(p.id) && seenConvBases.has(base);
-      genericRigBonus += hyperEnginePieceBonus(gd, ps, p, info, bonds, m.round, { isDupNonGolden });
+      genericRigBonus += hyperEnginePieceBonus(gd, ps, p, info, bonds, m.round, { isDupNonGolden, engineTargetUid });
+      if (isConv) seenConvBases.add(base);
+    }
+  } else if (bossPrepEndRig) {
+    const info = buildHyperEngineFieldInfo(gd, set, ps, bonds, m.round, { bossPrepEndOnly: true });
+    const seenConvBases = new Set();
+    for (const p of set) {
+      const rec = gd.chess(p.id);
+      const base = gd.baseIdOf(p.id);
+      const isConv = !!rec && classifyEngineRole(gd, rec).isConverter;
+      const isDupNonGolden = isConv && !gd.isGolden(p.id) && seenConvBases.has(base);
+      genericRigBonus += hyperEnginePieceBonus(gd, ps, p, info, bonds, m.round, { isDupNonGolden, bossPrepEndOnly: true });
       if (isConv) seenConvBases.add(base);
     }
   }
@@ -1756,7 +1802,14 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
   const maxIter = fast ? 2 : 4;
   const climbOpts = { ignoreHyperRig };
   const keepEngineDip = m.round < gd.bossRound && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
-  const hyperInfo = keepEngineDip ? buildHyperEngineFieldInfo(gd, all) : null;
+  const bossPrepEndRig = !ignoreHyperRig
+    && m.round >= gd.bossRound
+    && prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).isHyperPrepEndRigActive(m, ps);
+  const engSt = keepEngineDip && !ignoreHyperRig ? prtsEngineState(m, ps, ctx) : null;
+  const engineTargetUid = engSt?.active && !engSt.lpDanger ? (engSt.engine?.uid ?? null) : null;
+  const hyperInfo = keepEngineDip
+    ? buildHyperEngineFieldInfo(gd, all)
+    : (bossPrepEndRig ? buildHyperEngineFieldInfo(gd, all, ps, ps.bonds, m.round, { bossPrepEndOnly: true }) : null);
   const standalone = new Map();
   const pieceVal = new Map();
   for (const p of all) {
@@ -1773,7 +1826,10 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       else pv += offPlanActive ? 0 : 2;
     }
     if (hyperInfo && !ignoreHyperRig) {
-      pv += hyperEnginePieceBonus(gd, ps, p, hyperInfo, ps.bonds, m.round);
+      pv += hyperEnginePieceBonus(gd, ps, p, hyperInfo, ps.bonds, m.round, {
+        bossPrepEndOnly: bossPrepEndRig,
+        engineTargetUid,
+      });
     }
     pieceVal.set(p.uid, pv);
   }
@@ -1841,8 +1897,22 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       const u = seed.find((p) => gd.baseIdOf(p.id) === base && !rigPick.some((r) => r.uid === p.uid));
       if (u) rigPick.push(u);
     };
-    if (invNeed) addOne(MOUNTAIN_BASE);
+    if (invNeed) {
+      addOne(MOUNTAIN_BASE);
+      if (!unlocked) addOne(MOUNTAIN_BASE);
+    }
     if (visiNeed) addOne(SANTALLA_BASE);
+    if (engSt?.active && !engSt.lpDanger) {
+      const addByUid = (uid) => {
+        if (uid == null || rigPick.some((r) => r.uid === uid)) return;
+        const u = seed.find((p) => p.uid === uid);
+        if (u) rigPick.push(u);
+      };
+      addByUid(engSt.engine?.uid);
+      for (const rt of engSt.retriggers || []) {
+        addByUid(rt?.uid);
+      }
+    }
     if (!duckOrFragile) {
       if (visiNeed && exUnits.length) addOne(CIVILIGHT_BASE);
       if (visiNeed) addOne(INES_BASE);
@@ -1891,6 +1961,96 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         if (rigRun.score > best.score + 0.5) best = rigRun;
       }
     }
+  }
+
+  // Boss/hidden round seed: pair active onPrepEnd converters + up to 2 copyPrepFin supporters (Saria)
+  // and activate high-layer banked off-board alliances when owned unique bases can reach threshold.
+  if (m.round >= gd.bossRound && !ignoreHyperRig && !fast) {
+    const bossPick = [];
+    const bossUids = new Set();
+    const pushBoss = (p) => {
+      if (!p || bossUids.has(p.uid) || bossPick.length >= cap) return;
+      bossUids.add(p.uid);
+      bossPick.push(p);
+    };
+    const wantConvRig = bossPrepEndRig
+      || (ps.round?.gainedChess || 0) >= 4
+      || (ps.round?.spent || 0) >= 15
+      || hasUnlockedEngine(m, ps, gd);
+    if (wantConvRig) {
+      const convs = seed
+        .filter((p) => {
+          const rec = gd.chess(p.id);
+          return !!rec && classifyEngineRole(gd, rec).isConverter;
+        })
+        .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+          || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
+          || a.uid - b.uid);
+      const seenConv = new Set();
+      for (const p of convs) {
+        const base = gd.baseIdOf(p.id);
+        if (seenConv.has(base) && !gd.isGolden(p.id)) continue;
+        seenConv.add(base);
+        pushBoss(p);
+      }
+      if (convs.length) {
+        const finCopies = seed
+          .filter((p) => {
+            const rec = gd.chess(p.id);
+            return !!rec && classifyEngineRole(gd, rec).isCopyPrepFin;
+          })
+          .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid)
+          .slice(0, 2);
+        for (const p of finCopies) pushBoss(p);
+      }
+    }
+    const bankedBonds = (gd.bondIds || [])
+      .filter((b) => {
+        if (isBondBlocked(m, gd, b)) return false;
+        const bond = gd.bond(b);
+        if (!bond || bond.countMode === 'BOARD_AND_DECK') return false;
+        return (ps.layers?.[b] || 0) >= 100;
+      })
+      .sort((a, b) => (ps.layers?.[b] || 0) - (ps.layers?.[a] || 0));
+    const tryBossSeed = (pickList) => {
+      if (!pickList.length) return;
+      const pickSet = new Set(pickList.map((p) => p.uid));
+      const ordered = pickList.concat(seed.filter((p) => !pickSet.has(p.uid)));
+      const start = ordered.slice(0, cap);
+      const sk = startKey(start);
+      if (!seenStarts.has(sk)) {
+        seenStarts.add(sk);
+        const run = climbLineup(m, ps, ctx, start, ordered.slice(cap), standalone, maxIter, climbOpts);
+        if (run.score > best.score + 0.5) best = run;
+      }
+    };
+    const bankedPick = bossPick.slice();
+    const bankedUids = new Set(bossUids);
+    for (const bId of bankedBonds) {
+      const th0 = gd.bond(bId)?.thresholds?.[0] ?? 99;
+      const haveBases = new Set(
+        bankedPick.filter((p) => pieceBonds(gd, p, m.rules).includes(bId)).map((p) => gd.baseIdOf(p.id)),
+      );
+      if (haveBases.size >= th0) continue;
+      const missing = [];
+      const addBases = new Set(haveBases);
+      for (const p of seed) {
+        if (bankedUids.has(p.uid)) continue;
+        const base = gd.baseIdOf(p.id);
+        if (addBases.has(base) || !pieceBonds(gd, p, m.rules).includes(bId)) continue;
+        addBases.add(base);
+        missing.push(p);
+        if (addBases.size >= th0) break;
+      }
+      if (addBases.size >= th0 && bankedPick.length + missing.length <= cap) {
+        for (const p of missing) {
+          bankedPick.push(p);
+          bankedUids.add(p.uid);
+        }
+      }
+    }
+    tryBossSeed(bossPick);
+    if (bankedPick.length > bossPick.length) tryBossSeed(bankedPick);
   }
 
   for (const id of gd.bondIds) {
@@ -5829,7 +5989,7 @@ function* foresightSnipePass(m, ps, { role, reserve, hold = null }) {
  * The natural infinite run of the main pass, its one owner in a live prep (the buy loop runs it only in the planner's
  * alternative branches): up to `maxActions` cycle actions, paid rolls checked by foresight when it is on.
  */
-function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, hold = null }) {
+export function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, hold = null }) {
   if (!shouldRunNaturalInfinite(m, ps)) return;
   const relaxForEngine = prtsDesignatedPolicy(m, ps).relaxesPlanHoldForEngine(m, ps);
   const effectiveHold = relaxForEngine ? null : hold;

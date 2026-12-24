@@ -136,8 +136,8 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   hasInfinityStonesOnline(m, ps, gd = ps?.gd || m?.gd) {
     if (!ps || !m || !gd) return false;
     const round = m.round ?? 0;
-    const bossRound = gd.bossRound ?? 14;
-    if (round < 8 || round >= bossRound) return false;
+    const lastRound = gd.hiddenRound ?? gd.bossRound ?? 15;
+    if (round < 8 || round > lastRound) return false;
 
     const deckBonds = deckCountingBonds(gd);
     let activeCount = 0;
@@ -246,10 +246,19 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       ? ps.allChess().filter((p) => p?.kind === 'chess' && gd?.isGolden?.(p.id)).length
       : (ctx.eliteCount ?? 0);
 
+    const visiOnlyNoInv = !ctx.investActive
+      && visiL >= 150
+      && invL < 100
+      && (!!gd?.leftoverKeptBands?.includes(ps?.bandId) || r >= 12);
     let allowFastL6 = false;
     if (r >= 9 && r < bossRound) {
       if (investMissing && r <= 11 && !warmEngine) {
         allowFastL6 = false;
+      } else if (visiOnlyNoInv) {
+        if ((price <= 4 && ps.funds >= price + 6 + reserve)
+          || ((ps.lp >= 14 || unlocked) && ps.funds >= price + 18 + reserve)) {
+          allowFastL6 = true;
+        }
       } else if (r <= 11) {
         const l6Spare = (ctx.investActive && invL < 100) ? 16 : 8;
         if ((visiL >= 150 || invL >= 100 || warmEngine) && ps.lp >= 14 && ps.funds >= price + l6Spare + reserve) {
@@ -294,6 +303,18 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const warm = !unlocked && hasWarmEngineMilestone(gd, ps);
     const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : (warm ? HYPER_WARM_MIN_LP : HYPER_MIN_LP);
     return round >= 4 && round < bossRound && (ps.lp ?? 0) >= minLp && isInfiniteViableSeed(m, ps);
+  }
+
+  /** @returns {boolean} */
+  isHyperPrepEndRigActive(m, ps, _ctx) {
+    if (!ps || !m) return false;
+    const gd = ps.gd || m.gd;
+    const round = m.round ?? 0;
+    const lastRound = gd?.hiddenRound ?? gd?.bossRound ?? 15;
+    const unlocked = this.hasUnlockedEngine(m, ps, gd);
+    const warm = !unlocked && hasWarmEngineMilestone(gd, ps);
+    const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : (warm ? HYPER_WARM_MIN_LP : HYPER_MIN_LP);
+    return round >= 4 && round <= lastRound && (ps.lp ?? 0) >= minLp && isInfiniteViableSeed(m, ps);
   }
 
   /** @returns {boolean} */
@@ -640,14 +661,16 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (!g || !this.isDesignatedEngineSeat(m, ps)) return 0;
     const round = m?.round ?? 0;
     const bossRound = g.bossRound ?? 14;
+    const lastRound = g.hiddenRound ?? bossRound ?? 15;
     const unlocked = this.hasUnlockedEngine(m, ps, g);
     const minLp = unlocked ? HYPER_UNLOCKED_MIN_LP : 12;
-    if (round < 8 || round >= bossRound || (ps?.lp ?? 0) < minLp) return 0;
+    if (round < 8 || round > lastRound || (ps?.lp ?? 0) < minLp) return 0;
 
     // Two-regime discipline: once any full infinite unlock is active, preserve rolling cash
-    // strictly for cash-neutral/profit units unless cash is overflowing (>= 25g).
+    // strictly for cash-neutral/profit units unless cash is overflowing (>= 25g pre-boss, >= 12g boss/hidden).
     if (unlocked) {
-      return (ps?.funds ?? 0) >= 25 ? 1 : 0;
+      const cashOutFloor = round >= bossRound ? 12 : 25;
+      return (ps?.funds ?? 0) >= cashOutFloor ? 1 : 0;
     }
 
     // Close-to-unlock push: if 1-2 buys from crossing the unlock threshold with a live printer,
@@ -700,7 +723,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
   holdsCheapCyclePairs(m, ps, gd) {
     const g = gd || ps?.gd || m?.gd;
     if (!g || !this.isDesignatedEngineSeat(m, ps)) return false;
-    if ((m?.round ?? 0) > (g.bossRound ?? 14)) return false;
+    if ((m?.round ?? 0) > (g.hiddenRound ?? g.bossRound ?? 15)) return false;
     for (const id of deckCountingBonds(g)) {
       const bondRec = typeof g.bond === 'function' ? g.bond(id) : g.bonds?.[id];
       const buffs = Array.isArray(bondRec?.buffs) ? bondRec.buffs : [];

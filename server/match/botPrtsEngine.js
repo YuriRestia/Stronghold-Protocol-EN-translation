@@ -548,7 +548,8 @@ export function isHotInfinitePaidRoll(m, ps, { fallback = null } = {}) {
  */
 export function shouldRunNaturalInfinite(m, ps) {
   const gd = gdOf(m, ps);
-  if (!ps || m.round < 4 || m.round > gd.bossRound) return false;
+  const lastRound = gd.hiddenRound ?? gd.bossRound;
+  if (!ps || m.round < 4 || m.round > lastRound) return false;
   const inv = ps.bonds?.investShip;
   const investActive = !!inv?.active;
   const invMul = investActive ? (inv.tier >= 2 || (ps.layers?.investShip || 0) >= 100 ? 3 : 2) : 1;
@@ -649,7 +650,8 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     hasOwnedRoundGain
     || tv.rewards.some((r) => r.on !== 'hold' && r.kind === 'stacks' && deckBonds.includes(r.bond))
   );
-  const minLeftFunds = feedsClosingBond ? (reserve + 1) : (reserve + 5);
+  const preUnlockPrinterRamp = hasOwnedRoundGain && !hasUnlockedEngine(m, ps, gd);
+  const minLeftFunds = feedsClosingBond ? (reserve + 1) : (preUnlockPrinterRamp ? (reserve + 3) : (reserve + 5));
   const cheapNetSpendOk = hasActiveEngineStackReward
     && basePrice - cashBack <= maxNetSpend + 1e-9
     && ps.funds - price >= minLeftFunds;
@@ -990,6 +992,8 @@ export function* naturalInfiniteSteps(m, ps, {
       }
       const visiActive = !!ps.bonds?.visiShip?.active;
       const invLNow = ps.layers?.investShip || 0;
+      const isBossRound = m.round >= gd.bossRound;
+      const isFinalRound = m.round >= (gd.hiddenRound ?? gd.bossRound);
       const wantSwireBank = m.round <= 11
         && (!investBlocked || !isBondBlocked(m, gd, 'yanShip'))
         && swire304Count < 4;
@@ -1001,7 +1005,7 @@ export function* naturalInfiniteSteps(m, ps, {
         && (investActive || visiActive || swire304Count >= 2)
         && (!isBondBlocked(m, gd, 'arcaneShip') || !isBondBlocked(m, gd, 'skillfulShip'))
         && (unlockedNow ? !hasGoldenAstgenne : !ownedBases.has(ASTGENNE_BASE));
-      const wantMtnPreUnlock = !unlockedNow && investActive && !investBlocked && invLNow < 100
+      const wantMtnPreUnlock = !isFinalRound && !unlockedNow && investActive && !investBlocked && invLNow < 100
         && !hasGoldenMtn && mtnCount < 2;
       let engineIdx = -1;
       let engineScore = 0;
@@ -1015,9 +1019,9 @@ export function* naturalInfiniteSteps(m, ps, {
         const base = gd.baseIdOf(slot.id);
         const merges = !!ps.completesChessMerge?.(slot.id);
         const roleTag = classifyEngineRole(gd, rec);
-        const needVisiFarm = !isBondBlocked(m, gd, 'visiShip') && visiL < 150;
-        const wantsEx501 = base === EXECUTOR_ALTER_BASE && needVisiFarm && (ex501Count < 2 || merges);
-        const wantsCiv = base === CIVILIGHT_BASE
+        const needVisiFarm = !isBossRound && !isBondBlocked(m, gd, 'visiShip') && visiL < 150;
+        const wantsEx501 = !isBossRound && base === EXECUTOR_ALTER_BASE && needVisiFarm && (ex501Count < 2 || merges);
+        const wantsCiv = !isBossRound && base === CIVILIGHT_BASE
           && needVisiFarm
           && (ex501Count >= 1 || hasInBattleEngineStacker || (visiActive && visiL < 150))
           && !ownedBases.has(base);
@@ -1035,8 +1039,8 @@ export function* naturalInfiniteSteps(m, ps, {
         const wantsConverter = (base === DUSK_BASE && wantDusk)
           || (base === ASTGENNE_BASE && wantAstgenne)
           || wantsGenericConv;
-        const wantsRetrigger = huntExtras && !ownedBases.has(base) && retriggerBases.has(base) && (hasObtainOwned || investActive);
-        const wantsCopyStart = huntExtras && !ownedBases.has(base) && copyPrepStartBases.has(base) && hasPrepStartTrigger;
+        const wantsRetrigger = !isFinalRound && huntExtras && !ownedBases.has(base) && retriggerBases.has(base) && (hasObtainOwned || investActive);
+        const wantsCopyStart = !isFinalRound && huntExtras && !ownedBases.has(base) && copyPrepStartBases.has(base) && hasPrepStartTrigger;
         const wantsCopyEnd = huntExtras && !ownedBases.has(base) && copyPrepEndBases.has(base) && hasPrinter;
         const isQualifiedPrinter = roleTag.isEnginePrinter && (
           roleTag.isConverter
@@ -1075,7 +1079,7 @@ export function* naturalInfiniteSteps(m, ps, {
         if (!merges && !isPrinter && !fillsBridge && !completesConvBond) return;
         if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !completesConvBond
           && (freeHandNow < 5 || ps.funds - price < reserve + 8)) return;
-        const convMinFunds = (wantsConverter && unlockedNow) ? (reserve + 1) : (reserve + 2);
+        const convMinFunds = (wantsConverter && (unlockedNow || isBossRound)) ? (reserve + 1) : (reserve + 2);
         if ((wantsConverter || wantsSaria || completesConvBond) && !merges && !completesBridge
           && (freeHandNow < 1 || ps.funds - price < convMinFunds)) return;
         if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd && !completesConvBond
@@ -1139,12 +1143,19 @@ export function* naturalInfiniteSteps(m, ps, {
 
     const free = ps.shop.freeRefreshes > 0;
 
-    const midL6Spare = (m.round <= 11 && investActive && (ps.layers?.investShip || 0) < 100) ? 16 : 6;
+    const visiOnlyNoInv = !investActive
+      && visiL >= 150
+      && (ps.layers?.investShip || 0) < 100
+      && (!!gd.leftoverKeptBands?.includes(ps.bandId) || m.round >= 12);
+    const upPrice = Math.max(0, ps.shop.upgradePrice || 0);
+    const midL6Spare = visiOnlyNoInv
+      ? (upPrice <= 4 ? 6 : 18)
+      : ((m.round <= 11 && investActive && (ps.layers?.investShip || 0) < 100) ? 16 : 6);
     if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
       && (!needInvestFill || m.round >= 12)
       && (visiL >= 150 || invMul >= 3)
-      && ps.funds >= Math.max(0, ps.shop.upgradePrice || 0) + midL6Spare + reserve
-      && ps.funds - Math.max(0, ps.shop.upgradePrice || 0) >= floor
+      && ps.funds >= upPrice + midL6Spare + reserve
+      && ps.funds - upPrice >= floor
       && prtsEffectivePolicy(m, ps).isLevelUpAllowed(m, ps)) {
       if (tryAction(() => ps.levelUp())) {
         acts++;
@@ -1161,12 +1172,16 @@ export function* naturalInfiniteSteps(m, ps, {
       || (invMul >= 2 && !!ps.bonds?.visiShip?.active && visiL >= 80 && ps.funds >= refreshCost + 3 + reserve)
     );
     const gapInfoRoll = closingUnlockGap(m, ps, gd);
+    const hasInvPrinter = investActive
+      && (ps.layers?.investShip || 0) < 100
+      && hasRoundGainPrinter(gd, ps, 'investShip');
     const effMinLeftFunds = (gapInfoRoll.closing && gapInfoRoll.bondId && hasRoundGainPrinter(gd, ps, gapInfoRoll.bondId))
       ? (reserve + 1)
-      : (reserve + 5);
+      : (hasInvPrinter ? (reserve + 3) : (reserve + 5));
     const investRoll = !profitOnly && invMul >= 2
       && (
         (ps.layers?.investShip || 0) >= 80
+        || hasInvPrinter
         || ps.funds >= refreshCost + 8 + reserve
       )
       && ps.funds >= refreshCost + 2 + effMinLeftFunds;

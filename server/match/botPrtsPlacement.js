@@ -4120,9 +4120,11 @@ export function applyHyperMultiplierRig(m, ps) {
   if (!ps) return 0;
   const policy = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role });
   const rig = policy.multiplierRigConfig(m, ps);
-  if (!policy.isHyperFarmingActive(m, ps) || !rig) return 0;
+  if (!policy.isHyperPrepEndRigActive(m, ps) || !rig) return 0;
 
   const gd = gdOf(m, ps);
+  const isBoss = m.round >= (gd.bossRound ?? 14);
+  const isFinal = m.round >= (gd.hiddenRound ?? gd.bossRound ?? 15);
   if (hasDuckLordLobby(m, gd) || (ps.lp ?? 0) < rig.minLp) return 0;
 
   const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
@@ -4184,26 +4186,29 @@ export function applyHyperMultiplierRig(m, ps) {
   };
 
   // 1. Battle-stack doublers (e.g. Civilight Eterna -> active in-battle engine stacker, else active-bond IN_BATTLE stacker).
-  const doublers = boardPieces.filter((p) => tagOf(p)?.isBattleStackDoubler || gd.baseIdOf(p.id) === rig.civilightBase);
-  tryPairRole(doublers, (pool) => {
-    const inBattle = pool.filter((p) => {
-      const t = tagOf(p);
-      return !!t?.isInBattle && targetsActiveEngine(t);
+  // Skipped on boss/hidden rounds because layerGainsEnabled is false during those fights.
+  if (!isBoss) {
+    const doublers = boardPieces.filter((p) => tagOf(p)?.isBattleStackDoubler || gd.baseIdOf(p.id) === rig.civilightBase);
+    tryPairRole(doublers, (pool) => {
+      const inBattle = pool.filter((p) => {
+        const t = tagOf(p);
+        return !!t?.isInBattle && targetsActiveEngine(t);
+      });
+      if (inBattle.length) {
+        const prioBattle = findPriorityBoardTarget(gd, inBattle, rig.civilightTargets);
+        return prioBattle || sortBest(inBattle)[0];
+      }
+      const activeBattle = pool.filter((p) => {
+        const rec = gd.chess(p.id);
+        const hasInBattleGar = (rec?.garrisonIds || []).some((gid) => gd.garrison(gid)?.eventType === 'IN_BATTLE');
+        return hasInBattleGar && hasActiveOwnBond(p);
+      });
+      if (!activeBattle.length) return null;
+      return findPriorityBoardTarget(gd, activeBattle, rig.civilightTargets) || null;
     });
-    if (inBattle.length) {
-      const prioBattle = findPriorityBoardTarget(gd, inBattle, rig.civilightTargets);
-      return prioBattle || sortBest(inBattle)[0];
-    }
-    const activeBattle = pool.filter((p) => {
-      const rec = gd.chess(p.id);
-      const hasInBattleGar = (rec?.garrisonIds || []).some((gid) => gd.garrison(gid)?.eventType === 'IN_BATTLE');
-      return hasInBattleGar && hasActiveOwnBond(p);
-    });
-    if (!activeBattle.length) return null;
-    return findPriorityBoardTarget(gd, activeBattle, rig.civilightTargets) || null;
-  });
+  }
 
-  // 2. Prep-end copiers (e.g. Saria -> unreached engine printer, else active converter, else remaining active engine printer).
+  // 2. Prep-end copiers (e.g. Saria -> active converter on boss/hidden rounds, else unreached engine printer -> converter -> printer).
   const finCopiers = boardPieces.filter((p) => tagOf(p)?.isCopyPrepFin || gd.baseIdOf(p.id) === rig.sariaBase);
   const sariaPriorityBases = [
     MOUNTAIN_BASE,
@@ -4218,18 +4223,23 @@ export function applyHyperMultiplierRig(m, ps) {
     return list[0] || null;
   };
   tryPairRole(finCopiers, (pool) => {
+    const activeConverters = sortBest(pool.filter((p) => {
+      const t = tagOf(p);
+      const rec = gd.chess(p.id);
+      return !!t?.isConverter && t.isPrepFin && converterTargetBonds(gd, rec).some((b) => !!ps.bonds?.[b]?.active);
+    }));
+    if (isBoss) {
+      if (activeConverters.length) return pickByPriority(activeConverters);
+      if (isFinal) return null;
+    }
+
     const unreachedPrinters = sortBest(pool.filter((p) => {
       const t = tagOf(p);
       return !!t?.isEnginePrinter && !t.isConverter && t.isPrepFin && hasUnreachedEngine(t);
     }));
     if (unreachedPrinters.length) return pickByPriority(unreachedPrinters);
 
-    const activeConverters = sortBest(pool.filter((p) => {
-      const t = tagOf(p);
-      const rec = gd.chess(p.id);
-      return !!t?.isConverter && t.isPrepFin && converterTargetBonds(gd, rec).some((b) => !!ps.bonds?.[b]?.active);
-    }));
-    if (activeConverters.length) return pickByPriority(activeConverters);
+    if (!isBoss && activeConverters.length) return pickByPriority(activeConverters);
 
     const otherActivePrinters = sortBest(pool.filter((p) => {
       const t = tagOf(p);
@@ -4245,40 +4255,43 @@ export function applyHyperMultiplierRig(m, ps) {
   });
 
   // 3. Prep-start copiers (e.g. Ptilopsis -> active prep-start engine printer, else active prep-start stack supplier; never retriggers).
-  const startCopiers = boardPieces.filter((p) => tagOf(p)?.isCopyPrepStart);
-  const isPrepStartStackSupplier = (tgt, sup) => {
-    const rec = gd.chess(tgt.id);
-    if (!rec) return false;
-    for (const gid of rec.garrisonIds || []) {
-      const g = gd.garrison(gid);
-      if (!g || g.eventType !== 'SERVER_PREP_START') continue;
-      if (g.effectKey === 'SERVER_FRONT_SAME_EFFECT_PREP_START' || g.effectKey === 'SERVER_TRIGGER_ANOTHER') continue;
-      if (g.effectKey === 'SERVER_ADD_BOND_POSITION') {
-        if (hasActiveOwnBond(tgt) || hasActiveOwnBond(sup)) return true;
-      } else if (g.effectKey === 'SERVER_ADD_BOND_CHESS_ALL') {
-        if (hasActiveOwnBond(sup)) return true;
-      } else if (g.effectKey === 'SERVER_ADD_BOND') {
-        const bs = String(g.bbStr?.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-        if (bs.some((b) => !!ps.bonds?.[b]?.active)) return true;
+  // Skipped on the final round since no next prepStart runs.
+  if (!isFinal) {
+    const startCopiers = boardPieces.filter((p) => tagOf(p)?.isCopyPrepStart);
+    const isPrepStartStackSupplier = (tgt, sup) => {
+      const rec = gd.chess(tgt.id);
+      if (!rec) return false;
+      for (const gid of rec.garrisonIds || []) {
+        const g = gd.garrison(gid);
+        if (!g || g.eventType !== 'SERVER_PREP_START') continue;
+        if (g.effectKey === 'SERVER_FRONT_SAME_EFFECT_PREP_START' || g.effectKey === 'SERVER_TRIGGER_ANOTHER') continue;
+        if (g.effectKey === 'SERVER_ADD_BOND_POSITION') {
+          if (hasActiveOwnBond(tgt) || hasActiveOwnBond(sup)) return true;
+        } else if (g.effectKey === 'SERVER_ADD_BOND_CHESS_ALL') {
+          if (hasActiveOwnBond(sup)) return true;
+        } else if (g.effectKey === 'SERVER_ADD_BOND') {
+          const bs = String(g.bbStr?.bond ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+          if (bs.some((b) => !!ps.bonds?.[b]?.active)) return true;
+        }
       }
-    }
-    return false;
-  };
-  tryPairRole(startCopiers, (pool, sup) => {
-    const enginePrinters = sortBest(pool.filter((p) => {
-      const t = tagOf(p);
-      if (!t || t.isCopyPrepStart || t.isRetrigger) return false;
-      return t.isEnginePrinter && t.isPrepStart && targetsActiveEngine(t);
-    }));
-    if (enginePrinters.length) return enginePrinters[0];
+      return false;
+    };
+    tryPairRole(startCopiers, (pool, sup) => {
+      const enginePrinters = sortBest(pool.filter((p) => {
+        const t = tagOf(p);
+        if (!t || t.isCopyPrepStart || t.isRetrigger) return false;
+        return t.isEnginePrinter && t.isPrepStart && targetsActiveEngine(t);
+      }));
+      if (enginePrinters.length) return enginePrinters[0];
 
-    const stackSuppliers = sortBest(pool.filter((p) => {
-      const t = tagOf(p);
-      if (!t || t.isCopyPrepStart || t.isRetrigger) return false;
-      return isPrepStartStackSupplier(p, sup);
-    }));
-    return stackSuppliers[0] || null;
-  });
+      const stackSuppliers = sortBest(pool.filter((p) => {
+        const t = tagOf(p);
+        if (!t || t.isCopyPrepStart || t.isRetrigger) return false;
+        return isPrepStartStackSupplier(p, sup);
+      }));
+      return stackSuppliers[0] || null;
+    });
+  }
 
   return paired;
 }
@@ -4358,13 +4371,15 @@ export function prtsFinishLayout(m, ps) {
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
     prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35 });
+    fillUnusedDeploySlots(m, ps);
+    applyHyperMultiplierRig(m, ps);
     return;
   }
   deployBenchedInvestorMembers(m, ps);
   fillUnusedDeploySlots(m, ps);
   optimizeLisaGainTrigger(m, ps);
-  const skipRig = !!ps._prtsAnchorFallback
-    || ((ps.lp ?? 0) < 18 && !hasUnlockedEngine(m, ps, gd));
+  const skipRig = m.round < gd.bossRound
+    && (!!ps._prtsAnchorFallback || ((ps.lp ?? 0) < 18 && !hasUnlockedEngine(m, ps, gd)));
   ps._prtsAnchorFallback = false;
   if (!skipRig) applyHyperMultiplierRig(m, ps);
 }
