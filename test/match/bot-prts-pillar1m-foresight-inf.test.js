@@ -2731,3 +2731,126 @@ test('Pillar 1-m v23: makePrtsHandRoom never drops active visiShip even when sel
     m.dispose();
   }
 });
+
+test('Pillar 1-m v25: pre-boss R13 makePrtsHandRoom preserves 0L miraShip members', () => {
+  const { m, ps } = makeHyper(159, { round: 13, lp: 15, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 161);
+    const mira1 = give(m, ps, 'chess_char_1_11_a', 'hand');
+    const mira2 = give(m, ps, 'chess_char_2_11_a', 'hand');
+    const filler = give(m, ps, 'chess_char_1_01_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 161;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+    ps.layers.miraShip = 0;
+    assert.equal(ps.bonds.miraShip?.active, true, 'miraShip starts active at 0L');
+
+    makePrtsHandRoom(m, ps, buildContext(m, ps), new Set());
+    assert.equal(ps.find(filler.uid), null, 'filler should be sold before 0L miraShip on pre-boss R13');
+    assert.ok(ps.find(mira1.uid) && ps.find(mira2.uid), '0L miraShip (18% free refresh) must stay protected on R13');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v25: pre-boss R13 econPin keeps 1 Saria or golden *Saria but allows evicting a 2nd 1-star Saria', () => {
+  const { m, gd, ps } = makeHyper(160, { round: 13, lp: 15, funds: 10, level: 6 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 161);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, gd.goldenIdOf('chess_char_2_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_15_a'))); // *Grain Buds (yanShip)
+    give(m, ps, gd.goldenIdOf('chess_char_6_03_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_03_a'))); // *Yu (yanShip)
+    give(m, ps, gd.goldenIdOf('chess_char_2_04_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_04_a'))); // *Aroma (arcaneShip)
+    give(m, ps, gd.goldenIdOf('chess_char_6_05_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_6_05_a'))); // *Passenger (swiftShip)
+    give(m, ps, gd.goldenIdOf('chess_char_5_22_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_22_a'))); // *Nymph (swiftShip)
+    const s1 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const s2 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'hand'); // *Flametail (econPin target)
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    give(m, ps, 'chess_char_5_10_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 161;
+    ps.layers.yanShip = 427;
+    ps.layers.arcaneShip = 200;
+    ps.layers.swiftShip = 500;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 427 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 200 };
+    ps.bonds.swiftShip = { count: 2, active: true, tier: 1, layers: 500 };
+
+    const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    const keptSarias = [s1, s2].filter((u) => uids.has(u.uid)).length;
+    assert.ok(uids.has(ft.uid), 'R13 econPin must field *Flametail by evicting duplicate 2nd 1-star Saria');
+    assert.equal(keptSarias, 1, 'duplicate 2nd 1-star Saria yields to econPin while 1st Saria remains protected');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v25: pre-boss R13 scoreCycleShopSlot guards SERVER_ONCE_GOLD live cash floor >= 4g', () => {
+  const { m, gd, ps } = makeHyper(161, { round: 13, lp: 15, funds: 6, level: 6 });
+  try {
+    setInvest(m, ps, 161);
+    give(m, ps, 'chess_char_1_16_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 161;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+
+    // Exusiai the New Covenant (chess_char_6_13_a): T6 price 4g, sell 1g, +6g pending next round under 3x Investor.
+    const exusiaiId = 'chess_char_6_13_a';
+    const price = gd.chessPrice(exusiaiId);
+    const slot = { kind: 'chess', id: exusiaiId, price, basePrice: price, sold: false };
+    assert.equal(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false), -1, 'at 6g funds, post-sell live cash is 3g (< 4g) -> blocked');
+
+    ps.funds = 7;
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false) > 0, 'at 7g funds, post-sell live cash is 4g (>= 4g) -> allowed');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v25: R15 hiddenRound arrangement keeps uncapped converter + 2x Saria across DPS rehearsal alts', () => {
+  const { m, gd, ps } = makeHyper(162, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    ps.bandId = 'band_lisa';
+    m.botRehearsal = 4;
+    setInvest(m, ps, 161);
+    const ast = give(m, ps, ASTGENNE_BASE, 'board', legalTileFor(m, ps, ASTGENNE_BASE));
+    const s1 = give(m, ps, gd.goldenIdOf(SARIA_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(SARIA_BASE)));
+    const s2 = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_3_21_b', 'board', legalTileFor(m, ps, 'chess_char_3_21_b'));
+    give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_3_03_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_3_03_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_2_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_15_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'hand'); // *Vina Victoria bench DPS alt
+    give(m, ps, gd.goldenIdOf('chess_char_6_13_a'), 'hand'); // *Exusiai the New Covenant bench DPS alt
+    ps.recompute();
+    ps.layers.investShip = 161;
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 994;
+    ps.layers.skillfulShip = 259;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 994 };
+    ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 259 };
+
+    const gen = prtsHiddenCoreArrangeSteps(m, ps, { final: true, defer: true });
+    let step = gen.next();
+    while (!step.done) step = gen.next();
+    const job = step.value;
+    const plans = Array.isArray(job?.plans) ? job.plans : [];
+    const boardUids = new Set([...ps.board.values()].filter((p) => p?.kind === 'chess').map((p) => p.uid));
+    assert.ok(boardUids.has(ast.uid), 'R15 base board must keep uncapped Astgenne');
+    assert.ok(boardUids.has(s1.uid) && boardUids.has(s2.uid), 'R15 base board must keep both Sarias');
+    for (const pl of plans) {
+      const puids = new Set([...pl.values()].map((x) => x?.uid).filter((u) => u != null));
+      assert.ok(puids.has(ast.uid), `R15 candidate ${pl?.label?.k || '?'} must keep uncapped Astgenne`);
+      assert.ok(puids.has(s1.uid) && puids.has(s2.uid), `R15 candidate ${pl?.label?.k || '?'} must keep both Sarias`);
+    }
+  } finally {
+    m.dispose();
+  }
+});

@@ -2404,6 +2404,10 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           return !!qr && classifyEngineRole(gd, qr).isConverter
             && converterTargetBonds(gd, qr).some((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
         });
+        const copyFinCountInPin = nextSet.reduce((acc, q) => {
+          const qr = gd.chess(q.id);
+          return acc + (qr && classifyEngineRole(gd, qr).isCopyPrepFin ? 1 : 0);
+        }, 0);
         for (let i = 0; i < nextSet.length; i++) {
           const cur = nextSet[i];
           const curRec = gd.chess(cur.id);
@@ -2412,7 +2416,8 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           if (curTag?.isConverter && converterTargetBonds(gd, curRec).some(
             (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
           )) continue;
-          if (curTag?.isCopyPrepFin && hasUncappedConvInPin) continue;
+          if (curTag?.isCopyPrepFin && hasUncappedConvInPin
+            && (m.round >= gd.bossRound || gd.isGolden(cur.id) || copyFinCountInPin <= 1)) continue;
           const loss = evalSwapLoss(i, pr);
           if (loss.breaksEngine || loss.breaksFocus || loss.lostLayers > maxLostLayers) continue;
           const val = standalone.get(cur.uid) ?? 0;
@@ -2472,6 +2477,10 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           return !!qr && classifyEngineRole(gd, qr).isConverter
             && converterTargetBonds(gd, qr).some((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
         });
+        const copyFinCountOnBoard = nextSet.reduce((acc, q) => {
+          const qr = gd.chess(q.id);
+          return acc + (qr && classifyEngineRole(gd, qr).isCopyPrepFin ? 1 : 0);
+        }, 0);
         for (let i = 0; i < nextSet.length; i++) {
           const cur = nextSet[i];
           const curRec = gd.chess(cur.id);
@@ -2480,7 +2489,8 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           if (curTag?.isConverter && converterTargetBonds(gd, curRec).some(
             (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
           )) continue;
-          if (curTag?.isCopyPrepFin && hasUncappedConvOnBoard) continue;
+          if (curTag?.isCopyPrepFin && hasUncappedConvOnBoard
+            && (m.round >= gd.bossRound || gd.isGolden(cur.id) || copyFinCountOnBoard <= 1)) continue;
           const afterPieces = nextSet.slice();
           afterPieces[i] = pr;
           const after = countsOf(afterPieces);
@@ -3057,7 +3067,9 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
     if (!allowPlanProtected && planProtected(m, ps, piece)) continue;
     if ((piece.items || []).length > 0) continue;
     if (!allowBenchedGolden && gd.isGolden(piece.id)) continue;
-    if (activeBoardAndDeckDrop(gd, ps, piece, { onlyMeaningful: !(allowPlanProtected || allowBenchedGolden) })) continue;
+    if (activeBoardAndDeckDrop(gd, ps, piece, {
+      onlyMeaningful: m.round >= gd.bossRound && !(allowPlanProtected || allowBenchedGolden),
+    })) continue;
     if (keepFresh && (piece.boughtRound === m.round || unseenSincePrepEnd(ps, piece))) continue;
     const rec = gd.chess(piece.id);
     if (!rec || rec.diyFor) continue;

@@ -782,6 +782,11 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     // net-profit banks (e.g. Mudrock +6g pending for R15) remain allowed on non-final R14.
     return -1;
   }
+  if (m.round < gd.bossRound && withinCashBack && !immediatelyCovered
+    && ps.funds - price + immediateCashBack < Math.max(reserve, 4)) {
+    // Pre-boss pending gold (SERVER_ONCE_GOLD) must leave >= 4g post-sell live cash so investHotRoll stays alive.
+    return -1;
+  }
   if (price > ps.funds - requiredReserve) return -1;
   const cashPriority = (enforceCash && withinCashBack) ? 200 : 0;
   return 640 + cashPriority + Math.min(610, effVal * 60);

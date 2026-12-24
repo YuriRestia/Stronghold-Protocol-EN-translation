@@ -54,7 +54,6 @@ import {
   deckCountingBonds,
   hasUnlockedEngine,
   HYPER_WARM_MIN_LP,
-  isLastMatchRound,
   isSaleLocked,
   MOUNTAIN_BASE,
   prtsLpDanger,
@@ -3883,7 +3882,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         if (chosenSet.has(uid)) r14KeepSet.add(uid);
       }
     }
-    if (m.round === gd.bossRound && !isLastMatchRound(m, gd)) {
+    if (m.round === gd.bossRound || m.round === gd.hiddenRound) {
       let hasUncappedConvInChosen = false;
       for (const p of chosen) {
         if (!p || p.kind !== 'chess') continue;
