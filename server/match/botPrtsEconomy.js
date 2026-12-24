@@ -81,8 +81,10 @@ import {
   foresightHasCycleHit,
   foresightSmartLevelSix,
   foresightSnipeSteps,
+  hasObtainPoolCharGrant,
   peekFutureShops,
   predictMergeOffer,
+  predictObtainCascade,
   refreshCostForSteps,
   scoreForesightSlot,
 } from './botPrtsForesight.js';
@@ -3872,12 +3874,36 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
     }
     // the merge whose offer the subsets below read in order: a merge card, or an item line whose result merges
     const mergeId = mergeCard ? slot.id : line?.merges ? line.reads : null;
+    const hasObtainCascade = slot.kind === 'chess' && hasObtainPoolCharGrant(gd, slot.id);
+    // For non-merging live step-0 obtain-grant cards (e.g. Flametail), peek their exact rngMeta cascade
+    // so cascade-merge reward offers are priced before topCards slices the live shop.
+    let cascadeOfferBonus = 0;
+    if (live && hasObtainCascade && !mergeCard && Number.isFinite(v) && v >= minBuyScore) {
+      const cascade = predictObtainCascade(m, ps, slot.id, { ahead });
+      if (cascade && cascade.mergeOffers.length > 0) {
+        const owner = ctx._budgetCtx || ctx;
+        for (const off of cascade.mergeOffers) {
+          if (!off.ids.length) continue;
+          const offSlots = off.ids.map((x) => ({ kind: 'chess', id: x, price: 0, sold: false }));
+          ctx._offerDepth = (ctx._offerDepth || 0) + 1;
+          try {
+            const pick = prtsOfferPick(m, ps, { tier: off.tier, source: 'merge', slots: offSlots }, owner);
+            if (pick.idx >= 0) cascadeOfferBonus += pick.score + 14;
+          } finally {
+            ctx._offerDepth--;
+          }
+        }
+        v += cascadeOfferBonus;
+      }
+    }
     const out = Number.isFinite(v) && v >= minBuyScore
       ? {
         v,
         price,
         slots: merges ? 0 : 1,
         ...(mergeId ? { mergeId } : {}),
+        ...(hasObtainCascade ? { hasObtainCascade: true } : {}),
+        ...(cascadeOfferBonus > 0 ? { cascadeOfferBonus } : {}),
         ...(pair ? { pair } : {}),
         base: slot.kind === 'chess' ? gd.baseIdOf(slot.id) : slot.id,
         kind: slot.kind,
@@ -3963,19 +3989,66 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       spent += c.price - (cut ? cut.funds : 0);
     }
     if (weak) continue;
-    // row SP16: the merges of this subset roll their offers one after the other (the buy loop takes the shop's merges
-    // first, then an item line): each after the first is valued at the stream the earlier offers leave, with the copies
-    // their merges and picks take (prtsMergeOfferRead); the shops after them are peeked from that stream
-    const merging = [
+    // row SP16 / SP19: the merges and obtain-grant cascades of this subset shift rngShop / rngMeta / pool counts in
+    // order (chess merges first, then non-merge chess obtain-grant cascades, then item lines). Each step reads the
+    // streams and taken map the previous step left; peekFutureShops starts from chain.rng + taken.
+    const shifting = [
       ...picked.filter((c) => c.mergeId && c.kind === 'chess'),
+      ...picked.filter((c) => !c.mergeId && c.hasObtainCascade && c.kind === 'chess'),
       ...picked.filter((c) => c.mergeId && c.kind !== 'chess'),
     ];
     let chain = null;
     // a further copy's merge (c.copy) reads with the copies before it in this shop counted as owned (copyOfferAt)
     const withCopies = (at, c) => (c.copy ? { ...at, ahead: c.copy } : at);
-    // the slots of the copies a chained further-copy merge consumed: its offer's `taken` already holds their takes
+    // the slots of the copies a chained further-copy merge/cascade consumed: its `taken` already holds their takes
     const chainedDeps = new Set();
-    for (const c of merging) {
+    const scoreOfferIds = (off) => {
+      if (!off?.ids?.length) return null;
+      const owner = ctx._budgetCtx || ctx;
+      const offSlots = off.ids.map((x) => ({ kind: 'chess', id: x, price: 0, sold: false }));
+      ctx._offerDepth = (ctx._offerDepth || 0) + 1;
+      try {
+        const pick = prtsOfferPick(m, ps, { tier: off.tier, source: 'merge', slots: offSlots }, owner);
+        if (pick.idx >= 0) return { pickId: off.ids[pick.idx], score: pick.score };
+      } finally {
+        ctx._offerDepth--;
+      }
+      return null;
+    };
+    for (const c of shifting) {
+      if (c.hasObtainCascade && c.kind === 'chess') {
+        const cascadeOpts = withCopies(chain ?? {}, c);
+        const cascade = predictObtainCascade(m, ps, c.mergeId || ps.shop.slots[c.idx]?.id, cascadeOpts);
+        if (cascade) {
+          const after = new Map(cascade.taken);
+          let cascadeTotal = 0;
+          let rootPickScore = null;
+          for (let oi = 0; oi < cascade.mergeOffers.length; oi++) {
+            const off = cascade.mergeOffers[oi];
+            const scored = scoreOfferIds(off);
+            if (scored) {
+              const pBase = gd.baseIdOf(scored.pickId);
+              after.set(pBase, (after.get(pBase) || 0) + 1);
+              if (c.mergeId && oi === 0) rootPickScore = scored.score;
+              else cascadeTotal += scored.score + 14;
+            }
+          }
+          if (c.mergeId && chain && rootPickScore != null) {
+            const atNow = prtsMergeOfferRead(m, ps, c.mergeId, ctx, withCopies(MERGE_OFFER_NOW, c));
+            if (atNow) val0 += rootPickScore - atNow.score;
+          }
+          val0 += cascadeTotal - (c.cascadeOfferBonus || 0);
+          for (let d = c; d?.dep != null; d = picked.find((p) => p.idx === d.dep)) chainedDeps.add(d.dep);
+          chainedDeps.add(c.idx);
+          chain = { rng: cascade.rng, rngMeta: cascade.rngMeta, taken: after, virtualCounts: cascade.virtualCounts };
+          continue;
+        }
+        if (!c.mergeId) {
+          chain = null;
+          chainedDeps.clear();
+          break;
+        }
+      }
       const read = prtsMergeOfferRead(m, ps, c.mergeId, ctx, withCopies(chain ?? MERGE_OFFER_NOW, c));
       if (!read) {
         chain = null;
@@ -3990,7 +4063,12 @@ function spendPlanFor(m, ps, ctx, { fillOnly = false, reserve = 0, boardFull = n
       const after = new Map(read.offer.taken);
       const pickBase = gd.baseIdOf(read.pickId);
       after.set(pickBase, (after.get(pickBase) || 0) + 1);
-      chain = { rng: read.offer.rng, taken: after };
+      chain = {
+        rng: read.offer.rng,
+        ...(chain?.rngMeta ? { rngMeta: chain.rngMeta } : {}),
+        taken: after,
+        ...(chain?.virtualCounts ? { virtualCounts: chain.virtualCounts } : {}),
+      };
     }
     const tokenIdx = tokenCard ? tokenCard.idx : -1;
     if (val0 > best.total + 1e-9) best = { total: val0, horizon: 0, mask, held: cost, tokenIdx };

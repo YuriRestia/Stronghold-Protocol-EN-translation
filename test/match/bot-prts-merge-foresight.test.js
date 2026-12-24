@@ -18,7 +18,13 @@ import {
   prtsTakeOffers,
 } from '../../server/match/botPrtsEconomy.js';
 import { stackSupplyPoints } from '../../server/match/botPrtsTraits.js';
-import { mergeReadHolds, predictMergeOffer } from '../../server/match/botPrtsForesight.js';
+import {
+  hasObtainPoolCharGrant,
+  mergeReadHolds,
+  peekFutureShops,
+  predictMergeOffer,
+  predictObtainCascade,
+} from '../../server/match/botPrtsForesight.js';
 import { readItemResults } from '../../server/match/botPrtsItems.js';
 import { MODZ_PREFIX } from '../../shared/modZ.js';
 import { give, legalTileFor, makeMatch } from './harness.js';
@@ -548,6 +554,160 @@ test('SP18: a tier-6 main-alliance member in a merge offer is valued with its me
       'the offer values it by the same buy score as a shop card');
     const pick = prtsOfferPick(h.m, p0, offerOf([other, KJ_DEGENBRECHER]), ctx);
     assert.equal(pick.idx, worth > otherWorth ? 1 : 0, 'the pick is the higher worth');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+// Flametail (garrison_149_a / garrison_149_b -> SERVER_POOL_CHAR pool_char_pinus)
+const FLAMETAIL = 'chess_char_4_19_a';
+const PINUS_OPS = ['chess_char_1_19_a', 'chess_char_2_18_a', 'chess_char_4_20_a'];
+
+function pinusSeat(seed, { round = 9, level = 5, funds = 40, investor = false } = {}) {
+  const s = seat(seed, { round, level, funds });
+  const { h, gd, p0 } = s;
+  h.m.disabledBonds = new Set();
+  // Ensure Flametail and all Pinus pool ops are present in this match's pool with spare copies.
+  for (const id of [FLAMETAIL, ...PINUS_OPS]) {
+    const base = gd.baseIdOf(id);
+    if (!h.m.pool.entries.has(base)) {
+      const cap = Math.max(6, gd.poolCopies(id) || 6);
+      h.m.pool.entries.set(base, { cap, left: cap, tier: gd.tierOf(id) });
+    } else {
+      const e = h.m.pool.entries.get(base);
+      if (e.left < 6) e.left = 6;
+    }
+  }
+  if (investor) {
+    // Activate investShip (2x repeat) by placing distinct Investor operators on the board.
+    const invOps = (gd.visibleChess || []).filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor
+      && (gd.chess(id)?.bonds || []).includes('investShip') && gd.baseIdOf(id) !== gd.baseIdOf(FLAMETAIL));
+    const need = gd.bond('investShip')?.activeCount ?? 3;
+    for (let i = 0; i < Math.min(need, invOps.length); i++) {
+      const tile = legalTileFor(h.m, p0, invOps[i]);
+      if (tile) give(h.m, p0, invOps[i], 'board', tile);
+    }
+    p0.recompute();
+  }
+  return s;
+}
+
+test('SP19 (Pillar 1-j): 1st Flametail obtain grant + cascade merge matches real ps.buy() bit-for-bit', () => {
+  let verified = false;
+  for (const seed of [201, 202, 203, 204, 205, 206, 207, 208]) {
+    const { h, gd, p0, card, pairUp } = pinusSeat(seed, { round: 9, level: 5, funds: 40 });
+    try {
+      assert.equal(hasObtainPoolCharGrant(gd, FLAMETAIL), true, 'Flametail has SERVER_POOL_CHAR on gain');
+      assert.equal(hasObtainPoolCharGrant(gd, 'chess_char_1_01_a'), false, 'non-grant operator returns false');
+      // Pair up every Pinus pool operator so whichever one Flametail grants triggers a cascade merge!
+      for (const pid of PINUS_OPS) pairUp(pid);
+      p0.shop.slots[0] = card(FLAMETAIL);
+
+      const snapBefore = JSON.stringify({
+        shop: h.m.rngShop.state(),
+        meta: h.m.rngMeta.state(),
+        hand: p0.hand.map((q) => q && `${q.uid}:${q.id}`),
+        offers: p0.offers.length,
+      });
+      const cascade = predictObtainCascade(h.m, p0, FLAMETAIL);
+      assert.ok(cascade, 'cascade prediction returned');
+      assert.equal(cascade.granted.length, 1, '1x repeat grants 1 Pinus operator');
+      assert.equal(cascade.mergeOffers.length, 1, 'granted op triggers 1 cascade merge offer');
+      assert.equal(cascade.mergeOffers[0].isRoot, false, 'merge is a cascade merge, not the root buy');
+      // Reading changed no live state
+      assert.equal(JSON.stringify({
+        shop: h.m.rngShop.state(),
+        meta: h.m.rngMeta.state(),
+        hand: p0.hand.map((q) => q && `${q.uid}:${q.id}`),
+        offers: p0.offers.length,
+      }), snapBefore);
+
+      const beforeIds = new Set(p0.allChess().map((q) => q.uid));
+      assert.ok(p0.buy(0).ok, 'real Flametail buy succeeds');
+      const newOffers = p0.offers.map((o) => (o.slots || []).map((x) => x.id));
+      assert.deepEqual(newOffers, cascade.mergeOffers.map((o) => o.ids), 'cascade merge offer matches bit-for-bit');
+      assert.equal(h.m.rngShop.state(), cascade.rng.state(), 'rngShop ends bit-for-bit identical');
+      assert.equal(h.m.rngMeta.state(), cascade.rngMeta.state(), 'rngMeta ends bit-for-bit identical');
+      const mergedElite = p0.allChess().find((q) => !beforeIds.has(q.uid) && gd.isGolden(q.id));
+      assert.ok(mergedElite && gd.baseIdOf(mergedElite.id) === cascade.granted[0].base, 'real cascade merged the predicted op');
+      verified = true;
+      break;
+    } finally {
+      h.m.dispose();
+    }
+  }
+  assert.ok(verified, 'verified 1x Flametail cascade parity');
+});
+
+test('SP19 (Pillar 1-j): 3rd Flametail under Investor 2x matches Elite merge + 2x2=4 Pinus grants + cascades bit-for-bit', () => {
+  const { h, p0, card, pairUp } = pinusSeat(211, { round: 10, level: 6, funds: 50, investor: true });
+  try {
+    assert.equal(h.m.dispatcher.investRepeat(p0), 2, 'Investor 2x active');
+    pairUp(FLAMETAIL);
+    for (const pid of PINUS_OPS) pairUp(pid);
+    p0.shop.slots[0] = card(FLAMETAIL);
+
+    const cascade = predictObtainCascade(h.m, p0, FLAMETAIL);
+    assert.ok(cascade, 'Investor 2x Elite Flametail cascade returned');
+    assert.equal(cascade.granted.length, 4, 'Elite garrison_149_b (count 2) x Investor (2) = 4 Pinus grants');
+    assert.ok(cascade.mergeOffers.length >= 2, 'root Flametail merge + at least 1 cascade merge');
+    assert.equal(cascade.mergeOffers[0].isRoot, true, 'root Flametail merge offer runs first');
+
+    assert.ok(p0.buy(0).ok, 'real 3rd Flametail buy succeeds');
+    const realOffers = p0.offers.map((o) => (o.slots || []).map((x) => x.id));
+    assert.deepEqual(realOffers, cascade.mergeOffers.map((o) => o.ids), 'all root + cascade offers match bit-for-bit');
+    assert.equal(h.m.rngShop.state(), cascade.rng.state(), 'rngShop ends bit-for-bit identical');
+    assert.equal(h.m.rngMeta.state(), cascade.rngMeta.state(), 'rngMeta ends bit-for-bit identical');
+  } finally {
+    h.m.dispose();
+  }
+});
+
+test('SP19 (Pillar 1-j): prtsSpendPlan prices non-merging 1st Flametail cascade merge higher and aligns post-cascade step 1', () => {
+  const { h, gd, p0, card, pairUp } = pinusSeat(221, { round: 9, level: 5, funds: 40 });
+  try {
+    for (const pid of PINUS_OPS) pairUp(pid);
+    p0.botStrategyState.prts.role = 'hyper';
+    p0.shop.slots = p0.shop.slots.map((x, i) => (i === 0 ? card(FLAMETAIL) : (x ? { ...x, sold: true } : x)));
+
+    const cascade = predictObtainCascade(h.m, p0, FLAMETAIL);
+    assert.ok(cascade && cascade.mergeOffers.length === 1, 'setup triggers 1 cascade merge');
+
+    // Compare live spend plan WITH rngMeta cascade prediction vs opaque rngMeta (brick/no cascade read)
+    const planWithCascade = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+    const optWith = planWithCascade.options.find((o) => o.idx === 0);
+    const realMeta = h.m.rngMeta;
+    h.m.rngMeta = Object.assign(() => realMeta(), { state: () => 'opaque' });
+    let optWithout;
+    try {
+      const planWithout = prtsSpendPlan(h.m, p0, buildContext(h.m, p0), { shops: [] });
+      optWithout = planWithout.options.find((o) => o.idx === 0);
+    } finally {
+      h.m.rngMeta = realMeta;
+    }
+    assert.ok(optWith && optWith.hasObtainCascade && optWith.cascadeOfferBonus > 0, 'plan tags and bonuses cascade merge');
+    assert.ok(optWith.v > (optWithout?.v ?? 0) + 14, 'cascade merge scores strictly higher than non-cascade buy');
+
+    // Verify post-cascade rngShop + taken yields exact future step 1 shop after real buy + reward pick
+    const pick = prtsOfferPick(h.m, p0, {
+      tier: cascade.mergeOffers[0].tier,
+      source: 'merge',
+      slots: cascade.mergeOffers[0].ids.map((x) => ({ kind: 'chess', id: x, price: 0, sold: false })),
+    }, buildContext(h.m, p0));
+    const afterTaken = new Map(cascade.taken);
+    if (pick.idx >= 0) {
+      const pb = gd.baseIdOf(cascade.mergeOffers[0].ids[pick.idx]);
+      afterTaken.set(pb, (afterTaken.get(pb) || 0) + 1);
+    }
+    const predictedNext = peekFutureShops(h.m, p0, 1, { rng: cascade.rng, taken: afterTaken })[0];
+    assert.ok(p0.buy(0).ok, 'real Flametail buy succeeds');
+    if (pick.idx >= 0) assert.ok(p0.pickReward(pick.idx).ok, 'real cascade reward pick succeeds');
+    assert.ok(p0.refresh().ok, 'real refresh succeeds');
+    assert.deepEqual(
+      p0.shop.slots.map((x) => x?.id ?? null),
+      predictedNext.slots.map((x) => x?.id ?? null),
+      'post-cascade step-1 shop matches peekFutureShops bit-for-bit',
+    );
   } finally {
     h.m.dispose();
   }

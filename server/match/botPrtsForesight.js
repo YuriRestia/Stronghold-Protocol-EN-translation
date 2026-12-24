@@ -251,6 +251,229 @@ export function predictMergeOffer(m, ps, chessId, { rng = null, taken = null, ah
   return { id: chessId, base, tier, ids, rng: r, taken: after };
 }
 
+const MAX_OBTAIN_CASCADE = 16;
+
+function fallbackInvestRepeat(gd, ps) {
+  const b = ps?.bonds?.investShip;
+  if (!b || !b.active) return 1;
+  const bond = typeof gd?.bond === 'function' ? gd.bond('investShip') : null;
+  const bb = bond?.bb && typeof bond.bb === 'object' ? bond.bb : {};
+  const base = Number.isInteger(bb.count) && bb.count > 1 ? bb.count : 2;
+  const ms = Array.isArray(bond?.layerMilestones) ? bond.layerMilestones.find((x) => x && Number(x.layer) > 0) : null;
+  const hi = ms ? Number(ms.layer) : Number.isFinite(bb.layer) && bb.layer > 0 ? bb.layer : 100;
+  return b.layers >= hi ? base + 1 : base;
+}
+
+/**
+ * Pure P1 check: true when acquiring `chessId` (either its base form or its merged elite form)
+ * fires a `SERVER_GAIN` `SERVER_POOL_CHAR` garrison that rolls units from a `choices.json` pool.
+ */
+export function hasObtainPoolCharGrant(gd, chessId) {
+  if (!gd || !chessId) return false;
+  const base = gd.baseIdOf(chessId);
+  const goldenId = gd.goldenIdOf(base);
+  const ids = goldenId && goldenId !== chessId ? [chessId, goldenId] : [chessId];
+  for (const cid of ids) {
+    const rec = gd.chess(cid);
+    if (!rec || !Array.isArray(rec.garrisonIds)) continue;
+    for (const gid of rec.garrisonIds) {
+      const g = gd.garrison(gid);
+      if (g && g.eventType === 'SERVER_GAIN' && g.effectKey === 'SERVER_POOL_CHAR'
+        && typeof g.bbStr?.pool === 'string' && g.bbStr.pool.length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Deterministically simulate acquiring `chessId` (shop buy or chained plan buy) across:
+ *   1. `acquireChess` -> `_mergeChess` (`pushRewardOffer('merge')` drawing from cloned `rngShop`)
+ *   2. `onGain` `SERVER_POOL_CHAR` unit grants (`m.rollPool` drawing from cloned `rngMeta`, repeated
+ *      by `investRepeat`), recursing depth-first into any cascade merges those granted units trigger.
+ *
+ * Clones only: never mutates `m.rngShop`, `m.rngMeta`, `m.pool`, `ps.diyStock`, or live seat pieces.
+ * Returns `{ id, granted, mergeOffers, rng, rngMeta, taken, virtualCounts }` or `null` when
+ * streams/rollPool are missing/unclonable or an elite along the chain runs Mod Z module code.
+ */
+export function predictObtainCascade(m, ps, chessId, {
+  rng = null,
+  rngMeta = null,
+  taken = null,
+  ahead = 0,
+  level = null,
+  virtualCounts = null,
+} = {}) {
+  if (!m || !ps || !chessId || !m.pool || typeof m.rollPool !== 'function') return null;
+  const shopStream = rng ?? m.rngShop;
+  const metaStream = rngMeta ?? m.rngMeta;
+  if (!shopStream || typeof shopStream.clone !== 'function') return null;
+  if (!metaStream || typeof metaStream.clone !== 'function') return null;
+  const gd = gdOf(m, ps);
+  if (!gd || typeof gd.rewardOffer !== 'function') return null;
+  const rootRec = gd.chess(chessId);
+  if (!rootRec || (rootRec.isDiy && !rootRec.diyFor)) return null;
+
+  const rShop = shopStream.clone();
+  const rMeta = metaStream.clone();
+  const after = new Map(taken || []);
+  const vCounts = virtualCounts ? new Map(virtualCounts) : ownedNonGoldenCounts(gd, ps);
+  const vDiyLeft = new Map();
+  if (ps.diyStock?.entries?.size) {
+    for (const [id, entry] of ps.diyStock.entries) {
+      vDiyLeft.set(id, entry.left);
+    }
+  }
+  const vPoolCopies = new Map();
+  const locsOf = (base) => {
+    let arr = vPoolCopies.get(base);
+    if (!arr) {
+      arr = [];
+      const locs = typeof ps._chessLocations === 'function' ? ps._chessLocations() : [];
+      for (const l of locs) {
+        if (gd.isGolden(l.piece.id) || gd.baseIdOf(l.piece.id) !== base) continue;
+        arr.push(l.piece.poolCopies || 0);
+      }
+      vPoolCopies.set(base, arr);
+    }
+    return arr;
+  };
+  const takePool = (base, n, shared) => {
+    if (!(n > 0)) return;
+    if (shared) after.set(base, (after.get(base) || 0) + n);
+    else if (vDiyLeft.has(base)) vDiyLeft.set(base, vDiyLeft.get(base) - n);
+  };
+  const poolHasLeft = (base, shared) => {
+    if (shared) {
+      const e = m.pool.entries?.get?.(base);
+      if (!e) return true;
+      return (e.left - (after.get(base) || 0)) >= 1;
+    }
+    if (!vDiyLeft.has(base)) return true;
+    return vDiyLeft.get(base) >= 1;
+  };
+  const curExtra = () => {
+    if (!ps.diyStock?.entries?.size) return null;
+    const out = [];
+    for (const [id, entry] of ps.diyStock.entries) {
+      const left = vDiyLeft.get(id) ?? entry.left;
+      if (left > 0) out.push([id, { ...entry, left }]);
+    }
+    return out.length ? out : null;
+  };
+
+  const before = Math.max(0, Math.trunc(Number(ahead) || 0));
+  if (before > 0) {
+    const rBase = gd.baseIdOf(chessId);
+    const rOwn = typeof ps.poolOf === 'function' ? ps.poolOf(rBase) : m.pool;
+    const rShared = rOwn === m.pool;
+    const rInPool = !!rOwn?.entries?.get?.(rBase);
+    for (let i = 0; i < before; i++) {
+      if (rInPool) takePool(rBase, 1, rShared);
+      vCounts.set(rBase, (vCounts.get(rBase) || 0) + 1);
+      locsOf(rBase).push(rInPool ? 1 : 0);
+    }
+  }
+
+  const repeat = typeof m.dispatcher?.investRepeat === 'function'
+    ? m.dispatcher.investRepeat(ps)
+    : fallbackInvestRepeat(gd, ps);
+  const ro = gd.rewardOffer();
+  const shopLevel = level ?? (ps.shop?.level ?? 1);
+  const offerTier = Math.min(shopLevel + ro.tierOffset, ro.maxTier);
+  const pools = gd.choices?.pools && typeof gd.choices.pools === 'object' ? gd.choices.pools : {};
+  const granted = [];
+  const mergeOffers = [];
+  let steps = 0;
+  let aborted = false;
+
+  const simulateAcquire = (id, { isRoot = false, isGoldenGrant = false } = {}) => {
+    if (aborted) return;
+    const rec = gd.chess(id);
+    if (!rec || (rec.isDiy && !rec.diyFor)) return;
+    const base = gd.baseIdOf(id);
+    const isGolden = !!rec.isGolden || isGoldenGrant;
+    const mergeNeed = gd.mergeCount(base);
+    const own = typeof ps.poolOf === 'function' ? ps.poolOf(base) : m.pool;
+    const shared = own === m.pool;
+    const inPool = !!own?.entries?.get?.(base);
+    const takenIncoming = inPool ? (isGolden ? (gd.goldenCopies || 3) : 1) : 0;
+    if (takenIncoming > 0) takePool(base, takenIncoming, shared);
+
+    let ownedId = id;
+    const curOwned = vCounts.get(base) || 0;
+    if (!isGolden && mergeNeed > 1 && curOwned + 1 >= mergeNeed) {
+      const goldenId = gd.goldenIdOf(base);
+      if (!goldenId || eliteRunsModuleCode(gd, goldenId)) {
+        aborted = true;
+        return;
+      }
+      const list = locsOf(base);
+      let copies = takenIncoming;
+      const toConsume = Math.min(mergeNeed - 1, list.length);
+      for (let i = 0; i < toConsume; i++) copies += list[i];
+      list.splice(0, toConsume);
+      const topUp = inPool ? Math.max(0, (gd.goldenCopies || 0) - copies) : 0;
+      if (topUp > 0) takePool(base, topUp, shared);
+      vCounts.set(base, Math.max(0, curOwned + 1 - mergeNeed));
+
+      const pool = poolAfterTaking(m.pool, after);
+      const extra = curExtra();
+      const ids = [];
+      const fresh = (oid) => !ids.includes(oid);
+      for (let i = 0; i < ro.count; i++) {
+        let oid = null;
+        for (let tt = offerTier; tt >= 1 && !oid; tt--) {
+          oid = pool.roll(rShop, { tier: tt, filter: fresh, extra });
+        }
+        if (oid) ids.push(oid);
+      }
+      mergeOffers.push({ id, base, tier: offerTier, ids, isRoot });
+      ownedId = goldenId;
+    } else if (!isGolden) {
+      vCounts.set(base, curOwned + 1);
+      locsOf(base).push(takenIncoming);
+    }
+
+    const ownedRec = gd.chess(ownedId);
+    if (!ownedRec || !Array.isArray(ownedRec.garrisonIds)) return;
+    for (const gid of ownedRec.garrisonIds) {
+      if (aborted) return;
+      const g = gd.garrison(gid);
+      if (!g || g.eventType !== 'SERVER_GAIN' || g.effectKey !== 'SERVER_POOL_CHAR') continue;
+      if (g.bbStr?.conditionkey === 'character_same_row') continue;
+      const poolId = g.bbStr?.pool;
+      if (typeof poolId !== 'string' || !Object.hasOwn(pools, poolId)) continue;
+      if (pools[poolId]?.kind !== 'chess') continue;
+      const perTrigger = Math.min(10, Number.isFinite(Number(g.bb?.count)) ? Number(g.bb.count) : 1);
+      for (let rep = 0; rep < repeat; rep++) {
+        for (let i = 0; i < perTrigger; i++) {
+          if (aborted || steps >= MAX_OBTAIN_CASCADE) return;
+          steps++;
+          const fakeM = { gd, rngMeta: rMeta, pool: poolAfterTaking(m.pool, after) };
+          const rolled = m.rollPool.call(fakeM, poolId, {
+            shopLevel,
+            extra: curExtra(),
+            chessOf: (cid) => gd.chess(cid),
+          });
+          if (!rolled || rolled.kind !== 'chess') continue;
+          const grantId = rolled.golden ? (gd.goldenIdOf(rolled.id) || rolled.id) : rolled.id;
+          const gBase = gd.baseIdOf(grantId);
+          const gOwn = typeof ps.poolOf === 'function' ? ps.poolOf(gBase) : m.pool;
+          if (!poolHasLeft(gBase, gOwn === m.pool)) continue;
+          granted.push({ id: grantId, base: gBase, golden: !!rolled.golden });
+          simulateAcquire(grantId, { isRoot: false, isGoldenGrant: !!rolled.golden });
+        }
+      }
+    }
+  };
+
+  simulateAcquire(chessId, { isRoot: true, isGoldenGrant: !!rootRec.isGolden });
+  if (aborted) return null;
+  return { id: chessId, granted, mergeOffers, rng: rShop, rngMeta: rMeta, taken: after, virtualCounts: vCounts };
+}
+
 /**
  * How long a merge offer read stays exact. With seat streams (match/botTasks.js withSeatStreams: a bot seat draws from
  * a stream of its own while its steps run, every step of its prep) only her own draws move it: refreshes, merges (their
