@@ -2042,3 +2042,75 @@ test('Pillar 1-m v15: visiKeepFarm holds golden Executor Alter + Civilight past 
     b.m.dispose();
   }
 });
+
+test('Pillar 1-m v16: multi-retrigger seat hunts & locks Flametail, relaxes R10+ printer ramp hold, and enforces boss floor on high-yield cycle', () => {
+  // 1. Bug A: band_lisa + Suzuran (>= 2 sources) buys Flametail in naturalInfiniteSteps and keeps her sale-locked
+  //    in prtsEngineSync even while *Swire is still the active pre-unlock target.
+  const a = makeHyper(132, { round: 11, lp: 15, funds: 12, level: 5 });
+  try {
+    const { m, gd, ps } = a;
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 35);
+    give(m, ps, 'chess_char_3_03_b', 'board', legalTileFor(m, ps, 'chess_char_3_03_b')); // *Swire
+    give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a')); // Suzuran
+    give(m, ps, MOUNTAIN_BASE, 'board', legalTileFor(m, ps, MOUNTAIN_BASE));
+    ps.recompute();
+    ps.layers.investShip = 35;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 35 };
+
+    const ftId = 'chess_char_4_19_a';
+    const price = gd.chessPrice(ftId);
+    ps.shop.slots = [{ kind: 'chess', id: ftId, price, basePrice: price, sold: false, frozen: false }];
+    const gen = naturalInfiniteSteps(m, ps, { maxActions: 1, reserve: 0 });
+    gen.next();
+    assert.equal(ps.shop.slots[0].sold, true, 'multi-retrigger seat must buy Flametail');
+    const ft = ps.allChess().find((p) => gd.baseIdOf(p.id) === ftId);
+    assert.ok(ft, 'Flametail must not be insta-sold after buy');
+    prtsEngineSync(m, ps);
+    assert.ok(ps.botStrategyState?.prts?.engineKeep?.uids?.includes(ft.uid), 'prtsEngineSync must lock Flametail on 2+ source seat');
+  } finally {
+    a.m.dispose();
+  }
+
+  // 2. Bug B: relaxesPlanHoldForEngine enables R11 investShip 35L + Mountain, stays false at 20L or without printer.
+  const b = makeHyper(133, { round: 11, lp: 15, funds: 15, level: 5 });
+  try {
+    const { m, ps } = b;
+    const policy = new PrtsHyperPolicy();
+    ps.recompute();
+    ps.layers.investShip = 35;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 35 };
+    assert.equal(policy.relaxesPlanHoldForEngine(m, ps), false, 'no round_gain_char printer -> must stay false');
+    give(m, ps, MOUNTAIN_BASE, 'board', legalTileFor(m, ps, MOUNTAIN_BASE));
+    ps.recompute();
+    ps.layers.investShip = 35;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 35 };
+    assert.equal(policy.relaxesPlanHoldForEngine(m, ps), true, 'R11 investShip 35L + Mountain must relax plan hold');
+    ps.layers.investShip = 20;
+    assert.equal(policy.relaxesPlanHoldForEngine(m, ps), false, 'investShip 20L must still keep plan hold');
+  } finally {
+    b.m.dispose();
+  }
+
+  // 3. Bug C: scoreCycleShopSlot on R14 bossConvCashOut respects 20g floor even for high-yield obtain stackers.
+  const c = makeHyper(134, { round: 14, lp: 15, funds: 15, level: 6 });
+  try {
+    const { m, gd, ps } = c;
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 121);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    ps.recompute();
+    ps.layers.investShip = 121;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 200 };
+
+    const gnosisId = 'chess_char_4_13_a'; // T4 high-yield obtain stacker
+    const slot = { kind: 'chess', id: gnosisId, price: 2, basePrice: 2, sold: false, frozen: false };
+    assert.equal(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0), -1, 'R14 funds=15 < 20g must block -1g high-yield cycle');
+    ps.funds = 22;
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R14 funds=22 >= 20g must allow -1g high-yield cycle');
+  } finally {
+    c.m.dispose();
+  }
+});

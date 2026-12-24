@@ -12,7 +12,9 @@ import {
   classifyEngineRole,
   converterTargetBonds,
   copyFrontOperators,
+  hasUnitObtainTrait,
   prtsPriceToken,
+  retriggerSources,
   retriggerTable,
   traitBuyValues,
   traitsOf,
@@ -696,6 +698,7 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   const highYieldStackCycleOk = !profitOnly
     && highYieldLayers >= 10
     && basePrice - cashBack <= 1 + 1e-9
+    && (!bossConvCashOut || maxNetSpend > 0)
     && ps.funds - price >= (bossConvCashOut ? reserve : (reserve + 5))
     && hasUnlockedEngine(m, ps, gd);
   const minLeftFunds = bossConvCashOut
@@ -875,6 +878,14 @@ export function* naturalInfiniteSteps(m, ps, {
 
   let acts = 0;
   let dry = 0;
+  const isMultiRetriggerUnitTarget = (id) => {
+    if (m.round >= (gd.hiddenRound ?? gd.bossRound)) return false;
+    if (!hasUnitObtainTrait(gd, id)) return false;
+    if (retriggerSources(m, ps, { gd }).length < 2) return false;
+    const base = gd.baseIdOf(id);
+    if (gd.isGolden(id)) return true;
+    return !ps.allChess().some((x) => gd.baseIdOf(x.id) === base && gd.isGolden(x.id));
+  };
   const takeTrackedOffers = () => {
     if (!ps.offers?.length || !takeOffers) return false;
     const beforePieces = ps.allChess();
@@ -904,7 +915,7 @@ export function* naturalInfiniteSteps(m, ps, {
       const isNewEngineBridge = !beforeBases.has(base) && (rec.bonds || []).some(
         (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
       );
-      if (isKeyMeta || isNewEngineRole || isConverterMergeCopy || isSecondCopyFin || isNewEngineBridge) {
+      if (isKeyMeta || isNewEngineRole || isConverterMergeCopy || isSecondCopyFin || isNewEngineBridge || isMultiRetriggerUnitTarget(q.id)) {
         keepUids.add(q.uid);
       }
     }
@@ -957,7 +968,17 @@ export function* naturalInfiniteSteps(m, ps, {
       }
     });
     if (cashIdx >= 0) {
+      const beforeUids = new Set(ps.allChess().map((q) => q.uid));
+      const boughtId = ps.shop.slots[cashIdx]?.id;
+      const retainUnitTarget = !!boughtId && isMultiRetriggerUnitTarget(boughtId);
       if (tryAction(() => ps.buy(cashIdx))) {
+        if (retainUnitTarget) {
+          for (const q of ps.allChess()) {
+            if (!beforeUids.has(q.uid) && isMultiRetriggerUnitTarget(q.id)) {
+              keepUids.add(q.uid);
+            }
+          }
+        }
         acts++;
         dry = 0;
         yield;
@@ -1069,6 +1090,7 @@ export function* naturalInfiniteSteps(m, ps, {
           }
         }
       }
+      const hasMultiRetrigger = retriggerSources(m, ps, { gd }).length >= 2;
       const visiActive = !!ps.bonds?.visiShip?.active;
       const invLNow = ps.layers?.investShip || 0;
       const isBossRound = m.round >= gd.bossRound;
@@ -1129,6 +1151,7 @@ export function* naturalInfiniteSteps(m, ps, {
           || (base === ASTGENNE_BASE && wantAstgenne)
           || wantsGenericConv;
         const wantsRetrigger = !isFinalRound && huntExtras && !ownedBases.has(base) && retriggerBases.has(base) && (hasObtainOwned || investActive);
+        const wantsUnitTarget = !isFinalRound && hasMultiRetrigger && hasUnitObtainTrait(gd, slot.id) && !goldenBases.has(base);
         const wantsCopyStart = !isFinalRound && huntExtras && !ownedBases.has(base) && copyPrepStartBases.has(base) && hasPrepStartTrigger;
         const wantsCopyEnd = huntExtras && !ownedBases.has(base) && copyPrepEndBases.has(base) && hasPrinter;
         const isQualifiedPrinter = roleTag.isEnginePrinter && (
@@ -1146,7 +1169,7 @@ export function* naturalInfiniteSteps(m, ps, {
         );
         const isPrinter = (!ownedBases.has(base) && (ENGINE_PRINTER_BASES.has(base) || isQualifiedPrinter))
           || wantsEx501 || wantsCiv || wantsSaria || wantsSwire || wantsMtn || wantsConverter
-          || wantsRetrigger || wantsCopyStart || wantsCopyEnd;
+          || wantsRetrigger || wantsUnitTarget || wantsCopyStart || wantsCopyEnd;
         const inactiveMatches = (rec.bonds || []).filter(
           (b) => ENGINE_BONDS.includes(b) && !isBondBlocked(m, gd, b) && !ps.bonds?.[b]?.active,
         );
@@ -1168,16 +1191,16 @@ export function* naturalInfiniteSteps(m, ps, {
         const freeHandNow = countFree(ps.hand);
         const hotSpin = invMul >= 3 || visiHot || miraHot;
         if (!merges && !isPrinter && !fillsBridge && !completesConvBond && !advancesConvBond) return;
-        if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !completesConvBond && !advancesConvBond
+        if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsUnitTarget && !completesConvBond && !advancesConvBond
           && (freeHandNow < 5 || ps.funds - price < reserve + 8)) return;
-        const convMinFunds = (wantsConverter && (unlockedNow || isBossRound)) ? (reserve + 1) : (reserve + 2);
-        if ((wantsConverter || wantsSaria || completesConvBond) && !merges && !completesBridge
+        const convMinFunds = (wantsConverter && (unlockedNow || isBossRound)) || wantsUnitTarget ? (reserve + 1) : (reserve + 2);
+        if ((wantsConverter || wantsSaria || wantsUnitTarget || completesConvBond) && !merges && !completesBridge
           && (freeHandNow < 1 || ps.funds - price < convMinFunds)) return;
-        if (advancesConvBond && !merges && !completesBridge && !wantsConverter && !wantsSaria && !completesConvBond
+        if (advancesConvBond && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsUnitTarget && !completesConvBond
           && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
-        if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsCopyStart && !wantsCopyEnd && !completesConvBond && !advancesConvBond
+        if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsUnitTarget && !wantsCopyStart && !wantsCopyEnd && !completesConvBond && !advancesConvBond
           && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
-        const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsMtn ? 165 : 0) + (wantsEx501 ? 155 : 0)
+        const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsMtn ? 165 : 0) + (wantsUnitTarget ? 162 : 0) + (wantsEx501 ? 155 : 0)
           + (completesConvBond ? 156 : 0) + (advancesConvBond ? 136 : 0)
           + (wantsRetrigger ? 158 : 0) + (wantsCopyStart ? 148 : 0) + (wantsCopyEnd ? 146 : 0)
           + (wantsSwire ? 145 : 0) + (base === ASTGENNE_BASE && wantAstgenne ? 150 : 0)

@@ -752,9 +752,16 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const gd = ps?.gd || m?.gd;
     const unlocked = this.hasUnlockedEngine(m, ps, gd);
     const closing = !unlocked && closingUnlockGap(m, ps, gd).closing;
+    const latePrinterRamp = !unlocked
+      && !!gd
+      && (m?.round ?? 0) >= 10
+      && (m?.round ?? 0) < (gd.bossRound ?? 14)
+      && deckCountingBonds(gd).some((b) => !!ps?.bonds?.[b]?.active
+        && (ps.layers?.[b] || 0) >= 30
+        && hasRoundGainPrinter(gd, ps, b));
     return this.isDesignatedEngineSeat(m, ps)
       && (ps?.lp ?? 0) >= (unlocked ? HYPER_UNLOCKED_MIN_LP : 12)
-      && (unlocked || closing);
+      && (unlocked || closing || latePrinterRamp);
   }
 
   /** @returns {boolean} */

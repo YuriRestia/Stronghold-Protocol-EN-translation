@@ -102,6 +102,24 @@ export function prtsEngineSync(m, ps, ctx = null) {
   }
   if ((st.active || (keepDip && m.round < gd.bossRound)) && typeof ps?.allChess === 'function') {
     const owned = ps.allChess().filter((p) => p?.kind === 'chess');
+    if (st.plan.sources.length >= 2 && m.round < (gd.hiddenRound ?? gd.bossRound)) {
+      const goldenUnitBases = new Set(
+        owned.filter((p) => gd.isGolden(p.id) && hasUnitObtainTrait(gd, p.id)).map((p) => gd.baseIdOf(p.id)),
+      );
+      const lockedGoldBases = new Set();
+      for (const p of owned) {
+        if (!hasUnitObtainTrait(gd, p.id)) continue;
+        const base = gd.baseIdOf(p.id);
+        if (goldenUnitBases.has(base)) {
+          if (gd.isGolden(p.id) && !lockedGoldBases.has(base)) {
+            lockedGoldBases.add(base);
+            addUid(p.uid);
+          }
+        } else {
+          addUid(p.uid);
+        }
+      }
+    }
     const table = retriggerTable(gd);
     const retriggerBases = new Set(table.operators.map((s) => gd.baseIdOf(s.chessId)));
     const obtainBases = new Set(table.obtain.map((id) => gd.baseIdOf(id)));
