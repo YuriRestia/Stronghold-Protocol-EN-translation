@@ -202,8 +202,8 @@ export function validateCustomChallenge(raw, data = null) {
     }
     const clean = {
       charId: pick.charId,
-      skillIndex: Number.isInteger(pick.skillIndex) ? pick.skillIndex : 0,
-      uniEquipId: typeof pick.uniEquipId === 'string' && pick.uniEquipId ? pick.uniEquipId : null,
+      ...(Number.isInteger(pick.skillIndex) ? { skillIndex: pick.skillIndex } : {}),
+      ...(typeof pick.uniEquipId === 'string' && pick.uniEquipId ? { uniEquipId: pick.uniEquipId } : pick.uniEquipId === null ? { uniEquipId: null } : {}),
     };
     slots[slotId] = clean;
     nonNullPicks[slotId] = clean;
@@ -211,6 +211,7 @@ export function validateCustomChallenge(raw, data = null) {
   if (data && Object.keys(nonNullPicks).length) {
     const res = validateDiyPicks(nonNullPicks, { data });
     if ('error' in res) return { ok: false, error: `forcedDiy: ${res.detail || res.error}` };
+    for (const [slotId, validated] of Object.entries(res.picks)) slots[slotId] = validated;
   }
 
   const rawLoadouts = sRaw.forcedLoadouts == null ? {} : sRaw.forcedLoadouts;

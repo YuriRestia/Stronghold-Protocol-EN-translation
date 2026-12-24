@@ -154,3 +154,46 @@ test('Match customChallenge: forcing default skill/module overrides player loado
     h.m.dispose();
   }
 });
+
+test('Match customChallenge: gifting normal and elite forced custom operators (including prototype with omitted skillIndex)', () => {
+  const checked = validateCustomChallenge({
+    id: 'ch_gift_diy',
+    name: 'Gift Custom Operators',
+    start: {
+      startRound: 1,
+      forcedDiy: {
+        slots: {
+          chess_char_5_diy1_a: { charId: 'char_601_cguard' },
+          chess_char_6_diy1_a: { charId: 'char_4132_ascln', skillIndex: 1, uniEquipId: 'uniequip_002_ascln' },
+        },
+      },
+      giftChess: [
+        { id: 'chess_char_5_diy1_a', count: 1 },
+        { id: 'chess_char_6_diy1_b', count: 1 },
+      ],
+    },
+    endAt: { kind: 'prep', round: 2 },
+  }, DATA);
+  assert.equal(checked.ok, true, checked.error);
+
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'NORMAL',
+    fake: true,
+    customChallenge: checked.challenge,
+    seats: [{ seat: 0, playerId: 'p_1', name: 'Tester', isBot: false, connected: true }],
+  });
+  try {
+    const ps = h.m.order[0];
+    assert.equal(ps.diy.chess_char_5_diy1_a.charId, 'char_601_cguard');
+    assert.equal(ps.diy.chess_char_6_diy1_a.charId, 'char_4132_ascln');
+
+    h.start();
+    assert.ok(h.drive(() => h.ended != null));
+    const ownedIds = ps.allChess().map((q) => q.id);
+    assert.ok(ownedIds.includes('chess_char_5_diy1_a'), 'normal prototype custom operator gifted');
+    assert.ok(ownedIds.includes('chess_char_6_diy1_b'), 'elite owned custom operator gifted');
+  } finally {
+    h.m.dispose();
+  }
+});

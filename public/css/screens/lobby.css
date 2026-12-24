@@ -1451,14 +1451,14 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 @media (max-width: 36rem) { .chal-card { grid-template-columns: auto 1fr; } .chal-card__pts, .chal-card__freeze { justify-self: start; } }
 
 /* Custom Challenge Editor (YuriRestia#122) */
-.ced { display: grid; grid-template-columns: 3.1rem 1fr; gap: .16rem; min-height: 6.2rem; max-height: 75vh; }
-.ced-side { display: flex; flex-direction: column; gap: .08rem; border-right: 1px solid rgba(255, 255, 255, .14); padding-right: .12rem; overflow-y: auto; }
+.ced { display: grid; grid-template-columns: 3.1rem 1fr; gap: .16rem; height: min(74vh, 7.6rem); min-height: 0; }
+.ced-side { display: flex; flex-direction: column; gap: .08rem; min-height: 0; border-right: 1px solid rgba(255, 255, 255, .14); padding-right: .12rem; overflow-y: auto; }
 .ced-side__actions { display: flex; flex-wrap: wrap; gap: .06rem; }
 .ced-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .05rem; }
 .ced-item { width: 100%; text-align: left; background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .12); color: inherit; padding: .07rem .09rem; cursor: pointer; display: flex; flex-direction: column; gap: .02rem; }
 .ced-item.is-active { border-color: rgba(140, 200, 255, .75); background: rgba(140, 200, 255, .14); }
 .ced-item__meta { opacity: .7; font-size: calc(.115 * var(--t)); }
-.ced-main { display: flex; flex-direction: column; gap: .1rem; overflow-y: auto; padding-right: .04rem; }
+.ced-main { display: flex; flex-direction: column; gap: .1rem; min-height: 0; overflow-y: auto; padding-right: .04rem; }
 .ced-head { display: flex; flex-wrap: wrap; gap: .1rem; justify-content: space-between; align-items: flex-start; }
 .ced-head__meta { flex: 1 1 4rem; display: flex; flex-direction: column; gap: .06rem; }
 .ced-head__btns { display: flex; flex-wrap: wrap; gap: .06rem; }
@@ -1466,7 +1466,7 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 .ced-tabs { display: flex; gap: .06rem; border-bottom: 1px solid rgba(255, 255, 255, .14); padding-bottom: .06rem; }
 .ced-tabs button { font: inherit; background: none; border: 1px solid transparent; color: inherit; opacity: .7; padding: .04rem .1rem; cursor: pointer; }
 .ced-tabs button.is-on { opacity: 1; border-color: rgba(140, 200, 255, .6); background: rgba(140, 200, 255, .14); }
-.ced-body { display: flex; flex-direction: column; gap: .12rem; }
+.ced-body { display: flex; flex-direction: column; gap: .12rem; padding-bottom: .24rem; }
 .ced-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(2.5rem, 1fr)); gap: .08rem; }
 .ced-grid2 label, .ced-slot { display: flex; flex-direction: column; gap: .03rem; font-size: calc(.125 * var(--t)); }
 .ced-sec h4 { margin: 0 0 .06rem; font-size: calc(.13 * var(--t)); opacity: .88; }
@@ -1487,4 +1487,4 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 .ced-empty { opacity: .65; list-style: none; }
 .settle-ced { margin-top: .1rem; padding: .08rem .12rem; border: 1px solid rgba(255, 255, 255, .18); background: rgba(0, 0, 0, .28); }
 .settle-ced ul { list-style: none; margin: .05rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: .08rem; font-size: calc(.125 * var(--t)); }
-@media (max-width: 44rem) { .ced { grid-template-columns: 1fr; } .ced-side { border-right: none; border-bottom: 1px solid rgba(255, 255, 255, .14); padding-right: 0; padding-bottom: .1rem; } }
+@media (max-width: 44rem) { .ced { grid-template-columns: 1fr; height: auto; max-height: 75vh; } .ced-side { border-right: none; border-bottom: 1px solid rgba(255, 255, 255, .14); padding-right: 0; padding-bottom: .1rem; } }

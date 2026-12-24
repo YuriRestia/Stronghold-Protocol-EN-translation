@@ -8,6 +8,7 @@ import { html, Modal, Button, Icon, confirmDialog } from './components.js';
 import { t } from '../../../shared/i18n.js';
 import { DIFFICULTIES } from '../../../shared/constants.js';
 import { loadoutOptions, MODULE_NONE } from '../../../shared/protocol.js';
+import { diyPool } from '../../../shared/diy.js';
 import { validateCustomChallenge } from '../../../shared/customChallenge.js';
 import { data, loadData } from '../data.js';
 import { net } from '../net.js';
@@ -50,6 +51,23 @@ const GOAL_LABEL = {
 export function formatGoalCheck(check, bonds) {
   const fn = GOAL_LABEL[check?.kind];
   return fn ? fn(check, bonds) : String(check?.kind || '');
+}
+
+function chessDisplayName(id, gameData, forcedSlots) {
+  const c = gameData?.chess?.[id];
+  if (!c) return id;
+  if (c.isDiy) {
+    const m = /diy(\d+)/.exec(id);
+    const slotNum = m ? m[1] : '1';
+    const baseId = c.baseId || id;
+    const pick = forcedSlots?.[baseId];
+    if (pick?.charId) {
+      const unitName = gameData.backups?.units?.[pick.charId]?.name || pick.charId;
+      return `${unitName}${c.isGolden ? ' ★' : ''} [${t('自选')} T${c.tier} #${slotNum}]`;
+    }
+    return `${t('自选槽位')} T${c.tier} #${slotNum}${c.isGolden ? ' ★' : ''}`;
+  }
+  return `${c.name || id}${c.isGolden ? ' ★' : ''}`;
 }
 
 export function ChallengeEditorModal({ open, onClose }) {
@@ -99,24 +117,80 @@ export function ChallengeEditorModal({ open, onClose }) {
   const normalBosses = useMemo(() => Object.entries(gameData?.bosses || {}).filter(([, b]) => b && !b.hidden), [gameData]);
   const hiddenBosses = useMemo(() => Object.entries(gameData?.bosses || {}).filter(([, b]) => b && b.hidden), [gameData]);
 
+  const [kitted, setKitted] = useState(() => loadoutStore.get().diyKitted);
+  useEffect(() => loadoutStore.subscribe((s) => setKitted(s.diyKitted)), []);
+
+  const forcedSlots = selected?.start?.forcedDiy?.slots;
   const chessChoices = useMemo(() => {
     const q = chessSearch.trim().toLowerCase();
     return Object.entries(gameData?.chess || {})
-      .filter(([id, c]) => c && (!q || id.toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q)))
-      .sort((a, b) => (a[1].tier || 0) - (b[1].tier || 0) || a[0].localeCompare(b[0]))
-      .slice(0, 80);
-  }, [gameData, chessSearch]);
+      .filter(([id, c]) => {
+        if (!c) return false;
+        if (!q) return true;
+        if (id.toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q)
+          || (c.appellation || '').toLowerCase().includes(q)) return true;
+        if (c.isDiy) {
+          const baseId = c.baseId || id;
+          const pick = forcedSlots?.[baseId];
+          const unit = pick?.charId ? gameData?.backups?.units?.[pick.charId] : null;
+          if (`t${c.tier} diy custom 自选`.includes(q) || 'diy'.includes(q) || 'custom'.includes(q) || '自选'.includes(q)) return true;
+          if (unit && ((unit.name || '').toLowerCase().includes(q) || (unit.appellation || '').toLowerCase().includes(q)
+            || pick.charId.toLowerCase().includes(q))) return true;
+        }
+        return false;
+      })
+      .sort((a, b) => (a[1].tier || 0) - (b[1].tier || 0) || a[0].localeCompare(b[0]));
+  }, [gameData, chessSearch, forcedSlots]);
+
+  const customGiftChoices = useMemo(() => {
+    if (!gameData?.backups) return [];
+    const q = chessSearch.trim().toLowerCase();
+    const ids = [...new Set([
+      ...diyPool(5, { data: gameData, kitted }),
+      ...diyPool(6, { data: gameData, kitted }),
+    ])];
+    return ids
+      .map((charId) => ({ charId, unit: gameData.backups.units?.[charId] || null }))
+      .filter(({ charId, unit }) => {
+        if (!q) return true;
+        return charId.toLowerCase().includes(q)
+          || (unit?.name || '').toLowerCase().includes(q)
+          || (unit?.appellation || '').toLowerCase().includes(q)
+          || 'custom'.includes(q) || 'diy'.includes(q) || '自选'.includes(q);
+      })
+      .sort((a, b) => (a.unit?.name || a.charId).localeCompare(b.unit?.name || b.charId));
+  }, [gameData, kitted, chessSearch]);
 
   const itemChoices = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     return Object.entries(gameData?.items || {})
       .filter(([id, it]) => it && (!q || id.toLowerCase().includes(q) || (it.name || '').toLowerCase().includes(q)))
-      .sort((a, b) => (a[1].tier || 0) - (b[1].tier || 0) || a[0].localeCompare(b[0]))
-      .slice(0, 80);
+      .sort((a, b) => (a[1].tier || 0) - (b[1].tier || 0) || a[0].localeCompare(b[0]));
   }, [gameData, itemSearch]);
 
+  useEffect(() => {
+    if (!chessSearch.trim()) return;
+    const valid = new Set(chessChoices.map(([id]) => id));
+    for (const { charId } of customGiftChoices) {
+      valid.add(`diy:${charId}:a`);
+      valid.add(`diy:${charId}:b`);
+    }
+    if (!valid.has(pickChessId)) {
+      const first = customGiftChoices[0] ? `diy:${customGiftChoices[0].charId}:a` : (chessChoices[0]?.[0] || '');
+      if (first !== pickChessId) setPickChessId(first);
+    }
+  }, [chessSearch, chessChoices, customGiftChoices, pickChessId]);
+
+  useEffect(() => {
+    if (!itemSearch.trim()) return;
+    const valid = new Set(itemChoices.map(([id]) => id));
+    if (!valid.has(pickItemId)) {
+      const first = itemChoices[0]?.[0] || '';
+      if (first !== pickItemId) setPickItemId(first);
+    }
+  }, [itemSearch, itemChoices, pickItemId]);
+
   const diySlots = useMemo(() => (gameData ? diySlotList(gameData) : []), [gameData]);
-  const kitted = loadoutStore.get().diyKitted;
 
   const updateSelected = (fn) => {
     if (!selected) return;
@@ -173,6 +247,35 @@ export function ChallengeEditorModal({ open, onClose }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const onAddGiftChess = () => {
+    if (!pickChessId || !selected) return;
+    if (!pickChessId.startsWith('diy:')) {
+      updateSelected((c) => { c.start.giftChess.push({ id: pickChessId, count: pickChessCount }); return c; });
+      return;
+    }
+    const [, charId, form] = pickChessId.split(':');
+    const fd = selected.start.forcedDiy;
+    const isBanned = (sl) => (fd.banTier5 && sl.tier === 5) || (fd.banTier6 && sl.tier === 6);
+    const existing = diySlots.find((sl) => !isBanned(sl) && fd.slots[sl.slotId]?.charId === charId);
+    if (existing) {
+      const targetId = form === 'b' ? existing.goldenId : existing.slotId;
+      updateSelected((c) => { c.start.giftChess.push({ id: targetId, count: pickChessCount }); return c; });
+      return;
+    }
+    const freeSlot = diySlots.find((sl) => !isBanned(sl) && !fd.slots[sl.slotId]
+      && diyPool(sl.tier, { data: gameData, kitted }).includes(charId));
+    if (!freeSlot) {
+      toast(t('没有可用的空自选槽位（请先清空或解除禁用）'), 'error');
+      return;
+    }
+    const targetId = form === 'b' ? freeSlot.goldenId : freeSlot.slotId;
+    updateSelected((c) => {
+      c.start.forcedDiy.slots[freeSlot.slotId] = defaultPick(charId, freeSlot.slotId, gameData);
+      c.start.giftChess.push({ id: targetId, count: pickChessCount });
+      return c;
+    });
   };
 
   const attempts = selected ? (store.attempts[selected.id] || []) : [];
@@ -287,13 +390,20 @@ export function ChallengeEditorModal({ open, onClose }) {
                 <input type="text" placeholder=${t('搜索干员…')} value=${chessSearch} onInput=${(e) => setChessSearch(e.target.value)} />
                 <select value=${pickChessId} onChange=${(e) => setPickChessId(e.target.value)}>
                   <option value="">${t('选择干员…')}</option>
-                  ${chessChoices.map(([id, c]) => html`<option key=${id} value=${id}>${c.name || id}${c.isGolden ? ' ★' : ''} (${id})</option>`)}
+                  ${customGiftChoices.length ? html`<optgroup label=${t('自选干员（自动填入槽位）')}>
+                    ${customGiftChoices.map(({ charId, unit }) => {
+                      const nm = unit?.name || charId;
+                      return html`<option key=${`diy:${charId}:a`} value=${`diy:${charId}:a`}>${nm} [${t('自选')}]</option>
+                        <option key=${`diy:${charId}:b`} value=${`diy:${charId}:b`}>${nm} ★ [${t('自选')}]</option>`;
+                    })}
+                  </optgroup>` : null}
+                  ${chessChoices.map(([id, c]) => html`<option key=${id} value=${id}>${chessDisplayName(id, gameData, forcedSlots)} (T${c.tier || '?'})</option>`)}
                 </select>
                 <input type="number" min="1" max="20" style="width:4em" value=${pickChessCount} onInput=${(e) => setPickChessCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} />
-                <${Button} size="sm" disabled=${!pickChessId} onClick=${() => updateSelected((c) => { c.start.giftChess.push({ id: pickChessId, count: pickChessCount }); return c; })}>${t('添加')}<//>
+                <${Button} size="sm" disabled=${!pickChessId} onClick=${onAddGiftChess}>${t('添加')}<//>
               </div>
               <ul class="ced-tags">
-                ${selected.start.giftChess.map((g, i) => html`<li key=${i}>${gameData?.chess?.[g.id]?.name || g.id} ×${g.count}
+                ${selected.start.giftChess.map((g, i) => html`<li key=${i}>${chessDisplayName(g.id, gameData, forcedSlots)} ×${g.count}
                   <button type="button" onClick=${() => updateSelected((c) => { c.start.giftChess.splice(i, 1); return c; })}>×</button></li>`)}
               </ul>
             </div>
@@ -497,13 +607,11 @@ export function ChallengeEditorModal({ open, onClose }) {
 }
 
 /** Lobby plate for the Custom Challenge Editor; hidden unless `settings.challengeEditor` is enabled. */
-export function ChallengeEditorPlate() {
+export function ChallengeEditorPlate({ onOpen }) {
   const s = useSettings();
-  const [open, setOpen] = useState(false);
   if (!s.challengeEditor) return null;
-  return html`<button type="button" class="hub-plate hub-plate--challenge-editor" data-testid="challenge-editor-plate" onClick=${() => setOpen(true)} title=${t('自定义挑战编辑器')}>
-      <span class="hub-plate__glyph"><${Icon} name="sliders" /></span>
-      <span class="hub-plate__label">${t('挑战编辑')}</span>
-    </button>
-    <${ChallengeEditorModal} open=${open} onClose=${() => setOpen(false)} />`;
+  return html`<button type="button" class="hub-plate hub-plate--challenge-editor" data-testid="challenge-editor-plate" onClick=${() => onOpen?.()} title=${t('自定义挑战编辑器')}>
+    <span class="hub-plate__glyph"><${Icon} name="sliders" /></span>
+    <span class="hub-plate__label">${t('挑战编辑')}</span>
+  </button>`;
 }

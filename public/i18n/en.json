@@ -3218,5 +3218,8 @@
   "未完成": "Not Cleared",
   "还没有尝试记录，点击「开始挑战」试玩一次。": "No attempts yet. Click Play Challenge to try it.",
   "挑战编辑": "Editor",
-  "挑战编辑器": "Challenge Editor"
+  "挑战编辑器": "Challenge Editor",
+  "自选槽位": "Custom Slot",
+  "自选干员（自动填入槽位）": "Custom Operators (auto-fills slot)",
+  "没有可用的空自选槽位（请先清空或解除禁用）": "No free custom operator slot available (clear or unban a slot first)"
 }
