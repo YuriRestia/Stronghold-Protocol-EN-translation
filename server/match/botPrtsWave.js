@@ -608,6 +608,37 @@ const traced = new WeakMap();
  * Her trace line of the wave she read (stage 'WAVE', once per seat and round; the theater's thoughts panel shows it).
  * Untraced matches (no `onBotTrace`) and the planner's shadow match do nothing.
  */
+/**
+ * HP-weighted share of high-DEF (def >= 600) and high-RES (res >= 40) enemies in the coming wave.
+ * Pure data read from `enemies.json` (`stats.def`, `stats.res`); returns zeros when no wave exists (J3 #3).
+ */
+export function prtsWaveArmour(m, gd = m?.gd) {
+  const spawns = Array.isArray(m?.wave?.spawns) ? m.wave.spawns : [];
+  if (!spawns.length || !gd?.enemy) {
+    return { highDefShare: 0, highResShare: 0 };
+  }
+  let totalHp = 0;
+  let highDefHp = 0;
+  let highResHp = 0;
+  for (const sp of spawns) {
+    if (!sp || sp.tag === 'part' || typeof sp.enemyKey !== 'string') continue;
+    const enemy = gd.enemy(sp.enemyKey);
+    const st = enemy?.stats || {};
+    const count = Math.max(1, Math.floor(num(sp.count)) || 1);
+    const hp = Math.max(1, num(st.maxHp) || 1000) * count;
+    totalHp += hp;
+    if (num(st.def) >= 600) highDefHp += hp;
+    if (num(st.res) >= 40) highResHp += hp;
+  }
+  if (!(totalHp > 0)) {
+    return { highDefShare: 0, highResShare: 0 };
+  }
+  return {
+    highDefShare: highDefHp / totalHp,
+    highResShare: highResHp / totalHp,
+  };
+}
+
 export function tracePrtsWave(m, ps) {
   if (!m?.onBotTrace || m._botPrtsPlanning || !m.wave || !ps) return;
   let seen = traced.get(m);

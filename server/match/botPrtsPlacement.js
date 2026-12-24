@@ -42,6 +42,7 @@ import {
   isHealerRec,
   isPrtsSecond,
   isTeamSustainRec,
+  isUtilityHealerRec,
   ownedBandSummary,
   prtsState,
   tryAction,
@@ -4150,6 +4151,9 @@ function buildDpsDropHealerLineup(m, ps, chosen, model) {
       const fa = st.focus && (ra?.bonds || []).includes(st.focus) ? 1 : 0;
       const fb = st.focus && (rb?.bonds || []).includes(st.focus) ? 1 : 0;
       if (fa !== fb) return fa - fb;
+      const ua = isUtilityHealerRec(ra) ? 1 : 0;
+      const ub = isUtilityHealerRec(rb) ? 1 : 0;
+      if (ua !== ub) return ua - ub;
       const ba = isBlockerRec(ra) ? 1 : 0;
       const bb = isBlockerRec(rb) ? 1 : 0;
       if (ba !== bb) return ba - bb;

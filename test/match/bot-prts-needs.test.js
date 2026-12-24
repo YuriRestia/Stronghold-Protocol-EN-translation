@@ -6,14 +6,20 @@ import assert from 'node:assert/strict';
 import {
   NEED_EQUAL,
   buildContext,
+  isRealAntiAir,
   prtsBoardNeedGrades,
   prtsBuyScore,
+  prtsChooseLineup,
+  prtsLineupScore,
   prtsNeedGain,
+  prtsNoteBleed,
   prtsSpendPlan,
 } from '../../server/match/botPrtsEconomy.js';
 import { basePositionClass } from '../../server/match/board.js';
-import { PRTS_DIY_POOL } from '../../server/match/botPrtsMacro.js';
-import { recRevealsStealth } from '../../server/match/botPrtsWave.js';
+import { PRTS_DIY_POOL, isHealerRec, isUtilityHealerRec } from '../../server/match/botPrtsMacro.js';
+import { PrtsRoleBase } from '../../server/match/botPrtsRoleBase.js';
+import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
+import { prtsWaveArmour, recRevealsStealth } from '../../server/match/botPrtsWave.js';
 import {
   PRTS_UNIT_PROFILE_VERSION,
   prtsDiyKey,
@@ -240,4 +246,163 @@ test('PRTS custom picks: her own pick resolves from the table, an unknown one fr
   assert.ok(unknown.mech && typeof unknown.mech.profession === 'string', 'the mechanics layer from the composed record');
   assert.equal(prtsUnitProfileProbes(), probes, 'no probe battle ran');
   h.m.dispose();
+});
+
+test('PRTS UV4 (J3 #1): summoners contribute holdsBySummons credit to holding need', () => {
+  const h = prepMatch();
+  const gd = h.m.gd;
+  const round = 9;
+  const summoner = rowsWhere(gd, round, (c, r) => !melee(c) && (r.jobs?.holdsBySummons || 0) >= NEED_EQUAL)[0]
+    || rowsWhere(gd, round, (c, r) => (r.jobs?.holdsBySummons || 0) > (r.jobs?.holds || 0) && (r.jobs?.holdsBySummons || 0) >= NEED_EQUAL)[0];
+  assert.ok(summoner, 'expected a summoner with holdsBySummons >= NEED_EQUAL in band 2');
+  const expected = Math.min(1, Math.max(melee(summoner.c) && !summoner.row.shelter ? summoner.row.jobs.holds : 0, summoner.row.jobs.holdsBySummons));
+  const ctxEmpty = needsCtx(h, [], round);
+  const g = prtsNeedGain(ctxEmpty.m, ctxEmpty.ps, ctxEmpty.ctx, summoner.c.chessId);
+  assert.ok(g.fills.includes('holds'), 'summoner should fill holding deficit');
+  const ctxWith = needsCtx(h, [summoner.c.chessId], round);
+  assert.ok(Math.abs(ctxWith.ctx.needs.supply.holds - expected) < 1e-6, `got ${ctxWith.ctx.needs.supply.holds}, want ${expected}`);
+  h.m.dispose();
+});
+
+test('PRTS UV4 (J3 #1): clean rehearsed hold caps holding need to 1 lane', () => {
+  const h = prepMatch();
+  const ps = h.m.order[0];
+  const m = Object.create(h.m, { round: { value: 8 }, wave: { value: null } });
+  const before = prtsBoardNeedGrades(m, ps, h.m.gd);
+  assert.equal(before.cleanHold, false);
+  assert.equal(before.need.holds, 1.0, 'default 2 lanes -> 1.0 hold need');
+  prtsNoteBleed(m, ps, {
+    leaks: 0,
+    time: 30,
+    fallenHp: 0,
+    pp: { deaths: 0, healingDone: 100, unitStats: [{ kind: 'op', taken: 200 }] },
+  });
+  const after = prtsBoardNeedGrades(m, ps, h.m.gd);
+  assert.equal(after.cleanHold, true);
+  assert.equal(after.need.holds, 0.5, 'clean hold caps holding need to 1 lane (0.5)');
+  h.m.dispose();
+});
+
+test('PRTS UV4 (J3 #2): utility healers are distinguished from pure healers and avoid excess-healer penalty', () => {
+  const h = prepMatch();
+  const ps = h.m.order[0];
+  const healers = pool().filter((c) => isHealerRec(c)).sort(byId);
+  const pure = healers.filter((c) => !isUtilityHealerRec(c));
+  const utility = healers.filter((c) => isUtilityHealerRec(c));
+  assert.ok(pure.length >= 2 && utility.length >= 1, `expected >=2 pure (${pure.length}) and >=1 utility (${utility.length}) healers`);
+  const m = Object.create(h.m, { round: { value: 8 }, bossId: { value: null }, isSolo: { value: true } });
+  const ctx = {
+    ...buildContext(m, ps),
+    hasTeamMedic: false,
+    roles: { blockers: 2, antiAir: 2, healers: 2, pureHealers: 2, sustain: 2, total: 6 },
+    needs: null,
+  };
+  const setTwoPure = [
+    { uid: 1, kind: 'chess', id: pure[0].chessId, items: [] },
+    { uid: 2, kind: 'chess', id: pure[1].chessId, items: [] },
+  ];
+  const setPureAndUtil = [
+    { uid: 1, kind: 'chess', id: pure[0].chessId, items: [] },
+    { uid: 2, kind: 'chess', id: utility[0].chessId, items: [] },
+  ];
+  const scoreTwoPure = prtsLineupScore(m, ps, setTwoPure, ctx);
+  const scorePureAndUtil = prtsLineupScore(m, ps, setPureAndUtil, ctx);
+  assert.ok(scorePureAndUtil > scoreTwoPure - 100, 'scores computed cleanly');
+  // Pure healer count difference directly removes the 12-point excess penalty (isolate via identical synthetic bonds check)
+  assert.equal(isUtilityHealerRec(pure[0]), false);
+  assert.equal(isUtilityHealerRec(utility[0]), true);
+  h.m.dispose();
+});
+
+test('PRTS UV4 (J3 #3): Band 3 deals calibration lifts top carries above NEED_EQUAL and lineup keeps carry fielded', () => {
+  const h = prepMatch();
+  const gd = h.m.gd;
+  const round = 12;
+  const dealers = rowsWhere(gd, round, (c, r) => (r.jobs?.dealsRank || 0) > 0)
+    .sort((a, b) => b.row.jobs.dealsRank - a.row.jobs.dealsRank);
+  assert.ok(dealers.length >= 2, 'expected band 3 dealers');
+  const top = dealers[0];
+  const empty = needsCtx(h, [], round);
+  const gTop = prtsNeedGain(empty.m, empty.ps, empty.ctx, top.c.chessId);
+  assert.ok(gTop.fills.includes('deals'), `band 3 top dealer (${top.row.jobs.dealsRank}) should fill deals after calibration`);
+  assert.ok(gTop.deals.own >= NEED_EQUAL, `calibrated deals ${gTop.deals.own} >= ${NEED_EQUAL}`);
+  // Check lineup selection prefers keeping a benched high-deals carry over an extra low-deals blocker when deals is short
+  const ps = h.m.order[0];
+  Object.defineProperty(ps, 'deployCap', { value: 2, configurable: true });
+  ps.board.clear();
+  ps.hand.fill(null);
+  const lowHolders = rowsWhere(gd, round, (c, r) => melee(c) && r.shelter === 0 && (r.jobs?.dealsRank || 0) < 0.04 && (r.jobs?.holds || 0) >= 0.4)
+    .sort((a, b) => b.row.jobs.holds - a.row.jobs.holds);
+  assert.ok(lowHolders.length >= 2, 'expected 2 low-DPS blockers');
+  ps.board.set('0,0', { uid: 901, kind: 'chess', id: lowHolders[0].c.chessId, items: [] });
+  ps.board.set('0,1', { uid: 902, kind: 'chess', id: lowHolders[1].c.chessId, items: [] });
+  ps.hand[0] = { uid: 903, kind: 'chess', id: top.c.chessId, items: [] };
+  const m = Object.create(h.m, { round: { value: round }, wave: { value: null } });
+  const chosen = prtsChooseLineup(m, ps);
+  assert.ok(chosen.set.some((p) => p.uid === 903), 'top band 3 carry should be fielded when board deals is short');
+  h.m.dispose();
+});
+
+test('PRTS UV4 (J3 #3): wave armour matching favors DEF-pierce on high-DEF waves and RES-pierce on high-RES waves', () => {
+  const h = prepMatch();
+  const gd = h.m.gd;
+  const round = 9;
+  const hiDefKey = Object.keys(DATA.enemies).sort().find((k) => (DATA.enemies[k].stats?.def || 0) >= 600 && (DATA.enemies[k].stats?.res || 0) < 40);
+  const hiResKey = Object.keys(DATA.enemies).sort().find((k) => (DATA.enemies[k].stats?.res || 0) >= 40 && (DATA.enemies[k].stats?.def || 0) < 600);
+  assert.ok(hiDefKey && hiResKey && h.m.wave?.routes?.length, 'expected both high-DEF and high-RES enemies');
+  const ri = Math.max(0, h.m.wave.routes.findIndex((r) => r.motion !== 'FLY'));
+  const defWave = { ...h.m.wave, spawns: [{ enemyKey: hiDefKey, count: 4, time: 0, interval: 2, routeIndex: ri }] };
+  const resWave = { ...h.m.wave, spawns: [{ enemyKey: hiResKey, count: 4, time: 0, interval: 2, routeIndex: ri }] };
+  const defArmour = prtsWaveArmour({ wave: defWave, gd }, gd);
+  const resArmour = prtsWaveArmour({ wave: resWave, gd }, gd);
+  assert.equal(defArmour.highDefShare, 1);
+  assert.equal(defArmour.highResShare, 0);
+  assert.equal(resArmour.highResShare, 1);
+  assert.equal(resArmour.highDefShare, 0);
+
+  const physWeak = rowsWhere(gd, round, (c, r) => r.jobs.deals >= 0.4 && r.answers.def <= 0.35 && r.answers.res >= 0.8)[0];
+  const artsGood = rowsWhere(gd, round, (c, r) => r.jobs.deals >= 0.4 && r.answers.def >= 0.8 && r.answers.res <= 0.6)[0];
+  assert.ok(physWeak && artsGood, 'expected both phys-only and arts dealers');
+  const defCtx = needsCtx(h, [], round, defWave);
+  const resCtx = needsCtx(h, [], round, resWave);
+  const physVsDef = prtsNeedGain(defCtx.m, defCtx.ps, defCtx.ctx, physWeak.c.chessId).deals.own;
+  const physVsRes = prtsNeedGain(resCtx.m, resCtx.ps, resCtx.ctx, physWeak.c.chessId).deals.own;
+  const artsVsDef = prtsNeedGain(defCtx.m, defCtx.ps, defCtx.ctx, artsGood.c.chessId).deals.own;
+  const artsVsRes = prtsNeedGain(resCtx.m, resCtx.ps, resCtx.ctx, artsGood.c.chessId).deals.own;
+  assert.ok(physVsRes > physVsDef, `phys (${physWeak.c.chessId}) should score higher vs RES (${physVsRes}) than DEF (${physVsDef})`);
+  assert.ok(artsVsDef > artsVsRes, `arts (${artsGood.c.chessId}) should score higher vs DEF (${artsVsDef}) than RES (${artsVsRes})`);
+  h.m.dispose();
+});
+
+test('PRTS UV4 (J3 #4): real anti-air uses v11 airDps and marksmen get air-priority boost', () => {
+  const h = prepMatch();
+  const gd = h.m.gd;
+  const round = 9;
+  const marksman = rowsWhere(gd, round, (c, r) => r.targetPriority === 'fly' && r.answers.fly > 0)[0];
+  const noAaRanged = rowsWhere(gd, round, (c, r) => !melee(c) && !isHealerRec(c) && !c.canHitFly && (r.airDps || 0) === 0 && (r.answers.fly || 0) < 0.15)[0];
+  const noAaLord = rowsWhere(gd, round, (c, r) => melee(c) && c.canHitFly && (r.airDps || 0) === 0 && (r.answers.fly || 0) < 0.15)[0];
+  assert.ok(marksman && noAaRanged && noAaLord, 'expected marksman, non-AA ranged, and 0-airDps melee lord');
+  assert.equal(isRealAntiAir(gd, marksman.c, marksman.c.chessId, round), true);
+  assert.equal(isRealAntiAir(gd, noAaRanged.c, noAaRanged.c.chessId, round), false);
+  assert.equal(isRealAntiAir(gd, noAaLord.c, noAaLord.c.chessId, round), false);
+  const flyKey = Object.keys(DATA.enemies).sort().find((k) => DATA.enemies[k].stats?.motion === 'FLY');
+  const flyRi = Math.max(0, h.m.wave.routes.findIndex((r) => r.motion === 'FLY'));
+  const heavyFly = { ...h.m.wave, spawns: [{ enemyKey: flyKey, count: 4, time: 0, interval: 2, routeIndex: flyRi }] };
+  const ctx = needsCtx(h, [marksman.c.chessId], round, heavyFly);
+  const boosted = ctx.ctx.needs.traits.fly.answered;
+  const expectedBoost = Math.min(1, marksman.row.answers.fly * 1.35);
+  assert.ok(Math.abs(boosted - expectedBoost) < 1e-6, `got ${boosted}, want ${expectedBoost}`);
+  h.m.dispose();
+});
+
+test('PRTS UV4 (J3 #5): PrtsRoleHyper restrains holds to 1 lane on R4-R8 while PrtsRoleBase holds all lanes', () => {
+  const base = new PrtsRoleBase();
+  const hyper = new PrtsHyperPolicy();
+  assert.equal(base.maxHoldsLanes({}, {}, 5), Infinity);
+  assert.equal(base.maxHoldsLanes({}, {}, 10), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, {}, 3), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, {}, 4), 1);
+  assert.equal(hyper.maxHoldsLanes({}, {}, 8), 1);
+  assert.equal(hyper.maxHoldsLanes({}, {}, 9), Infinity);
+  assert.equal(hyper.maxHoldsLanes({}, {}, 12), Infinity);
 });

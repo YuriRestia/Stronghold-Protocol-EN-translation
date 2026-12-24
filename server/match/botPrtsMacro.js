@@ -521,6 +521,34 @@ export function isTeamSustainRec(c) {
   return isHealerRec(c) || (!!c && TEAM_SUSTAIN_SUBS.has(c.subProfessionId));
 }
 
+const utilityHealerMemo = new WeakMap();
+const CLASS_ONLY_BUFF_CLAUSE_RE = /[^。；|]*【[^】]+】职业干员[^。；|]*/g;
+const ALLY_SP_UTILITY_RE = /(?:友方|干员|单位|我方)[^。；|]{0,20}技力/;
+const ALLY_STAT_UTILITY_RE = /(?:友方|干员|单位|我方)[^。；|]{0,18}(?:鼓舞|攻击力\+|攻击速度\+|防御力\+|生命上限\+|屏障|护盾|受到[^。；|]{0,10}伤害降低)/;
+
+/**
+ * True when a healer record also brings non-healing general-ally utility (SP recovery aura/battery,
+ * inspire, stat buffs, shields, or damage reduction), excluding class-restricted buffs (e.g. Medic-only ASPD).
+ * Pure data check (P1), cached per record object (playbook J3 #2).
+ */
+export function isUtilityHealerRec(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  const hit = utilityHealerMemo.get(rec);
+  if (hit !== undefined) return hit;
+  const chunks = [];
+  if (rec.trait?.desc) chunks.push(String(rec.trait.desc));
+  for (const t of rec.talents || []) {
+    if (t?.desc) chunks.push(String(t.desc));
+  }
+  for (const s of rec.skills || []) {
+    if (s?.desc) chunks.push(String(s.desc));
+  }
+  const text = chunks.map((ch) => ch.replace(CLASS_ONLY_BUFF_CLAUSE_RE, '')).join(' | ');
+  const v = ALLY_SP_UTILITY_RE.test(text) || ALLY_STAT_UTILITY_RE.test(text);
+  utilityHealerMemo.set(rec, v);
+  return v;
+}
+
 export function isSelfSustainRec(c) {
   return !!c && SELF_SUSTAIN_SUBS.has(c.subProfessionId);
 }

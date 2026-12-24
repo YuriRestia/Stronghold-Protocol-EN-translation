@@ -832,6 +832,17 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     return hasActiveEngineBond(m, ps, ps?.gd || m?.gd);
   }
 
+  /**
+   * Mild R4-R8 laneholder restraint while assembling engine; full multi-lane holding from R9+ (J3 #5).
+   * @param {any} _m
+   * @param {any} _ps
+   * @param {number} round
+   * @returns {number}
+   */
+  maxHoldsLanes(_m, _ps, round) {
+    return round >= 4 && round <= 8 ? 1 : Infinity;
+  }
+
   /** @returns {number} */
   maxUnactivatedDeckSecondAlliances(_m, _ps) {
     return 1;
