@@ -1074,10 +1074,9 @@ function hasUnreachedBondMilestone(gd, ps, bondId) {
 
 function computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGolden = false) {
   if (!bonds || !(round >= 8 || (ps.round?.gainedChess || 0) > 0 || (ps.round?.spent || 0) > 0)) return 0;
-  const activeOwn = converterTargetBonds(gd, rec)
-    .filter((b) => !!bonds?.[b]?.active && (ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP)
-    .length;
-  if (activeOwn <= 0) return 0;
+  const uncappedActive = converterTargetBonds(gd, rec)
+    .filter((b) => !!bonds?.[b]?.active && (ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP);
+  if (!uncappedActive.length) return 0;
   const goldMul = gd.isGolden(piece.id) ? 2 : 1;
   let estStacks = 0;
   for (const gid of rec.garrisonIds || []) {
@@ -1090,7 +1089,12 @@ function computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGo
       estStacks += Math.floor((ps.round?.spent || 0) / per) * Math.max(1, Number(g.bb?.layer ?? 1));
     }
   }
-  const val = 55 * activeOwn * goldMul + Math.min(180, estStacks * activeOwn * goldMul * 1.5);
+  let gainSum = 0;
+  for (const b of uncappedActive) {
+    const room = Math.max(0, BOND_LAYER_CAP - (ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0));
+    gainSum += Math.min(room, estStacks);
+  }
+  const val = 65 * uncappedActive.length * goldMul + Math.min(480, gainSum * 1.25);
   return isDupNonGolden ? val * 0.6 : val;
 }
 
@@ -2301,6 +2305,79 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           const val = standalone.get(cur.uid) ?? 0;
           if (loss.lostLayers < bestRank || (loss.lostLayers === bestRank && val < bestVal)) {
             bestRank = loss.lostLayers;
+            bestVal = val;
+            dropIdx = i;
+          }
+        }
+        if (dropIdx >= 0) {
+          const dropped = nextSet[dropIdx];
+          nextSet[dropIdx] = pr;
+          nextBench[benchIdx] = dropped;
+        }
+      }
+      best = { ...best, set: nextSet, bench: nextBench };
+    }
+  }
+  // Pin an active cash/coin/unit re-trigger engine target + up to 2 re-triggers on Hyper seats
+  // so climbLineup cannot swap them out for high-tier splash units (combatAlt uses ignoreHyperRig: true).
+  if (!ignoreHyperRig && m.round < gd.bossRound && engSt?.active && !engSt.lpDanger) {
+    const targetPiece = all.find((p) => p?.uid === engSt.engine?.uid);
+    const hasEconObtain = !!targetPiece && traitsOf(gd, gd.chess(targetPiece.id)).some((t) => {
+      if (t.event !== 'obtain') return false;
+      if (t.kind === 'funds' || t.kind === 'refresh' || t.kind === 'unit') return true;
+      if (t.kind === 'item' && t.item) {
+        return (gd.item(t.item)?.buffs || []).some((b) => b?.key === 'equip_destory_gain_random_coin');
+      }
+      return false;
+    });
+    if (hasEconObtain) {
+      const deckBonds = deckCountingBonds(gd);
+      const econPin = [targetPiece];
+      for (const rt of (engSt.retriggers || []).slice(0, 2)) {
+        const rp = all.find((p) => p?.uid === rt?.uid);
+        if (rp && !econPin.some((x) => x.uid === rp.uid)) econPin.push(rp);
+      }
+      const econPinUids = new Set(econPin.map((p) => p.uid));
+      const nextSet = best.set.slice();
+      const nextBench = best.bench.slice();
+      const countsOf = (pieces) => {
+        const seen = new Map();
+        for (const q of pieces) {
+          const base = gd.baseIdOf(q.id);
+          for (const b of pieceBonds(gd, q, m.rules)) {
+            if (gd.bond(b)?.countMode === 'BOARD_AND_DECK') continue;
+            if (!seen.has(b)) seen.set(b, new Set());
+            seen.get(b).add(base);
+          }
+        }
+        return seen;
+      };
+      for (const pr of econPin) {
+        if (nextSet.some((p) => p.uid === pr.uid)) continue;
+        const benchIdx = nextBench.findIndex((p) => p.uid === pr.uid);
+        if (benchIdx < 0) continue;
+        let dropIdx = -1;
+        let bestRank = Infinity;
+        let bestVal = Infinity;
+        const before = countsOf(nextSet);
+        for (let i = 0; i < nextSet.length; i++) {
+          const cur = nextSet[i];
+          if (econPinUids.has(cur.uid) || gd.chess(cur.id)?.diyFor) continue;
+          const afterPieces = nextSet.slice();
+          afterPieces[i] = pr;
+          const after = countsOf(afterPieces);
+          let breaksEngine = false;
+          let lostLayers = 0;
+          for (const [b, bases] of before.entries()) {
+            const th0 = gd.bond(b)?.thresholds?.[0] ?? 99;
+            if (bases.size < th0 || (after.get(b)?.size ?? 0) >= th0) continue;
+            if (deckBonds.includes(b)) breaksEngine = true;
+            lostLayers += ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+          }
+          if (breaksEngine || lostLayers > 100) continue;
+          const val = standalone.get(cur.uid) ?? 0;
+          if (lostLayers < bestRank || (lostLayers === bestRank && val < bestVal)) {
+            bestRank = lostLayers;
             bestVal = val;
             dropIdx = i;
           }

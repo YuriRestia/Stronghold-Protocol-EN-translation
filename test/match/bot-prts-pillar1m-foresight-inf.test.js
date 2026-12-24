@@ -23,7 +23,7 @@ import {
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from '../../server/match/botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds } from '../../server/match/botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds, seatEngine } from '../../server/match/botPrtsTraits.js';
 import { frontOf } from '../../server/sim/dir.js';
 import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { isBlockerRec } from '../../server/match/botPrtsEconomy.js';
@@ -962,10 +962,11 @@ test('Pillar 1-m v7: boss/hidden rounds keep non-combat infinite, investorKeepUi
       assert.equal(isHyperFarmingActive(m, ps, 'hyper'), false, `combat farming stays off on R${r}`);
       assert.equal(policy.isHyperPrepEndRigActive(m, ps), true, `prepEnd rig stays active on R${r}`);
       assert.equal(shouldRunNaturalInfinite(m, ps), true, `natural infinite stays active on R${r}`);
-      ps.funds = 12;
-      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, `unlocked rolling bankroll preserved below floor on R${r}`);
-      ps.funds = 20;
-      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, `unlocked cash-out allowed at 20g on R${r}`);
+      const wantFloor = r >= hiddenRound ? 18 : 25;
+      ps.funds = wantFloor - 1;
+      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, `unlocked rolling bankroll preserved below ${wantFloor}g on R${r}`);
+      ps.funds = wantFloor;
+      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, `unlocked cash-out allowed at ${wantFloor}g on R${r}`);
       assert.ok(investorKeepUids(m, ps).size >= 3, `active investor members stay locked on R${r}`);
     }
 
@@ -1525,6 +1526,124 @@ test('Pillar 1-m v11: hotSpin still advances yanShip 1/3->2/3 and R14 boss seed 
     const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
     const uids = new Set(lineup.map((u) => u.uid));
     assert.ok(uids.has(b1.uid) && uids.has(b2.uid), 'R14 boss seed must pull owned Yan activators for uncapped *Dusk');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v12: seatEngine prioritizes *Swire coins over Recordkeeper stacks and prtsChooseLineup pins *Swire + 2x Suzuran', () => {
+  const { m, gd, ps } = makeHyper(119, { round: 11, lp: 15, funds: 15, level: 5 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 35);
+    const swire = give(m, ps, 'chess_char_3_03_b', 'hand');
+    const rk = give(m, ps, 'chess_char_5_23_a', 'hand');
+    const suz1 = give(m, ps, 'chess_char_5_10_a', 'hand');
+    const suz2 = give(m, ps, 'chess_char_5_10_a', 'hand');
+    give(m, ps, 'chess_char_6_11_a', 'board', legalTileFor(m, ps, 'chess_char_6_11_a')); // Muelsyse T6
+    give(m, ps, 'chess_char_5_14_a', 'board', legalTileFor(m, ps, 'chess_char_5_14_a')); // SilverAsh Alter T5
+    give(m, ps, 'chess_char_4_10_a', 'board', legalTileFor(m, ps, 'chess_char_4_10_a')); // Aroma
+    give(m, ps, 'chess_char_3_21_b', 'board', legalTileFor(m, ps, 'chess_char_3_21_b')); // *Archetto
+    ps.recompute();
+    ps.layers.investShip = 35;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 35 };
+
+    const ctx = buildContext(m, ps);
+    const plan = seatEngine(m, ps, ctx);
+    assert.equal(plan.targets[0]?.uid, swire.uid, `expected *Swire to beat Recordkeeper (${rk.uid}), got ${plan.targets[0]?.id}`);
+
+    ps.shop.level = 6;
+    const lineup = prtsChooseLineup(m, ps, ctx).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    assert.ok(uids.has(swire.uid), 'prtsChooseLineup must pin *Swire on board');
+    assert.ok(uids.has(suz1.uid) && uids.has(suz2.uid), 'prtsChooseLineup must pin 2x Suzuran on board');
+    assert.ok(gd.chess(swire.id), 'sanity');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v12: prtsPrepareTwoPicks keeps hyper pick with 2 quiet anchor mates despite a 3rd leaking mate', () => {
+  const { m, ps } = makeHyper(120, { round: 12, lp: 15, funds: 20, level: 5 });
+  try {
+    setInvest(m, ps, 65);
+    m.isSolo = false;
+    m.order[1].lp = 29;
+    m.order[2].lp = 19;
+    m.order[3].lp = 21;
+    // 1 anchor mate leaked (s0 at 29 LP), 2 anchor mates are quiet (s1, s3).
+    m.lastResults = new Map([
+      [m.order[1].playerId, { perfect: false, leaked: [{ counted: true }] }],
+      [m.order[2].playerId, { perfect: true, leaked: [] }],
+      [m.order[3].playerId, { perfect: true, leaked: [] }],
+    ]);
+    const hyperPlan = new Map();
+    hyperPlan.label = { k: 'default' };
+    const combatAlt = new Map();
+    combatAlt.label = { k: 'combat' };
+    const mkOutcome = (leaks, gain, kills, time) => ({
+      kind: 'normal',
+      timeLimit: 60,
+      result: {
+        reason: 'cleared',
+        time,
+        synthetic: false,
+        perPlayer: {
+          [ps.playerId]: {
+            leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+            bossDamage: 0,
+            killed: kills,
+            deaths: 0,
+            layerGains: { investShip: gain },
+            down: [],
+            active: [],
+          },
+        },
+      },
+    });
+    const job = {
+      plans: [hyperPlan, combatAlt],
+      best: hyperPlan,
+      outcomes: [
+        mkOutcome(6, 0, 10, 30),
+        mkOutcome(0, 0, 18, 25),
+      ],
+    };
+    prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+    assert.equal(job.fieldedIndex(), 0, '2 quiet anchor mates cover Unite, so keep Hyper pick');
+    assert.equal(ps._prtsAnchorFallback, false);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v12: room-scaled converter bonus chooses 3 Yan (*Dusk + Swire Alter + *Recordkeeper) over 144L Kazimierz on R15', () => {
+  const { m, gd, ps } = makeHyper(121, { round: 15, lp: 12, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 0);
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const ast = give(m, ps, ASTGENNE_BASE, 'board', legalTileFor(m, ps, ASTGENNE_BASE));
+    const swire2 = give(m, ps, SWIRE_ALTER_BASE, 'hand');
+    const rkGold = give(m, ps, gd.goldenIdOf('chess_char_5_23_a'), 'hand');
+    // Competing Kazimierz trio (144L) + filler
+    give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a'))); // *Flametail
+    give(m, ps, gd.goldenIdOf('chess_char_1_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_1_19_a'))); // *Wild Mane
+    give(m, ps, 'chess_char_4_20_a', 'board', legalTileFor(m, ps, 'chess_char_4_20_a')); // Fartooth
+    give(m, ps, gd.goldenIdOf('chess_char_5_15_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_15_a'))); // *Thorns Alter
+    give(m, ps, 'chess_char_4_21_a', 'board', legalTileFor(m, ps, 'chess_char_4_21_a')); // Ptilopsis
+    give(m, ps, gd.goldenIdOf('chess_char_5_21_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_5_21_a'))); // *Santalla
+    ps.recompute();
+    ps.layers.arcaneShip = 999;
+    ps.layers.yanShip = 42;
+    ps.layers.kazimierzShip = 144;
+    ps.layers.skillfulShip = 442;
+    ps.round.gainedChess = 46;
+    ps.round.spent = 90;
+
+    const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    assert.ok(uids.has(dusk.uid) && uids.has(ast.uid), 'both converters fielded');
+    assert.ok(uids.has(swire2.uid) && uids.has(rkGold.uid), 'R15 must field 3 Yan to unlock *Dusk on uncapped yanShip:42');
   } finally {
     m.dispose();
   }

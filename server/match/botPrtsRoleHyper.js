@@ -668,7 +668,7 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     if (unlocked) {
       const bossConverterLive = round >= bossRound && canFieldActiveConverter(g, ps);
       const cashOutFloor = bossConverterLive
-        ? (round >= lastRound ? 18 : 20)
+        ? (round >= lastRound ? 18 : 25)
         : 25;
       return (ps?.funds ?? 0) >= cashOutFloor ? 1 : 0;
     }

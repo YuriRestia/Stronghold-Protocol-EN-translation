@@ -69,8 +69,8 @@ import {
   prtsLineupScore,
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
-import { prtsJudgeOrder, prtsRehearsalLimits } from './botPrtsJudge.js';
-import { prtsAnchorsQuiet } from './botPrtsLeakSignal.js';
+import { prtsHyperJudge, prtsJudgeOrder, prtsRehearsalLimits } from './botPrtsJudge.js';
+import { prtsAnchorsQuiet, prtsMateMayLeak } from './botPrtsLeakSignal.js';
 import { cloneShadowForPlan } from './botPrtsPlanner.js';
 import { prtsProbeCharge } from './botPrtsProbe.js';
 import {
@@ -968,7 +968,15 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
     return Math.min(leaks, lpCap);
   };
   const choosePick = () => {
-    const rawOrder = prtsJudgeOrder(m, ps) === 'hyper' ? 'hyper' : 'anchor';
+    const anchorMates = (Array.isArray(m?.order) ? m.order : [])
+      .filter((p) => p && p !== ps && p.alive !== false && !prtsDesignatedPolicy(m, p).isPrimaryCarryRole());
+    const quietAnchorCount = anchorMates.filter((p) => !prtsMateMayLeak(m, ps, p)).length;
+    const strongUniteCover = !m?.isSolo
+      && !prtsLpDanger(m, ps)
+      && quietAnchorCount >= 2
+      && prtsHyperJudge(m) !== 'anchor'
+      && prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
+    const rawOrder = (prtsJudgeOrder(m, ps) === 'hyper' || strongUniteCover) ? 'hyper' : 'anchor';
     if (rawOrder !== 'hyper') {
       ps._prtsAnchorFallback = false;
       return pickOf('anchor');
@@ -981,12 +989,10 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
     const curLp = ps.lp ?? 0;
     const hLoss = lpLossAt(hPick.index);
     const aLoss = aPick ? lpLossAt(aPick.index) : hLoss;
-    const anchorMates = (Array.isArray(m?.order) ? m.order : [])
-      .filter((p) => p && p !== ps && p.alive !== false && !prtsDesignatedPolicy(m, p).isPrimaryCarryRole());
     const uniteSafe = !m?.isSolo
       && !prtsLpDanger(m, ps)
       && anchorMates.length > 0
-      && prtsAnchorsQuiet(m, ps);
+      && (prtsAnchorsQuiet(m, ps) || quietAnchorCount >= 2);
     // Prevent a 'hyper' layout pick from leaking enough LP to self-demote Hyper or eliminate the seat
     // when an 'anchor' layout from the same rehearsal keeps strictly more LP.
     // When co-op anchor teammates are forecast quiet (Unite rescue active), leaks are intercepted in Unite,
