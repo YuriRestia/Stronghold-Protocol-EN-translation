@@ -2034,6 +2034,43 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid)
           .slice(0, 2);
         for (const p of finCopies) pushBoss(p);
+
+        const bossConvBonds = new Set();
+        for (const p of bossPick) {
+          const rec = gd.chess(p.id);
+          if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
+          for (const cb of converterTargetBonds(gd, rec)) {
+            if (!isBondBlocked(m, gd, cb)
+              && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP
+              && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK') {
+              bossConvBonds.add(cb);
+            }
+          }
+        }
+        for (const cb of bossConvBonds) {
+          const th0 = gd.bond(cb)?.thresholds?.[0] ?? 99;
+          if (th0 > 3) continue;
+          const haveBases = new Set(
+            bossPick.filter((p) => (gd.chess(p.id)?.bonds || []).includes(cb)).map((p) => gd.baseIdOf(p.id)),
+          );
+          const need = th0 - haveBases.size;
+          if (need <= 0 || need > 2 || bossPick.length + need > cap) continue;
+          const cands = [];
+          const pickedBases = new Set(haveBases);
+          const pool = seed
+            .filter((p) => !bossUids.has(p.uid) && (gd.chess(p.id)?.bonds || []).includes(cb))
+            .sort((a, b) => (standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0) || a.uid - b.uid);
+          for (const p of pool) {
+            const pb = gd.baseIdOf(p.id);
+            if (pickedBases.has(pb)) continue;
+            pickedBases.add(pb);
+            cands.push(p);
+            if (cands.length >= need) break;
+          }
+          if (cands.length === need) {
+            for (const c of cands) pushBoss(c);
+          }
+        }
       }
     }
     const bankedBonds = (gd.bondIds || [])

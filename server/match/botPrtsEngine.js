@@ -1148,7 +1148,7 @@ export function* naturalInfiniteSteps(m, ps, {
         const freeHandNow = countFree(ps.hand);
         const hotSpin = invMul >= 3 || visiHot || miraHot;
         if (!merges && !isPrinter && !fillsBridge && !completesConvBond && !advancesConvBond) return;
-        if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !completesConvBond
+        if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !completesConvBond && !advancesConvBond
           && (freeHandNow < 5 || ps.funds - price < reserve + 8)) return;
         const convMinFunds = (wantsConverter && (unlockedNow || isBossRound)) ? (reserve + 1) : (reserve + 2);
         if ((wantsConverter || wantsSaria || completesConvBond) && !merges && !completesBridge

@@ -962,7 +962,10 @@ test('Pillar 1-m v7: boss/hidden rounds keep non-combat infinite, investorKeepUi
       assert.equal(isHyperFarmingActive(m, ps, 'hyper'), false, `combat farming stays off on R${r}`);
       assert.equal(policy.isHyperPrepEndRigActive(m, ps), true, `prepEnd rig stays active on R${r}`);
       assert.equal(shouldRunNaturalInfinite(m, ps), true, `natural infinite stays active on R${r}`);
-      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, `unlocked cash-out floor is 12g on R${r}`);
+      ps.funds = 12;
+      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, `unlocked rolling bankroll preserved below floor on R${r}`);
+      ps.funds = 20;
+      assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, `unlocked cash-out allowed at 20g on R${r}`);
       assert.ok(investorKeepUids(m, ps).size >= 3, `active investor members stay locked on R${r}`);
     }
 
@@ -1122,8 +1125,8 @@ test('Pillar 1-m v8: makePrtsHandRoom Tier 4 sells benched non-DIY golden elite 
   }
 });
 
-test('Pillar 1-m v8: R15 cash-out drops maxCycleNetSpend floor to 0 and allows -1g converter fodder at funds=3', () => {
-  const { m, gd, ps } = makeHyper(109, { round: 15, lp: 15, funds: 2, level: 6 });
+test('Pillar 1-m v8: R15 cash-out preserves 18g rolling bankroll floor and allows -1g converter fodder at funds=20', () => {
+  const { m, gd, ps } = makeHyper(109, { round: 15, lp: 15, funds: 10, level: 6 });
   try {
     const policy = new PrtsHyperPolicy();
     setInvest(m, ps, 110);
@@ -1134,12 +1137,13 @@ test('Pillar 1-m v8: R15 cash-out drops maxCycleNetSpend floor to 0 and allows -
     ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 20 };
 
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 unlocked cash-out floor must be 0');
-    ps.funds = 3;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R15 below 18g must preserve rolling bankroll for cash-neutral spins');
+    ps.funds = 20;
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 with active Dusk at funds=20 allows -1g converter fodder');
     const t1Id = 'chess_char_1_01_a';
     const price = gd.chessPrice(t1Id);
     const slot = { kind: 'chess', id: t1Id, price, basePrice: price, sold: false, frozen: false };
-    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=3 must allow -1g fodder');
+    assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=20 must allow -1g fodder');
   } finally {
     m.dispose();
   }
@@ -1332,7 +1336,9 @@ test('Pillar 1-m v10: prtsPrepareTwoPicks excludes combat alt from hyper pick wh
     const hyperPlan = new Map();
     hyperPlan.label = { kind: 'default' };
     const combatAlt = new Map();
-    combatAlt.label = { kind: 'combat' };
+    combatAlt.label = { k: 'combat' };
+    const combatAltLegacy = new Map();
+    combatAltLegacy.label = { kind: 'combat' };
     const mkOutcome = (leaks, gain, kills, time) => ({
       kind: 'normal',
       timeLimit: 60,
@@ -1354,18 +1360,20 @@ test('Pillar 1-m v10: prtsPrepareTwoPicks excludes combat alt from hyper pick wh
       },
     });
     const job = {
-      plans: [hyperPlan, combatAlt],
+      plans: [hyperPlan, combatAlt, combatAltLegacy],
       best: hyperPlan,
       outcomes: [
         // Candidate 0 (Hyper 2x Suzuran board): 6 leaks, same combat layerGains.
         mkOutcome(6, 0, 10, 30),
-        // Candidate 1 (combat alt, strips 2x Suzuran): 0 leaks, same combat layerGains.
+        // Candidate 1 (tagPlan combat alt { k: 'combat' }): 0 leaks, same combat layerGains.
         mkOutcome(0, 0, 18, 25),
+        // Candidate 2 (legacy combat alt { kind: 'combat' }): 0 leaks, same combat layerGains.
+        mkOutcome(0, 0, 18, 24),
       ],
     };
     prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
-    assert.equal(job.fieldedIndex(), 0, 'hyper pick must exclude combat alt so 2x Suzuran stays fielded');
-    assert.equal(job.twoPicks().anchor, 1, 'anchor pick must still be able to choose combat alt');
+    assert.equal(job.fieldedIndex(), 0, 'hyper pick must exclude both { k: combat } and { kind: combat } alts');
+    assert.equal(job.twoPicks().anchor, 2, 'anchor pick must still be able to choose combat alt');
   } finally {
     m.dispose();
   }
@@ -1470,6 +1478,53 @@ test('Pillar 1-m v10: naturalInfiniteSteps Pass 2 advances th0=3 converter bond 
     const gen = naturalInfiniteSteps(m, ps, { maxActions: 1, reserve: 0 });
     gen.next();
     assert.equal(ps.shop.slots[0].sold, true, 'unlocked seat with *Dusk (1/3 yanShip) must buy 2nd Yan member (2/3)');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v11: hotSpin still advances yanShip 1/3->2/3 and R14 boss seed pulls Yan activators for *Dusk', () => {
+  const { m, gd, ps } = makeHyper(118, { round: 12, lp: 15, funds: 8, level: 5 });
+  try {
+    setInvest(m, ps, 110);
+    // Activate visiShip >= 150 so hotSpin is true, and keep funds=8 (below reserve+8 with 2g-3g price).
+    const visiMembers = gd.bond('visiShip').members
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && !gd.chess(id)?.bonds?.includes('investShip'))
+      .slice(0, gd.bond('visiShip').thresholds[0]);
+    for (const id of visiMembers) give(m, ps, id, 'hand');
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    if (typeof ps.addLayers === 'function') ps.addLayers('visiShip', 160, { reason: 'test' });
+    else ps.layers.visiShip = 160;
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.layers.yanShip = 42;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+
+    const yanRec = gd.bond('yanShip');
+    const yanPicks = yanRec.members.filter(
+      (id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && gd.baseIdOf(id) !== DUSK_BASE
+        && !gd.chess(id)?.bonds?.includes('investShip') && !gd.chess(id)?.bonds?.includes('visiShip'),
+    );
+    assert.ok(yanPicks.length >= 2, 'found 2 non-Dusk Yan members');
+    const p0 = yanPicks[0];
+    const price = gd.chessPrice(p0);
+    ps.shop.slots = [
+      { kind: 'chess', id: p0, price, basePrice: price, sold: false, frozen: false },
+    ];
+    const gen = naturalInfiniteSteps(m, ps, { maxActions: 1, reserve: 0 });
+    gen.next();
+    assert.equal(ps.shop.slots[0].sold, true, 'hotSpin (visiShip>=150) must still advance yanShip 1/3 -> 2/3');
+
+    // On R14 boss round, prtsChooseLineup must seed both Yan activators alongside *Dusk when yanShip < 999.
+    m.round = gd.bossRound;
+    ps.shop.level = 6;
+    const b1 = give(m, ps, yanPicks[0], 'hand');
+    const b2 = give(m, ps, yanPicks[1], 'hand');
+    ps.recompute();
+    ps.layers.yanShip = 42;
+    const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    assert.ok(uids.has(b1.uid) && uids.has(b2.uid), 'R14 boss seed must pull owned Yan activators for uncapped *Dusk');
   } finally {
     m.dispose();
   }

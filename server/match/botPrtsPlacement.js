@@ -950,12 +950,13 @@ function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
  */
 export function prtsPrepareTwoPicks(m, ps, job, limits) {
   const outcomes = () => (Array.isArray(job.outcomes) ? job.outcomes : limits.outcomes);
+  const isCombatAltPlan = (plan) => plan?.label?.k === 'combat' || plan?.label?.kind === 'combat';
   const pickOf = (order, { excludeCombat = false } = {}) => {
     const list = outcomes();
     if (!list.some(Boolean)) return null;
     let view = list;
     if (excludeCombat && Array.isArray(job.plans)) {
-      const filtered = list.map((o, idx) => (job.plans[idx]?.label?.kind === 'combat' ? null : o));
+      const filtered = list.map((o, idx) => (isCombatAltPlan(job.plans[idx]) ? null : o));
       if (filtered.some(Boolean)) view = filtered;
     }
     return pickOutcomes(view, ps.playerId, order, limits?.lossExempt ?? null);
