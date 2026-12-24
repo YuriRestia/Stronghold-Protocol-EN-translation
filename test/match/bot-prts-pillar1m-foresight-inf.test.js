@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsChooseLineup, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
@@ -1139,6 +1139,176 @@ test('Pillar 1-m v8: R15 cash-out drops maxCycleNetSpend floor to 0 and allows -
     const price = gd.chessPrice(t1Id);
     const slot = { kind: 'chess', id: t1Id, price, basePrice: price, sold: false, frozen: false };
     assert.ok(scoreCycleShopSlot(m, ps, gd, slot, 3, 0, false, 0) > 0, 'R15 with active Dusk at funds=3 must allow -1g fodder');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v9: capped-999 converter gets zero bonus and Saria pivots to uncapped Astgenne', () => {
+  const { m, gd, ps } = makeHyper(110, { round: 14, lp: 15, funds: 20, level: 6 });
+  try {
+    setInvest(m, ps, 110);
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const ast = give(m, ps, gd.goldenIdOf(ASTGENNE_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(ASTGENNE_BASE)));
+    const saria = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const indigo = give(m, ps, 'chess_char_1_17_a', 'board', legalTileFor(m, ps, 'chess_char_1_17_a'));
+    // Activate skillfulShip alongside Astgenne so Astgenne has an active uncapped converter target (< 999).
+    const skillBuddyId = gd.bond('skillfulShip').members.find(
+      (id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor && gd.baseIdOf(id) !== ASTGENNE_BASE,
+    );
+    assert.ok(skillBuddyId, 'found skillfulShip buddy');
+    const skillBuddy = give(m, ps, skillBuddyId, 'board', legalTileFor(m, ps, skillBuddyId));
+    ps.recompute();
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 999;
+    ps.layers.skillfulShip = 376;
+    if (ps.bonds.yanShip) { ps.bonds.yanShip.active = true; ps.bonds.yanShip.layers = 999; }
+    if (ps.bonds.arcaneShip) { ps.bonds.arcaneShip.active = true; ps.bonds.arcaneShip.layers = 999; }
+    if (ps.bonds.skillfulShip) { ps.bonds.skillfulShip.active = true; ps.bonds.skillfulShip.layers = 376; }
+
+    // Verify Dusk (only capped yanShip/arcaneShip at 999) gains 0 converter bonus as round.gainedChess rises,
+    // while Astgenne (uncapped skillfulShip at 376) gains strictly positive converter bonus.
+    const ctx = buildContext(m, ps);
+    ps.round.gainedChess = 0;
+    ps.round.spent = 0;
+    const duskLow = prtsLineupScore(m, ps, [dusk, indigo], ctx);
+    const astLow = prtsLineupScore(m, ps, [ast, skillBuddy], ctx);
+    ps.round.gainedChess = 20;
+    ps.round.spent = 60;
+    const duskHigh = prtsLineupScore(m, ps, [dusk, indigo], ctx);
+    const astHigh = prtsLineupScore(m, ps, [ast, skillBuddy], ctx);
+    assert.equal(duskHigh - duskLow, 0, `capped-999 Dusk converter bonus must be 0, got delta ${duskHigh - duskLow}`);
+    assert.ok(astHigh - astLow > 0, `uncapped Astgenne converter bonus must grow with gainedChess/spent, got ${astHigh - astLow}`);
+
+    // applyHyperMultiplierRig must pair Saria behind Astgenne, NOT capped Dusk.
+    applyHyperMultiplierRig(m, ps, ps.board);
+    const sariaLoc = ps.find(saria.uid);
+    const astLoc = ps.find(ast.uid);
+    assert.ok(sariaLoc?.area === 'board' && astLoc?.area === 'board', 'Saria and Astgenne placed');
+    const [sr, sc] = parseKey(sariaLoc.key);
+    const [fr, fc] = frontOf(sr, sc, sariaLoc.piece?.dir || 'RIGHT');
+    assert.equal(tileKey(fr, fc), astLoc.key, 'Saria must face uncapped Astgenne, not capped-999 Dusk');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v9: prtsPrepareTwoPicks keeps hyper pick under co-op Unite rescue with quiet mates', () => {
+  const { m, ps } = makeHyper(111, { round: 11, lp: 15, funds: 20, level: 6 });
+  try {
+    setInvest(m, ps, 35);
+    m.isSolo = false;
+    m.lastResults = new Map([
+      [m.order[1].playerId, { perfect: true, leaked: [] }],
+      [m.order[2].playerId, { perfect: true, leaked: [] }],
+      [m.order[3].playerId, { perfect: true, leaked: [] }],
+    ]);
+    const planA = new Map();
+    const planB = new Map();
+    const mkOutcome = (leaks, gain, kills, time) => ({
+      kind: 'normal',
+      timeLimit: 60,
+      result: {
+        reason: 'cleared',
+        time,
+        synthetic: false,
+        perPlayer: {
+          [ps.playerId]: {
+            leaked: Array.from({ length: leaks }, () => ({ counted: true })),
+            bossDamage: 0,
+            killed: kills,
+            deaths: 0,
+            layerGains: { investShip: gain },
+            down: [],
+            active: [],
+          },
+        },
+      },
+    });
+    const job = {
+      plans: [planA, planB],
+      best: planA,
+      outcomes: [
+        // Candidate 0 ('hyper' winner): +40 gain, 6 leaks -> raw LP 15 - 6 = 9 < HYPER_WARM_MIN_LP (10), rescued by Unite!
+        mkOutcome(6, 40, 12, 30),
+        // Candidate 1 ('anchor' winner): +5 gain, 0 leaks
+        mkOutcome(0, 5, 18, 25),
+      ],
+    };
+    m.prtsHyperJudge = 'always';
+    prtsPrepareTwoPicks(m, ps, job, { outcomes: job.outcomes });
+    assert.equal(job.fieldedIndex(), 0, 'co-op Unite-safe seat must keep hyper pick instead of benching engine supports');
+    assert.equal(ps._prtsAnchorFallback, false, 'must not flag _prtsAnchorFallback under Unite rescue');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v9: visiOnlyNoInv holds L5 at invL=4 even with active investShip, allows L6 at invL=82', () => {
+  const { m, ps } = makeHyper(112, { round: 12, lp: 15, funds: 40, level: 5 });
+  try {
+    ps.bandId = 'band_cannot';
+    const policy = new PrtsHyperPolicy();
+    const lowInv = policy.allowLevelSix(m, ps, {
+      r: 12,
+      bossRound: 14,
+      price: 6,
+      reserve: 0,
+      visiL: 180,
+      invL: 4,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(lowInv.allowed, false, 'visiL>=150 with invL<50 on band_cannot must hold L5 even if investActive is true');
+
+    const highInv = policy.allowLevelSix(m, ps, {
+      r: 12,
+      bossRound: 14,
+      price: 6,
+      reserve: 0,
+      visiL: 180,
+      invL: 82,
+      investActive: true,
+      investMissing: false,
+    });
+    assert.equal(highInv.allowFastL6, true, 'invL>=50 must still allow L6 upgrade');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v9: scoreCycleShopSlot accepts discounted 2g Gnosis (+20L/1g) and rejects 3g Gnosis (-2g)', () => {
+  const GNOSIS = 'chess_char_4_13_a';
+  const { m, gd, ps } = makeHyper(113, { round: 12, lp: 15, funds: 30, level: 5 });
+  try {
+    setInvest(m, ps, 110);
+    ps.layers.investShip = 110;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+    const slot = () => ({
+      kind: 'chess',
+      id: GNOSIS,
+      price: gd.chessPrice(GNOSIS),
+      basePrice: gd.chessPrice(GNOSIS),
+      sold: false,
+      frozen: false,
+    });
+    // Without visiShip>=150 discount, Gnosis costs 3g -> net -2g -> must reject.
+    assert.equal(scoreCycleShopSlot(m, ps, gd, slot(), 2, 0, false, 0), -1, 'undiscounted 3g Gnosis (-2g net) must stay rejected');
+
+    // With visiShip>=150 active via real members, T4 Gnosis costs 2g -> net -1g for +20 layers -> must accept!
+    const visiNeed = gd.bond('visiShip').thresholds[0];
+    const visiMembers = gd.bond('visiShip').members
+      .filter((id) => !gd.isGolden(id) && !gd.chess(id)?.diyFor)
+      .slice(0, visiNeed);
+    for (const id of visiMembers) give(m, ps, id, 'hand');
+    if (typeof ps.addLayers === 'function') ps.addLayers('visiShip', 160, { reason: 'test' });
+    else ps.layers.visiShip = 160;
+    ps.recompute();
+    const discSlot = slot();
+    discSlot.price = ps.priceOf(discSlot);
+    const sc = scoreCycleShopSlot(m, ps, gd, discSlot, 2, 0, false, 0);
+    assert.ok(discSlot.price <= 2, `expected discounted T4 price <= 2, got ${discSlot.price}`);
+    assert.ok(sc > 0, `discounted ${discSlot.price}g Gnosis (+20L/1g) must be accepted, got ${sc}`);
   } finally {
     m.dispose();
   }

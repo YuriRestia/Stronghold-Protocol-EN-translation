@@ -246,9 +246,8 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       ? ps.allChess().filter((p) => p?.kind === 'chess' && gd?.isGolden?.(p.id)).length
       : (ctx.eliteCount ?? 0);
 
-    const visiOnlyNoInv = !ctx.investActive
-      && visiL >= 150
-      && invL < 100
+    const visiOnlyNoInv = visiL >= 150
+      && invL < 50
       && (!!gd?.leftoverKeptBands?.includes(ps?.bandId) || r >= 12);
     if (visiOnlyNoInv && price > 0) {
       return { allowed: false, allowFastL6: false, earlyReturn: -1 };
@@ -817,8 +816,8 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const hasActiveCore = !!focusBond && !!ps?.bonds?.[focusBond]?.active;
     const recBonds = Array.isArray(rec.bonds) ? rec.bonds : [];
     const sharesActiveOrFocusBond = recBonds.some((b) => !!ps?.bonds?.[b]?.active || (!!focusBond && b === focusBond));
-    if ((hasActiveEngine || hasActiveCore) && round >= 7 && sharesActiveOrFocusBond) {
-      if (tag.isPositionStacker) {
+    if ((hasActiveEngine || hasActiveCore) && round >= 7) {
+      if (tag.isPositionStacker && sharesActiveOrFocusBond) {
         bonus = Math.max(bonus, 36);
       }
       if (tag.isBattleStackGrant) {

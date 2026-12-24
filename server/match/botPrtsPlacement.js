@@ -3,6 +3,7 @@
 // up to 8 high-contrast rehearsal candidates, and R14+R15 Hidden Core boss hunt.
 // Pure ESM (browser Worker safe).
 
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import {
   airflowAtkMul,
   createRehearsalSteps,
@@ -68,6 +69,7 @@ import {
 } from './botPrtsEconomy.js';
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
 import { prtsJudgeOrder, prtsRehearsalLimits } from './botPrtsJudge.js';
+import { prtsAnchorsQuiet } from './botPrtsLeakSignal.js';
 import { cloneShadowForPlan } from './botPrtsPlanner.js';
 import { prtsProbeCharge } from './botPrtsProbe.js';
 import {
@@ -972,9 +974,16 @@ export function prtsPrepareTwoPicks(m, ps, job, limits) {
     const curLp = ps.lp ?? 0;
     const hLoss = lpLossAt(hPick.index);
     const aLoss = aPick ? lpLossAt(aPick.index) : hLoss;
+    const anchorMates = (Array.isArray(m?.order) ? m.order : [])
+      .filter((p) => p && p !== ps && p.alive !== false && !prtsDesignatedPolicy(m, p).isPrimaryCarryRole());
+    const uniteSafe = !m?.isSolo && anchorMates.length > 0 && prtsAnchorsQuiet(m, ps);
     // Prevent a 'hyper' layout pick from leaking enough LP to self-demote Hyper or eliminate the seat
     // when an 'anchor' layout from the same rehearsal keeps strictly more LP.
-    if (aPick && (curLp - hLoss <= 0 || (curLp >= minStayLp && curLp - hLoss < minStayLp)) && aLoss < hLoss) {
+    // When co-op anchor teammates are forecast quiet (Unite rescue active), leaks are intercepted in Unite,
+    // so do not abort the Hyper farming rig for a raw single-field warm-floor dip unless LP is critically low.
+    const lethalRisk = curLp - hLoss <= 0 && (!uniteSafe || curLp <= 4);
+    const warmDipRisk = !uniteSafe && curLp >= minStayLp && curLp - hLoss < minStayLp;
+    if (aPick && (lethalRisk || warmDipRisk) && aLoss < hLoss) {
       ps._prtsAnchorFallback = true;
       return aPick;
     }
@@ -4222,14 +4231,28 @@ export function applyHyperMultiplierRig(m, ps) {
     }
     return list[0] || null;
   };
+  const uncappedActiveConverterCount = (p) => {
+    const rec = gd.chess(p.id);
+    if (!rec) return 0;
+    return converterTargetBonds(gd, rec)
+      .filter((b) => !!ps.bonds?.[b]?.active && (ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP)
+      .length;
+  };
   tryPairRole(finCopiers, (pool) => {
-    const activeConverters = sortBest(pool.filter((p) => {
-      const t = tagOf(p);
-      const rec = gd.chess(p.id);
-      return !!t?.isConverter && t.isPrepFin && converterTargetBonds(gd, rec).some((b) => !!ps.bonds?.[b]?.active);
-    }));
+    const activeConverters = pool
+      .filter((p) => {
+        const t = tagOf(p);
+        return !!t?.isConverter && t.isPrepFin && uncappedActiveConverterCount(p) > 0;
+      })
+      .sort((a, b) => (
+        (uncappedActiveConverterCount(b) * (gd.isGolden(b.id) ? 2 : 1))
+        - (uncappedActiveConverterCount(a) * (gd.isGolden(a.id) ? 2 : 1))
+      )
+        || (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+        || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
+        || a.uid - b.uid);
     if (isBoss) {
-      if (activeConverters.length) return pickByPriority(activeConverters);
+      if (activeConverters.length) return activeConverters[0];
       if (isFinal) return null;
     }
 
@@ -4239,7 +4262,13 @@ export function applyHyperMultiplierRig(m, ps) {
     }));
     if (unreachedPrinters.length) return pickByPriority(unreachedPrinters);
 
-    if (!isBoss && activeConverters.length) return pickByPriority(activeConverters);
+    if (!isBoss && activeConverters.length) {
+      const topScore = uncappedActiveConverterCount(activeConverters[0]) * (gd.isGolden(activeConverters[0].id) ? 2 : 1);
+      const topConverters = activeConverters.filter(
+        (p) => uncappedActiveConverterCount(p) * (gd.isGolden(p.id) ? 2 : 1) === topScore,
+      );
+      return pickByPriority(topConverters);
+    }
 
     const otherActivePrinters = sortBest(pool.filter((p) => {
       const t = tagOf(p);

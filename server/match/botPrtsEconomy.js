@@ -3,6 +3,7 @@
 // layer-scaled multi-start lineup optimization, and aggressive freeze-stall-free shop sweeps.
 // Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
 
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import {
   acquireLayers,
   bandRefreshGain,
@@ -381,8 +382,11 @@ export function analyzeChessGarrisons(m, ps, rec, focus = null, second = null) {
       else if (g.effectKey === 'SERVER_SELL_CHESS_GAIN_SPECIAL_GOODS') out.sellRecruit = true;
     } else if (g.eventType === 'SERVER_REFRESH_SHOP') {
       if (g.effectKey === 'SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT') {
-        if (bondList(bs.bond).some((b) => realActiveBonds.has(b))) {
+        const unblocked = bondList(bs.bond).some((b) => !isBondBlocked(m, gd, b));
+        if (unblocked) {
           out.isRefreshEngine = true;
+        }
+        if (bondList(bs.bond).some((b) => realActiveBonds.has(b))) {
           out.benchPassive = true;
         }
         const hits = bondList(bs.bond).some((b) => activeBonds.has(b));
@@ -1070,7 +1074,9 @@ function hasUnreachedBondMilestone(gd, ps, bondId) {
 
 function computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGolden = false) {
   if (!bonds || !(round >= 8 || (ps.round?.gainedChess || 0) > 0 || (ps.round?.spent || 0) > 0)) return 0;
-  const activeOwn = converterTargetBonds(gd, rec).filter((b) => !!bonds?.[b]?.active).length;
+  const activeOwn = converterTargetBonds(gd, rec)
+    .filter((b) => !!bonds?.[b]?.active && (ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP)
+    .length;
   if (activeOwn <= 0) return 0;
   const goldMul = gd.isGolden(piece.id) ? 2 : 1;
   let estStacks = 0;
@@ -1244,13 +1250,16 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
       : (standalone?.get(p.uid) ?? unitStandAloneScore(m, ps, p, ctx));
     const b = gd.baseIdOf(p.id);
     if (!gd.isGolden(p.id) && seenBoardBases.has(b)) {
+      const dupRole = classifyEngineRole(gd, gd.chess(p.id));
+      const dupEngineSupport = !ignoreHyperRig && (dupRole.isRetrigger || dupRole.isCopyPrepFin);
       if (isBoss || m.round > 12) {
-        if (!(!ignoreHyperRig && hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE && m.round === 13)) {
+        if (!dupEngineSupport && !(!ignoreHyperRig && hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE && m.round === 13)) {
           v -= 18;
         }
       } else {
         const dupEcon = analyzeChessGarrisons(m, ps, gd.chess(p.id), ctx.focus, ctx.seconds);
-        const keepDup = ((gd.tierOf(p.id) || 1) >= 5 && dupEcon.estLayersPerRound >= 20)
+        const keepDup = dupEngineSupport
+          || ((gd.tierOf(p.id) || 1) >= 5 && dupEcon.estLayersPerRound >= 20)
           || dupEcon.estGoldPerRound >= 3
           || (!ignoreHyperRig && hyperFarm && !visiBlocked && visiL < 150 && b === EXECUTOR_ALTER_BASE);
         if (!keepDup) v -= 18;
@@ -1979,12 +1988,20 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
       || (ps.round?.spent || 0) >= 15
       || hasUnlockedEngine(m, ps, gd);
     if (wantConvRig) {
+      const uncappedTargets = (p) => {
+        const rec = gd.chess(p.id);
+        if (!rec) return 0;
+        return converterTargetBonds(gd, rec)
+          .filter((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP)
+          .length;
+      };
       const convs = seed
         .filter((p) => {
           const rec = gd.chess(p.id);
-          return !!rec && classifyEngineRole(gd, rec).isConverter;
+          return !!rec && classifyEngineRole(gd, rec).isConverter && uncappedTargets(p) > 0;
         })
-        .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+        .sort((a, b) => (uncappedTargets(b) * (gd.isGolden(b.id) ? 2 : 1)) - (uncappedTargets(a) * (gd.isGolden(a.id) ? 2 : 1))
+          || (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
           || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
           || a.uid - b.uid);
       const seenConv = new Set();

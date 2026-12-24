@@ -4,6 +4,7 @@
 // Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
+import { requireActiveOf } from '../sim/content/garrisons/meta.js';
 import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
@@ -596,6 +597,39 @@ function crackCoinItems(ps) {
   }
 }
 
+function obtainHighYieldLayers(m, ps, gd, rec, invMul) {
+  const mul = Math.max(1, invMul || 1);
+  let total = 0;
+  for (const gid of rec?.garrisonIds || []) {
+    const g = gd.garrison(gid);
+    if (!g || g.eventType !== 'SERVER_GAIN') continue;
+    const mustBeActive = requireActiveOf(g);
+    const key = g.effectKey;
+    const bb = g.bb || {};
+    const bs = g.bbStr || {};
+    const addForBond = (bondId, amt) => {
+      if (!bondId || !(amt > 0)) return;
+      if (isBondBlocked(m, gd, bondId)) return;
+      if ((ps.layers?.[bondId] || 0) >= BOND_LAYER_CAP) return;
+      if (mustBeActive && !ps.bonds?.[bondId]?.active) return;
+      total += amt * mul;
+    };
+    if (key === 'SERVER_ADD_BOND_CHESS_ALL') {
+      const amt = Number(bb.count) || 0;
+      for (const bondId of rec.bonds || []) addForBond(bondId, amt);
+    } else if (key === 'SERVER_ADD_BOND') {
+      const amt = Number(bb.count) || 0;
+      const bonds = String(bs.bond || '').split(',').map((x) => x.trim()).filter(Boolean);
+      for (const bondId of bonds) addForBond(bondId, amt);
+    } else if (key === 'SERVER_ADD_MULTIPLE_BOND') {
+      const bonds = String(bs.bond || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const counts = String(bs.count || '').split(',').map((x) => Number(x.trim()) || 0);
+      bonds.forEach((bondId, idx) => addForBond(bondId, counts[idx] ?? counts[counts.length - 1] ?? 0));
+    }
+  }
+  return total;
+}
+
 /**
  * The natural cycle's score of a shop slot (naturalInfiniteSteps buys the best one and sells the leftovers again,
  * sellNaturalCycleLeftovers), or -1. Never a custom tier 6 operator: the seat keeps every one it owns
@@ -658,6 +692,12 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   );
   const preUnlockPrinterRamp = hasOwnedRoundGain && !hasUnlockedEngine(m, ps, gd);
   const bossConvCashOut = m.round >= gd.bossRound && canFieldActiveConverter(gd, ps);
+  const highYieldLayers = profitOnly ? 0 : obtainHighYieldLayers(m, ps, gd, rec, invMul);
+  const highYieldStackCycleOk = !profitOnly
+    && highYieldLayers >= 10
+    && basePrice - cashBack <= 1 + 1e-9
+    && ps.funds - price >= (bossConvCashOut ? reserve : (reserve + 5))
+    && hasUnlockedEngine(m, ps, gd);
   const minLeftFunds = bossConvCashOut
     ? reserve
     : (feedsClosingBond ? (reserve + 1) : (preUnlockPrinterRamp ? (reserve + 3) : (reserve + 5)));
@@ -665,23 +705,29 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
     && basePrice - cashBack <= maxNetSpend + 1e-9
     && ps.funds - price >= minLeftFunds;
   const enforceCash = !profitOnly && desigPolicy.enforcesCycleCashDiscipline(m, ps);
-  if (enforceCash && !withinCashBack && !cheapNetSpendOk) {
+  if (enforceCash && !withinCashBack && !cheapNetSpendOk && !highYieldStackCycleOk) {
     return -1;
   }
   const relaxHold = desigPolicy.relaxesPlanHoldForEngine(m, ps);
   const allowFloorBypass = (withinCashBack && (enforceCash || relaxHold))
-    || (cheapNetSpendOk && relaxHold);
+    || ((cheapNetSpendOk || highYieldStackCycleOk) && relaxHold);
   if (floor > 0 && ps.funds - price < floor && !allowFloorBypass) {
     return -1;
   }
   const momentum = profitOnly ? 0 : desigPolicy.cycleMomentumBonus(m, ps, gd);
-  const cheapBonus = cheapNetSpendOk ? desigPolicy.cheapStackCycleBonus(m, ps, gd) : 0;
-  const effVal = tv.buySell + momentum + cheapBonus;
-  if (!(tv.buySell > 1e-9) && !((momentum > 0 || cheapBonus > 0) && (withinCashBack || cheapNetSpendOk) && effVal > 1e-9)) {
+  const highYieldBonus = highYieldStackCycleOk ? Math.min(1.8, highYieldLayers * 0.06) : 0;
+  const cheapBonus = Math.max(
+    cheapNetSpendOk ? desigPolicy.cheapStackCycleBonus(m, ps, gd) : 0,
+    highYieldBonus,
+  );
+  const effVal = (highYieldStackCycleOk ? Math.max(0, tv.buySell) : tv.buySell) + momentum + cheapBonus;
+  if (!(tv.buySell > 1e-9) && !((momentum > 0 || cheapBonus > 0) && (withinCashBack || cheapNetSpendOk || highYieldStackCycleOk) && effVal > 1e-9)) {
     return -1;
   }
   if (profitOnly && !(cashBack > basePrice + 1e-9)) return -1;
-  const requiredReserve = withinCashBack ? 0 : (cheapNetSpendOk ? reserve + 1 : reserve);
+  const requiredReserve = withinCashBack
+    ? 0
+    : (bossConvCashOut ? reserve : ((cheapNetSpendOk || highYieldStackCycleOk) ? reserve + 1 : reserve));
   if (price > ps.funds - requiredReserve) return -1;
   const cashPriority = (enforceCash && withinCashBack) ? 200 : 0;
   return 640 + cashPriority + Math.min(610, effVal * 60);
@@ -1161,9 +1207,8 @@ export function* naturalInfiniteSteps(m, ps, {
 
     const free = ps.shop.freeRefreshes > 0;
 
-    const visiOnlyNoInv = !investActive
-      && visiL >= 150
-      && (ps.layers?.investShip || 0) < 100
+    const visiOnlyNoInv = visiL >= 150
+      && (ps.layers?.investShip || 0) < 50
       && (!!gd.leftoverKeptBands?.includes(ps.bandId) || m.round >= 12);
     const upPrice = Math.max(0, ps.shop.upgradePrice || 0);
     const midL6Spare = visiOnlyNoInv
