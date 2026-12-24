@@ -8,7 +8,7 @@ import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsCho
 import { buyInfiniteCycleItem } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
-import { enforceEngineLayout, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
+import { enforceEngineLayout, prtsEngineFollowThrough, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
 import {
   ASTGENNE_BASE,
@@ -2229,6 +2229,83 @@ test('Pillar 1-m v18: prtsBuyScore values uncapped converters and up to 2 prep-e
     ps.recompute();
     const sariaSecond = prtsBuyScore(m, ps, SARIA_BASE, buildContext(m, ps));
     assert.ok(sariaSecond > fillerScore + 30, `R14 2nd prep-end copier Saria (${sariaSecond}) with uncapped converter must beat filler (${fillerScore})`);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v19: prtsEngineFollowThrough sells fresh golden grant elites on R14-R15 while keeping seen/focus/deck-bond elites', () => {
+  // R15 hiddenRound where st.active is false, grants discovered from owned Flametail.
+  const { m, gd, ps } = makeHyper(138, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 121);
+    const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a')));
+    const seenAsh = give(m, ps, gd.goldenIdOf('chess_char_2_18_a'), 'hand'); // *Ashlock pre-existing
+    ps.botStrategyState.prts.seen = [ft.uid, seenAsh.uid];
+    ps.botStrategyState.prts.focus = 'yanShip';
+    ps.recompute();
+    ps.layers.investShip = 121;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
+
+    const freshDupAsh = give(m, ps, gd.goldenIdOf('chess_char_2_18_a'), 'hand'); // duplicate golden grant
+    const freshWild = give(m, ps, gd.goldenIdOf('chess_char_1_19_a'), 'hand'); // fresh T1 golden grant
+    const out = prtsEngineFollowThrough(m, ps);
+    assert.ok(out.sold.includes(freshDupAsh.uid), 'fresh duplicate golden grant elite must be sold on R15');
+    assert.ok(out.sold.includes(freshWild.uid), 'fresh non-focus golden grant elite must be sold on R15');
+    assert.equal(out.sold.includes(seenAsh.uid), false, 'pre-existing seen elite must stay');
+    assert.ok(ps.find(seenAsh.uid), 'seen Ashlock remains in hand');
+  } finally {
+    m.dispose();
+  }
+
+  // R14 bossRound with active Flametail + 2x Suzuran + *Ashlock already on hand.
+  const b = makeHyper(139, { round: 14, lp: 15, funds: 10, level: 6 });
+  try {
+    const { m: m2, gd: gd2, ps: ps2 } = b;
+    ps2.bandId = 'band_lisa';
+    setInvest(m2, ps2, 121);
+    const ft = give(m2, ps2, gd2.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m2, ps2, gd2.goldenIdOf('chess_char_4_19_a')));
+    const s1 = give(m2, ps2, 'chess_char_5_10_a', 'board', legalTileFor(m2, ps2, 'chess_char_5_10_a'));
+    const s2 = give(m2, ps2, 'chess_char_5_10_a', 'board', legalTileFor(m2, ps2, 'chess_char_5_10_a'));
+    ps2.botStrategyState.prts.seen = [ft.uid, s1.uid, s2.uid];
+    ps2.botStrategyState.prts.focus = 'yanShip';
+    ps2.recompute();
+    ps2.layers.investShip = 121;
+    ps2.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
+
+    const freshWild = give(m2, ps2, gd2.goldenIdOf('chess_char_1_19_a'), 'hand');
+    const out = prtsEngineFollowThrough(m2, ps2);
+    assert.ok(out.sold.includes(freshWild.uid), 'fresh non-focus golden grant elite must be sold on R14');
+  } finally {
+    b.m.dispose();
+  }
+});
+
+test('Pillar 1-m v19: makePrtsHandRoom keeps Saria protected on unlocked R14 when an uncapped converter is owned', () => {
+  const { m, gd, ps } = makeHyper(140, { round: 14, lp: 15, funds: 10, level: 6 });
+  try {
+    setInvest(m, ps, 121);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const saria = give(m, ps, SARIA_BASE, 'hand');
+    const filler1 = give(m, ps, 'chess_char_1_01_a', 'hand');
+    const filler2 = give(m, ps, 'chess_char_1_02_a', 'hand');
+    const filler3 = give(m, ps, 'chess_char_1_04_a', 'hand');
+    const filler4 = give(m, ps, 'chess_char_1_05_a', 'hand');
+    const filler5 = give(m, ps, 'chess_char_1_06_a', 'hand');
+    const filler6 = give(m, ps, 'chess_char_1_07_a', 'hand');
+    const filler7 = give(m, ps, 'chess_char_1_08_a', 'hand');
+    const filler8 = give(m, ps, 'chess_char_1_09_a', 'hand');
+    const filler9 = give(m, ps, 'chess_char_1_10_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 121;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
+    ps.layers.yanShip = 300;
+    ps.layers.arcaneShip = 300;
+    assert.ok(filler1 && filler2 && filler3 && filler4 && filler5 && filler6 && filler7 && filler8 && filler9);
+
+    makePrtsHandRoom(m, ps, buildContext(m, ps));
+    assert.ok(ps.find(saria.uid), 'R14 unlocked makePrtsHandRoom must keep Saria while *Dusk is uncapped');
   } finally {
     m.dispose();
   }

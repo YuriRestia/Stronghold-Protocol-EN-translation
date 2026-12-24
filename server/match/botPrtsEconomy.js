@@ -2813,22 +2813,20 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
 
   if (
     prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps)
-    && m.round >= 8
+    && m.round >= gd.bossRound
     && (hasUnlockedEngine(m, ps, gd) || hasActiveEngineBond(m, ps, gd))
   ) {
     const ownedPiecesAll = ps.allChess().filter((q) => q?.kind === 'chess');
     const roleTagR = classifyEngineRole(gd, rec);
-    const unlockedNow = hasUnlockedEngine(m, ps, gd);
-    const isBossOrLater = m.round >= gd.bossRound;
     const hasGoldenBase = ownedPiecesAll.some((q) => gd.baseIdOf(q.id) === base && gd.isGolden(q.id));
     if (roleTagR.isConverter && !hasGoldenBase) {
       const hasUncappedConvTarget = converterTargetBonds(gd, rec).some(
         (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
       );
       if (hasUncappedConvTarget) {
-        if (!ctx.owned.bases.has(base) && !hyperFarm) {
+        if (!ctx.owned.bases.has(base)) {
           s += 55;
-        } else if (ctx.owned.bases.has(base) && (unlockedNow || isBossOrLater)) {
+        } else {
           s += (ownedCopies + 1 >= need) ? 58 : 42;
         }
       }
@@ -2846,9 +2844,9 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
         const qRec = gd.chess(q.id);
         return !!qRec && classifyEngineRole(gd, qRec).isEnginePrinter;
       });
-      if (ownedCopyFinCount === 0 && !hyperFarm && (hasOwnedPrinterAny || hasUncappedOwnedConverter)) {
+      if (ownedCopyFinCount === 0 && (hasOwnedPrinterAny || hasUncappedOwnedConverter)) {
         s += 45;
-      } else if (ownedCopyFinCount === 1 && hasUncappedOwnedConverter && (unlockedNow || isBossOrLater)) {
+      } else if (ownedCopyFinCount === 1 && hasUncappedOwnedConverter) {
         s += 38;
       }
     }
@@ -2991,16 +2989,21 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
   const pagerKeep = pagerKeepUids(m, ps);
   const hyperActive = prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps)
     && m.round >= 8
-    && m.round < gd.bossRound
+    && (m.round < gd.bossRound
+      || (m.round <= (gd.hiddenRound ?? gd.bossRound) && hasUnlockedEngine(m, ps, gd)))
     && hasActiveEngineBond(m, ps, gd);
   const ownedConvTargetBonds = new Set();
+  let hasOwnedUncappedConv = false;
   if (hyperActive) {
     for (const q of ps.allChess()) {
       const qr = gd.chess(q.id);
       if (!qr || !classifyEngineRole(gd, qr).isConverter) continue;
       for (const cb of converterTargetBonds(gd, qr)) {
-        if (!isBondBlocked(m, gd, cb) && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK' && !ps.bonds?.[cb]?.active) {
-          ownedConvTargetBonds.add(cb);
+        if (!isBondBlocked(m, gd, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP) {
+          hasOwnedUncappedConv = true;
+          if (gd.bond(cb)?.countMode !== 'BOARD_AND_DECK' && !ps.bonds?.[cb]?.active) {
+            ownedConvTargetBonds.add(cb);
+          }
         }
       }
     }
@@ -3037,7 +3040,8 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
     const helpsConvBond = hyperActive
       && ownedConvTargetBonds.size > 0
       && (rec.bonds || []).some((cb) => ownedConvTargetBonds.has(cb));
-    if (keepEngine && (isWantedConv || helpsConvBond)) continue;
+    const isWantedCopyFin = hyperActive && pieceTag.isCopyPrepFin && hasOwnedUncappedConv;
+    if (keepEngine && (isWantedConv || helpsConvBond || isWantedCopyFin)) continue;
 
     const inFocus = !!focus && (rec.bonds || []).includes(focus);
     const keepFocusSingle = focusIncomplete && inFocus && (!hyperActive || focusActiveNow);
@@ -3705,7 +3709,7 @@ export function prtsTakeOffers(m, ps) {
   const focus = st.focus ?? null;
   const cachedModel = ps.offers?.length ? fieldModel(m, ps) : null;
 
-  for (let guard = 0; guard < 6 && ps.offers?.length; guard++) {
+  for (let guard = 0; guard < 20 && ps.offers?.length; guard++) {
     const offer = ps.offers[0];
     const ctx = buildContext(m, ps, cachedModel);
     // row SP16: the offer of a merge she read gives the pick she valued it by (rememberMergeWant); any other offer is

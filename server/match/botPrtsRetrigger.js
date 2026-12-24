@@ -13,6 +13,7 @@
 // No operator is named here: every rule is read from the data through the trait reader.
 // Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
 
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { legalTiles, parseKey, placeClass, tileKey } from './board.js';
 import { frontOf } from '../sim/dir.js';
 import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
@@ -557,13 +558,22 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
   if (!ps?.allChess) return out;
   const gd = gdOf(m, ps);
   const st = prtsEngineState(m, ps);
-  if (!st.active) return out;
+  const isHiddenRound = m.round === gd.hiddenRound && m.round > gd.bossRound;
+  if (!st.active && !isHiddenRound) return out;
   const seen = prtsState(ps).seen;
   if (!Array.isArray(seen)) return out;
   const grants = new Set();
-  for (const f of st.plan.fired) {
-    for (const t of f.targets) {
-      for (const b of grantedBases(gd, gd.chess(t.id))) grants.add(b);
+  if (st.active) {
+    for (const f of st.plan.fired) {
+      for (const t of f.targets) {
+        for (const b of grantedBases(gd, gd.chess(t.id))) grants.add(b);
+      }
+    }
+  } else {
+    for (const p of ps.allChess()) {
+      if (p?.kind === 'chess' && hasUnitObtainTrait(gd, p.id)) {
+        for (const b of grantedBases(gd, gd.chess(p.id))) grants.add(b);
+      }
     }
   }
   if (!grants.size) return out;
@@ -579,12 +589,41 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
     const uses = boardBases.has(base) || bonds.some((b) => b === focus || seconds.includes(b) || ps.bonds?.[b]?.active);
     const inHand = (ps.hand || []).some((q) => q?.uid === p.uid);
     const room = inHand || (ps.hand || []).some((q) => q == null);
-    if (others >= 1 && uses && room && gd.goldenIdOf(base)) {
+    if (!isHiddenRound && others >= 1 && uses && room && gd.goldenIdOf(base)) {
       out.kept.push(p.uid);
       continue;
     }
     if (isSaleLocked(m, ps, p) || isProtected(m, ps, p)) continue;
     if (tryAction(() => ps.sell(p.uid))) out.sold.push(p.uid);
+  }
+  const uncappedInactiveConvBonds = new Set();
+  for (const q of ps.allChess()) {
+    if (q?.kind !== 'chess') continue;
+    const qRec = gd.chess(q.id);
+    if (!qRec || !classifyEngineRole(gd, qRec).isConverter) continue;
+    for (const b of converterTargetBonds(gd, qRec)) {
+      if (!isBondBlockedSimple(m, gd, b) && !ps.bonds?.[b]?.active && (ps.layers?.[b] || 0) < BOND_LAYER_CAP) {
+        uncappedInactiveConvBonds.add(b);
+      }
+    }
+  }
+  const freshGolden = [...(ps.hand || []), ...(ps.temp || [])]
+    .filter((p) => p?.kind === 'chess' && !seen.includes(p.uid) && gd.isGolden(p.id) && grants.has(gd.baseIdOf(p.id)));
+  for (const p of freshGolden) {
+    if ((p.items || []).length > 0 || gd.chess(p.id)?.diyFor) continue;
+    if (isSaleLocked(m, ps, p) || isProtected(m, ps, p)) continue;
+    const base = gd.baseIdOf(p.id);
+    const tier = gd.tierOf(p.id) || 1;
+    const bonds = gd.chess(p.id)?.bonds || [];
+    const dupGolden = ps.allChess().some(
+      (q) => q?.kind === 'chess' && q.uid !== p.uid && gd.isGolden(q.id) && gd.baseIdOf(q.id) === base,
+    );
+    const keepsDeckBond = bonds.some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active);
+    const isFocus = !!focus && bonds.includes(focus);
+    const helpsConvBond = bonds.some((b) => uncappedInactiveConvBonds.has(b));
+    if (dupGolden || (tier <= 4 && !isFocus && !keepsDeckBond && !helpsConvBond)) {
+      if (tryAction(() => ps.sell(p.uid))) out.sold.push(p.uid);
+    }
   }
   return out;
 }
