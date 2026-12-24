@@ -75,7 +75,7 @@ import {
   tilesBeforeBandTile,
   traceEngine,
 } from './botPrtsRetrigger.js';
-import { allianceRow, fieldControlSuppressorThreshold } from './botPrtsAllianceTable.js';
+import { adjacentStackAreaInfo, allianceRow, fieldControlSuppressorThreshold } from './botPrtsAllianceTable.js';
 import { activeExitAlliance, defeatGains } from './botPrtsKnockouts.js';
 import { neighbourStackTraits } from './botPrtsTraits.js';
 import { prtsWaveRoutes, prtsWaveSummary, recRevealsStealth, tracePrtsWave } from './botPrtsWave.js';
@@ -2420,6 +2420,323 @@ function refineDevour(ctx, plan) {
   return true;
 }
 
+const ADJ_N4 = Object.freeze([[-1, 0], [1, 0], [0, -1], [0, 1]]);
+const ADJ_N8 = Object.freeze([
+  [-1, -1], [-1, 0], [-1, 1],
+  [0, -1], [0, 1],
+  [1, -1], [1, 0], [1, 1],
+]);
+const STACK_AREA_SCALING_KEY = /attrByBond|damageScaleByBond|respawnTimeByBond/;
+const STACK_AREA_EPS = 1e-6;
+const STACK_AREA_MAX_PASSES = 4;
+const STACK_AREA_LANE_KEEP = 0.45;
+
+/**
+ * UV3: collects every active positional stack area on `plan`'s board with zero hardcoded IDs:
+ *   - `adjacent`: alliances whose ALLIANCE_TABLE row has an active `reach: 'adjacent'` effect (4 orthogonal tiles,
+ *     or 8 surrounding tiles past its `wide` stack milestone, matching addon/battle.js:237-264).
+ *   - `frontGrants`: holders whose in-battle `ADD_BOND` / `give_garrion_to_front` trait grants a stack-scaling stat
+ *     trait to the tile directly in front of them (matching garrisons/battle.js:115-178).
+ */
+function activeStackAreas(ctx, plan) {
+  const bonds = planBonds(ctx, plan);
+  const adjacent = [];
+  for (const [bondId, b] of Object.entries(bonds)) {
+    if (!b?.active) continue;
+    const info = adjacentStackAreaInfo(ctx.gd, bondId, b.tier ?? 1, b.layers ?? 0);
+    if (!info) continue;
+    const members = new Set();
+    for (const [uid] of plan) {
+      const p = ctx.byUid.get(uid);
+      if (!p || p.kind !== 'chess') continue;
+      if (pieceBonds(ctx.gd, p, ctx.m.rules).includes(bondId)) members.add(uid);
+    }
+    if (members.size > 0) adjacent.push({ ...info, members });
+  }
+
+  const frontGrants = [];
+  for (const [uid] of plan) {
+    const p = ctx.byUid.get(uid);
+    if (!p || p.kind !== 'chess') continue;
+    const rec = ctx.gd.chess(p.id);
+    for (const gid of rec?.garrisonIds || []) {
+      const g = ctx.gd.garrison(gid);
+      if (!g || g.eventType !== 'IN_BATTLE') continue;
+      if (g.effectKey !== 'ADD_BOND' && g.battleRuneKey !== 'give_garrion_to_front') continue;
+      const desc = g.desc || '';
+      if (desc.includes('所有') || desc.includes('同一行最右边')) continue;
+      const giveId = g.bbStr?.give_garrison_id ?? g.bbStr?.give_garrion_id;
+      const g2 = giveId ? ctx.gd.garrison(giveId) : null;
+      if (!g2 || g2.eventType !== 'IN_BATTLE' || !STACK_AREA_SCALING_KEY.test(g2.effectKey || '')) continue;
+      const bondIds = String(g2.bbStr?.bond_id || '').split(',').map((s) => s.trim()).filter(Boolean);
+      let activeLayers = 0;
+      for (const bid of bondIds) {
+        if (bonds[bid]?.active) activeLayers += Number(bonds[bid].layers) || 0;
+      }
+      const steps = Math.floor(activeLayers / Math.max(1, Number(g2.bb?.divide_num || 1)));
+      const perStep = Math.max(
+        Number(g2.bb?.attack_speed || 0),
+        Number(g2.bb?.atk || 0) * 100,
+        Number(g2.bb?.damage_scale || 0) * 100,
+        0,
+      );
+      const strength = steps * perStep;
+      if (strength > 0) {
+        frontGrants.push({ uid, strength, needBond: g.bbStr?.check_bond_id || null });
+      }
+    }
+  }
+
+  return { adjacent, frontGrants };
+}
+
+function stackAreaCarryWeight(ctx, uid) {
+  if (ctx.isToken(uid) || ctx.isHeal(uid)) return 0;
+  const p = ctx.byUid.get(uid);
+  if (!p || p.kind !== 'chess') return 0;
+  const row = prtsUnitRow(ctx.gd, p.id, { round: ctx.m.round });
+  const base = Math.max(row?.jobs?.deals || 0, ctx.dps(uid) || 0);
+  if (!(base > 0)) return 0;
+  const itemCount = Array.isArray(p.items) ? p.items.length : 0;
+  return base * (1 + 0.15 * itemCount);
+}
+
+function stackAreaCoveredTiles(area, plan) {
+  const offs = area.wide ? ADJ_N8 : ADJ_N4;
+  const covered = new Set();
+  for (const mUid of area.members) {
+    const key = plan.get(mUid);
+    if (!key) continue;
+    const [mr, mc] = parseKey(key);
+    for (const [dr, dc] of offs) covered.add(tileKey(mr + dr, mc + dc));
+  }
+  return covered;
+}
+
+function stackAreaScore(ctx, plan, areas, weights) {
+  let total = 0;
+  for (const area of areas.adjacent) {
+    const covered = stackAreaCoveredTiles(area, plan);
+    for (const [uid, key] of plan) {
+      if (area.members.has(uid)) continue;
+      const w = weights.get(uid) || 0;
+      if (w > 0 && covered.has(key)) total += w * area.strength;
+    }
+  }
+
+  if (areas.frontGrants.length) {
+    const byTile = new Map([...plan].map(([u, k]) => [k, u]));
+    for (const fg of areas.frontGrants) {
+      const hKey = plan.get(fg.uid);
+      if (!hKey) continue;
+      const [hr, hc] = parseKey(hKey);
+      const [fr, fc] = frontOf(hr, hc, plan.dirOf(fg.uid));
+      const occ = byTile.get(tileKey(fr, fc));
+      if (occ == null || occ === fg.uid) continue;
+      const w = weights.get(occ) || 0;
+      if (!(w > 0)) continue;
+      if (fg.needBond) {
+        const occPiece = ctx.byUid.get(occ);
+        if (!occPiece || !pieceBonds(ctx.gd, occPiece, ctx.m.rules).includes(fg.needBond)) continue;
+      }
+      total += w * fg.strength;
+    }
+  }
+
+  return total;
+}
+
+/**
+ * UV3: proposes a refined layout putting high-DPS non-member carries inside active positional stack areas (adjacent
+ * alliance auras and front-tile in-battle stack-stat grants). Only proposes a candidate; rehearsal decides (P4).
+ * True when the plan changed and strictly improved weighted stack-area coverage.
+ */
+function refineStackAreas(ctx, plan) {
+  const areas = activeStackAreas(ctx, plan);
+  if (!areas.adjacent.length && !areas.frontGrants.length) return false;
+
+  const uids = [...plan.keys()].sort((a, b) => a - b);
+  const weights = new Map(uids.map((uid) => [uid, stackAreaCarryWeight(ctx, uid)]));
+  if (!uids.some((uid) => (weights.get(uid) || 0) > 0)) return false;
+
+  const roadTiles = new Set();
+  for (const rt of ctx.model.routes || []) {
+    if (rt.fly) continue;
+    for (const k of rt.tiles || []) roadTiles.add(k);
+  }
+  const frontGrantUids = new Set(areas.frontGrants.map((fg) => fg.uid));
+
+  const laneOk = (uid, oldKey, newKey, contact) => {
+    if (oldKey === newKey || ctx.isHeal(uid) || ctx.isToken(uid)) return true;
+    const oldBest = bestLaneDir(ctx, uid, oldKey, contact).score;
+    if (!(oldBest > 0)) return true;
+    const newBest = bestLaneDir(ctx, uid, newKey, contact).score;
+    return newBest >= STACK_AREA_LANE_KEEP * oldBest;
+  };
+
+  const blockerSafe = (uidA, keyA, uidB, keyB) => {
+    const aBlock = isBlockerRec(ctx.rec(uidA));
+    const bBlock = uidB != null && isBlockerRec(ctx.rec(uidB));
+    if (aBlock && roadTiles.has(keyA) && !roadTiles.has(keyB) && !bBlock) return false;
+    if (bBlock && roadTiles.has(keyB) && !roadTiles.has(keyA) && !aBlock) return false;
+    return true;
+  };
+
+  const evalMove = (apply, revert) => {
+    apply();
+    const s = stackAreaScore(ctx, plan, areas, weights);
+    revert();
+    return s;
+  };
+
+  const baseScore = stackAreaScore(ctx, plan, areas, weights);
+  let curScore = baseScore;
+
+  for (let pass = 0; pass < STACK_AREA_MAX_PASSES; pass++) {
+    const contact = contactOf(ctx, plan);
+    const byTile = new Map([...plan].map(([u, k]) => [k, u]));
+    const targetTiles = new Set();
+    const uncoveredByArea = [];
+
+    for (const area of areas.adjacent) {
+      const covered = stackAreaCoveredTiles(area, plan);
+      for (const k of covered) targetTiles.add(k);
+      const uncov = uids.filter((uid) => !area.members.has(uid) && (weights.get(uid) || 0) > 0 && !covered.has(plan.get(uid)));
+      if (uncov.length) uncoveredByArea.push({ area, uncov });
+    }
+    for (const fg of areas.frontGrants) {
+      const hKey = plan.get(fg.uid);
+      if (!hKey) continue;
+      const [hr, hc] = parseKey(hKey);
+      const [fr, fc] = frontOf(hr, hc, plan.dirOf(fg.uid));
+      targetTiles.add(tileKey(fr, fc));
+    }
+
+    const sortedTargets = [...targetTiles].sort();
+    let best = null;
+    const consider = (cand) => {
+      const delta = cand.score - curScore;
+      if (!(delta > STACK_AREA_EPS)) return;
+      if (!best || delta > best.delta + STACK_AREA_EPS
+        || (Math.abs(delta - best.delta) <= STACK_AREA_EPS && cand.lane > best.lane + STACK_AREA_EPS)) {
+        best = { ...cand, delta };
+      }
+    };
+
+    // 1 & 2: move an uncovered carry to an empty aura/front tile, or swap with its occupant.
+    for (const uid of uids) {
+      if (!((weights.get(uid) || 0) > 0)) continue;
+      const fromKey = plan.get(uid);
+      const inUncovered = uncoveredByArea.some((x) => x.uncov.includes(uid))
+        || areas.frontGrants.length > 0;
+      if (!inUncovered) continue;
+      for (const targetKey of sortedTargets) {
+        if (targetKey === fromKey) continue;
+        const occ = byTile.get(targetKey) ?? null;
+        if (occ === uid) continue;
+        if (!ctx.canSit(uid, targetKey, plan)) continue;
+        if (occ != null && !ctx.canSit(occ, fromKey, plan)) continue;
+        if (!blockerSafe(uid, fromKey, occ, targetKey)) continue;
+        if (!laneOk(uid, fromKey, targetKey, contact)) continue;
+        if (occ != null && !laneOk(occ, targetKey, fromKey, contact)) continue;
+
+        const score = evalMove(
+          () => {
+            plan.set(uid, targetKey);
+            if (occ != null) plan.set(occ, fromKey);
+          },
+          () => {
+            plan.set(uid, fromKey);
+            if (occ != null) plan.set(occ, targetKey);
+          },
+        );
+        if (score > curScore + STACK_AREA_EPS) {
+          const lane = bestLaneDir(ctx, uid, targetKey, contact).score;
+          consider({ kind: 'move', uid, fromKey, occ, targetKey, score, lane });
+        }
+      }
+    }
+
+    // 3: shift an adjacent-aura member to an empty legal tile covering an uncovered carry.
+    for (const { area, uncov } of uncoveredByArea) {
+      const offs = area.wide ? ADJ_N8 : ADJ_N4;
+      const candidateEmpties = new Set();
+      for (const cUid of uncov) {
+        const [cr, cc] = parseKey(plan.get(cUid));
+        for (const [dr, dc] of offs) {
+          const k = tileKey(cr - dr, cc - dc);
+          if (!byTile.has(k)) candidateEmpties.add(k);
+        }
+      }
+      const memberUids = [...area.members].sort((a, b) => a - b);
+      const empties = [...candidateEmpties].sort();
+      for (const mUid of memberUids) {
+        const fromKey = plan.get(mUid);
+        for (const emptyKey of empties) {
+          if (emptyKey === fromKey || !ctx.canSit(mUid, emptyKey, plan)) continue;
+          if (!blockerSafe(mUid, fromKey, null, emptyKey)) continue;
+          if (!laneOk(mUid, fromKey, emptyKey, contact)) continue;
+          const score = evalMove(
+            () => { plan.set(mUid, emptyKey); },
+            () => { plan.set(mUid, fromKey); },
+          );
+          if (score > curScore + STACK_AREA_EPS) {
+            const lane = bestLaneDir(ctx, mUid, emptyKey, contact).score;
+            consider({ kind: 'move', uid: mUid, fromKey, occ: null, targetKey: emptyKey, score, lane });
+          }
+        }
+      }
+    }
+
+    // 4: turn a front-grant holder to face a higher-value adjacent carry.
+    for (const fg of areas.frontGrants) {
+      const hKey = plan.get(fg.uid);
+      if (!hKey) continue;
+      const [hr, hc] = parseKey(hKey);
+      const oldDir = plan.dirOf(fg.uid);
+      for (const dir of PLAN_DIRS) {
+        if (dir === oldDir) continue;
+        const [fr, fc] = frontOf(hr, hc, dir);
+        const targetUid = byTile.get(tileKey(fr, fc));
+        if (targetUid == null || !((weights.get(targetUid) || 0) > 0)) continue;
+        const score = evalMove(
+          () => { plan.dirs.set(fg.uid, dir); },
+          () => { plan.dirs.set(fg.uid, oldDir); },
+        );
+        if (score > curScore + STACK_AREA_EPS) {
+          consider({ kind: 'turn', uid: fg.uid, dir, score, lane: 0 });
+        }
+      }
+    }
+
+    if (!best) break;
+    if (best.kind === 'turn') {
+      plan.dirs.set(best.uid, best.dir);
+    } else {
+      plan.set(best.uid, best.targetKey);
+      if (best.occ != null) plan.set(best.occ, best.fromKey);
+      const afterContact = contactOf(ctx, plan);
+      const moved = best.occ != null
+        ? [[best.uid, best.targetKey], [best.occ, best.fromKey]]
+        : [[best.uid, best.targetKey]];
+      for (const [mUid, mKey] of moved) {
+        if (frontGrantUids.has(mUid) || ctx.isHeal(mUid) || !(ctx.dps(mUid) > 0)) continue;
+        plan.dirs.set(mUid, bestLaneDir(ctx, mUid, mKey, afterContact).dir);
+      }
+    }
+    curScore = best.score;
+  }
+
+  return curScore > baseScore + STACK_AREA_EPS;
+}
+
+/** UV3: the positional stack-area copy of `plan` (refineStackAreas) on its own, or null when it changes nothing. */
+export function prtsStackAreaPlan(m, ps, chosen, plan) {
+  if (!plan || !plan.size) return null;
+  const next = copyPlan(plan);
+  return refineStackAreas(refineContext(m, ps, chosen), next) ? next : null;
+}
+
 /** LAY1: the devour copy of `plan` (refineDevour) on its own, or null when it changes nothing. */
 export function prtsDevourPlan(m, ps, chosen, plan) {
   if (!plan || !plan.size || !m.wave) return null;
@@ -2459,6 +2776,7 @@ const REFINE_STEPS = Object.freeze({
   redeployers: refineRedeployers,
   defeat: refineDefeatStackers,
   devour: refineDevour,
+  stackArea: refineStackAreas,
   neighbour: refineNeighbour,
   front: refineFrontRow,
   facing: refineFacings,
@@ -2497,6 +2815,12 @@ const DEFEAT_ORDER = Object.freeze(['defeat']);
  * copy: it changes the plan only on a board whose devour is active, so elsewhere it takes no slot.
  */
 const DEVOUR_ORDER = Object.freeze(['devour']);
+/**
+ * UV3: high-DPS carries positioned inside active adjacent stack auras / front-tile stack grants (refineStackAreas),
+ * right after the devour copy: it changes the plan only when an active positional stack area can cover more carry DPS,
+ * so elsewhere it takes no slot.
+ */
+const STACK_AREA_ORDER = Object.freeze(['stackArea']);
 
 /**
  * Rows 6l / 6l2: the wave steps the coming wave calls for, most important first (a tuning choice of this bot): the frail
@@ -2536,10 +2860,11 @@ export function prtsRefinedPlans(m, ps, chosen, plan) {
   // best, out of a count of 6)
   const steps = waveSteps(w);
   const orders = steps.length
-    ? [REFINE_ORDERS[0], steps, REDEPLOY_ORDER, DEFEAT_ORDER, DEVOUR_ORDER, NEIGHBOUR_ORDER, REFINE_ORDERS[1],
-      REFINE_ORDERS[2], ...(steps.length > 1 ? steps.map((s) => [s]) : []), [...steps, ...THREAT_TAIL],
+    ? [REFINE_ORDERS[0], steps, REDEPLOY_ORDER, DEFEAT_ORDER, DEVOUR_ORDER, STACK_AREA_ORDER, NEIGHBOUR_ORDER,
+      REFINE_ORDERS[1], REFINE_ORDERS[2], ...(steps.length > 1 ? steps.map((s) => [s]) : []), [...steps, ...THREAT_TAIL],
       ...REFINE_ORDERS.slice(3)]
-    : [REFINE_ORDERS[0], REDEPLOY_ORDER, DEFEAT_ORDER, DEVOUR_ORDER, NEIGHBOUR_ORDER, ...REFINE_ORDERS.slice(1)];
+    : [REFINE_ORDERS[0], REDEPLOY_ORDER, DEFEAT_ORDER, DEVOUR_ORDER, STACK_AREA_ORDER, NEIGHBOUR_ORDER,
+      ...REFINE_ORDERS.slice(1)];
   // LAY1: on a board whose devour is active a copy that moves or turns a unit changes who devours whom; one whose devour
   // leaves more operators down at battle start than the plan's is not offered (the refinements do not read the devour)
   const devour = planDevour(ctx, plan);
@@ -2797,6 +3122,13 @@ export function* prtsArrangeSteps(m, ps, { final = false, defer = false, delegat
         for (const variant of yield* prtsDevourFeedSteps(m, ps, chosen, plans.slice(0, 2), devourCtx)) {
           addPlan(variant, 'devour-feed');
           if (plans.length >= budget) break;
+        }
+      }
+      if (plans.length < budget) {
+        for (const base of plans.slice(0, 2)) {
+          if (plans.length >= budget) break;
+          const sa = prtsStackAreaPlan(m, ps, chosen, base);
+          if (sa) addPlan(sa, 'stack-area');
         }
       }
       if (plans.length < budget) {
@@ -3566,6 +3898,17 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       const before = plans.length;
       addPlan(feedPlan, 'devour-feed');
       if (plans.length > before) break;
+    }
+    for (const base of plans.slice(0, 2)) {
+      const baseChosen = base.lineup ? rehChosen.filter((p) => base.lineup.has(p.uid)) : chosen;
+      const sa = prtsStackAreaPlan(m, ps, baseChosen, base);
+      if (sa) {
+        if (base.lineup) {
+          sa.lineup = base.lineup;
+          sa.swaps = base.swaps;
+        }
+        addPlan(sa, 'stack-area');
+      }
     }
   }
 

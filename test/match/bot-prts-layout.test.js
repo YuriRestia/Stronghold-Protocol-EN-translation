@@ -20,6 +20,7 @@ import {
   prtsPlanLayoutSteps,
   prtsPrepEndState,
   prtsRefinedPlans,
+  prtsStackAreaPlan,
 } from '../../server/match/botPrtsPlacement.js';
 import { prtsRouteExposureTiles } from '../../server/match/botPrtsExposure.js';
 import { devourAlliance, devourFactors, devourOfLayout, devourSetup, devourUnits, devourWorth } from '../../server/match/botPrtsDevour.js';
@@ -1107,5 +1108,126 @@ test('AN3: buildOneShortLineup handles 6->5 and 7->5 while buildThresholdUpLineu
     assert.ok(up5 && up5.count >= 6 && up5.swaps.length === 1, `expected 5->6 in 1 swap, got count=${up5?.count} swaps=${up5?.swaps?.length}`);
   } finally {
     m.dispose();
+  }
+});
+
+// ---- UV3: positional stack areas (adjacent alliance auras & front-tile stack grants) ------------------------------
+
+function stackAreaTestSeat(seed, layers) {
+  const h = makeMatch({
+    mode: 'solo',
+    difficulty: 'ABYSS',
+    fake: true,
+    seed,
+    botStrategy: 'prts',
+    seats: [{ seat: 0, playerId: 'ai_0', name: 'AI0', isBot: true, connected: true }],
+  });
+  h.start();
+  h.toPrep(8);
+  const m = h.m;
+  const ps = m.order[0];
+  const gd = m.gd;
+  m.disabledBonds = [];
+  for (const p of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
+    if (p?.kind === 'chess') ps.sell(p.uid);
+  }
+  ps.layers = { skillfulShip: layers };
+  const members = (gd.bond('skillfulShip')?.members || [])
+    .filter((id) => !gd.chess(id)?.isGolden && !gd.chess(id)?.diyFor && gd.chess(id)?.visible !== false);
+  const rangedCarry = Object.keys(DATA.chess)
+    .map((id) => gd.chess(id))
+    .filter((rec) => rec && !rec.isGolden && !rec.diyFor && rec.visible !== false
+      && !(rec.bonds || []).includes('skillfulShip')
+      && rec.position === 'RANGED'
+      && (prtsUnitRow(gd, rec.chessId, { round: 8 })?.jobs?.deals || 0) > 0)
+    .sort((a, b) => (prtsUnitRow(gd, b.chessId, { round: 8 })?.jobs?.deals || 0)
+      - (prtsUnitRow(gd, a.chessId, { round: 8 })?.jobs?.deals || 0))[0];
+  assert.ok(members.length >= 2 && rangedCarry, 'fixture has skillfulShip members and a non-member ranged carry');
+  const pA = give(m, ps, members[0], 'hand');
+  const pB = give(m, ps, members[1], 'hand');
+  const pCarry = give(m, ps, rangedCarry.chessId, 'hand');
+  return { h, m, ps, gd, pA, pB, pCarry };
+}
+
+test('UV3: prtsStackAreaPlan moves an uncovered carry into N4 aura, respects N8 diagonal coverage, and works on boss rounds', () => {
+  const { h, m, ps, gd, pA, pB, pCarry } = stackAreaTestSeat(777, 10);
+  try {
+    const recA = gd.chess(pA.id);
+    const recB = gd.chess(pB.id);
+    const recC = gd.chess(pCarry.id);
+    const legalA = legalKeys(ps, recA);
+    const legalB = new Set(legalKeys(ps, recB));
+    const legalC = new Set(legalKeys(ps, recC));
+    const isOrth = (k1, k2) => {
+      const [r1, c1] = parseKey(k1);
+      const [r2, c2] = parseKey(k2);
+      return Math.abs(r1 - r2) + Math.abs(c1 - c2) === 1;
+    };
+    const isDiag = (k1, k2) => {
+      const [r1, c1] = parseKey(k1);
+      const [r2, c2] = parseKey(k2);
+      return Math.abs(r1 - r2) === 1 && Math.abs(c1 - c2) === 1;
+    };
+    const isAdj8 = (k1, k2) => isOrth(k1, k2) || isDiag(k1, k2);
+    const model = fieldModel(m, ps, false);
+    const touchesLane = (k) => ['RIGHT', 'LEFT', 'UP', 'DOWN'].some((dir) => {
+      const [r, c] = parseKey(k);
+      return rangeTiles(recC, r, c, dir).some((t) => model.index.has(t));
+    });
+
+    // Find a member tile kA with a legal diagonal carry tile kDiag (not orthogonal to kA/kB)
+    // and an empty legal orthogonal carry tile kOrth adjacent to kA, both reaching a lane.
+    let setup = null;
+    for (const kA of legalA) {
+      const kOrth = [...legalC].find((k) => k !== kA && isOrth(kA, k) && touchesLane(k));
+      if (!kOrth) continue;
+      const kDiag = [...legalC].find((k) => k !== kA && k !== kOrth && isDiag(kA, k) && touchesLane(k));
+      if (!kDiag) continue;
+      const kB = [...legalB].find((k) => k !== kA && k !== kOrth && k !== kDiag && !isAdj8(k, kDiag));
+      if (!kB) continue;
+      setup = { kA, kB, kOrth, kDiag };
+      break;
+    }
+    assert.ok(setup, 'found legal N4/N8 test geometry');
+
+    const chosen = [pA, pB, pCarry];
+    const base = new LayoutPlan([[pA.uid, setup.kA], [pB.uid, setup.kB], [pCarry.uid, setup.kDiag]]);
+    base.dirs.set(pA.uid, 'RIGHT');
+    base.dirs.set(pB.uid, 'RIGHT');
+    base.dirs.set(pCarry.uid, 'RIGHT');
+
+    // At 10 stacks (N4), diagonal is NOT covered -> prtsStackAreaPlan proposes a move covering the carry.
+    const moved = prtsStackAreaPlan(m, ps, chosen, base);
+    assert.ok(moved, 'proposes a stack-area candidate at 10 stacks');
+    assert.equal(base.get(pCarry.uid), setup.kDiag, 'base plan is not mutated');
+    const coveredAfter = (pl) => isOrth(pl.get(pCarry.uid), pl.get(pA.uid)) || isOrth(pl.get(pCarry.uid), pl.get(pB.uid));
+    assert.ok(coveredAfter(moved), 'carry ends orthogonally adjacent to a skillfulShip member');
+    assert.ok(legalC.has(moved.get(pCarry.uid)), 'carry stays on a legal tile');
+
+    // prtsRefinedPlans exposes a stackArea candidate on normal waves.
+    const refined = prtsRefinedPlans(m, ps, chosen, base);
+    assert.ok(refined.some((pl) => pl.label?.st?.includes('stackArea')), 'prtsRefinedPlans emits stackArea step');
+
+    // Works on boss rounds (m.wave === null).
+    const savedWave = m.wave;
+    m.round = gd.bossRound;
+    m.wave = null;
+    m.bossId = 'boss_1';
+    m.bossGroupOf = () => ({ wave: savedWave, side: 'L', id: 'g0', players: [ps.playerId] });
+    const bossPlan = prtsStackAreaPlan(m, ps, chosen, base);
+    assert.ok(bossPlan && coveredAfter(bossPlan), 'works on boss rounds with m.wave === null');
+    m.wave = savedWave;
+    m.round = 8;
+
+    // At 40 stacks (N8), the diagonal tile IS already covered -> returns null (takes no slot).
+    ps.layers = { skillfulShip: 40 };
+    assert.equal(prtsStackAreaPlan(m, ps, chosen, base), null, 'N8 diagonal carry needs no move');
+
+    // With no active adjacent stack area, returns null (takes no slot).
+    ps.layers = {};
+    assert.equal(prtsStackAreaPlan(m, ps, [pA, pCarry], new LayoutPlan([[pA.uid, setup.kA], [pCarry.uid, setup.kDiag]])), null,
+      'inactive bond produces no candidate');
+  } finally {
+    h.m.dispose();
   }
 });

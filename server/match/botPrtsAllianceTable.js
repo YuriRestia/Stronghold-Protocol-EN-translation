@@ -467,3 +467,31 @@ export function fieldControlSuppressorThreshold(gd, bondId) {
   const value = th[fx.tier - 1];
   return Number.isInteger(value) && value >= 2 ? value : 0;
 }
+
+/**
+ * Spatial aura metadata for an active alliance with an `adjacent`-reach effect (playbook UV3):
+ * returns `{ bondId, wide, strength, kind }`, or `null` when the alliance has no active adjacent aura.
+ * Derived strictly from ALLIANCE_TABLE and bond data with zero alliance ID literals.
+ */
+export function adjacentStackAreaInfo(gd, bondId, tier, layers) {
+  const row = allianceRow(bondId);
+  const bond = typeof gd?.bond === 'function' ? gd.bond(bondId) : null;
+  if (!row || !bond) return null;
+  const activeTier = Number(tier) || 0;
+  const fx = row.effects.find((e) => e.reach === 'adjacent' && (e.tier ?? 1) <= activeTier);
+  if (!fx) return null;
+  // data/bonds.json stores the blackboard on `bond.bb`, with some fixtures/versions using `bond.buffs`.
+  const bb = bond.bb
+    || (bond.buffs || []).find((b) => b.key === 'env_gbuff_new')?.bb
+    || bond.buffs?.[0]?.bb
+    || {};
+  const lv = Math.max(0, Number(layers) || 0);
+  const baseVal = fx.base ? Number(bb[fx.base] || 0) : 0;
+  const perVal = fx.perStack ? Number(bb[fx.perStack] || 0) : 0;
+  const strength = baseVal + perVal * lv;
+  if (!(strength > 0)) return null;
+  const wideParam = fx.params?.wide;
+  const wideThreshold = wideParam != null && bb[wideParam] != null ? Number(bb[wideParam]) : Infinity;
+  const wide = Number.isFinite(wideThreshold) && lv >= wideThreshold;
+  return { bondId, wide, strength, kind: fx.kind };
+}

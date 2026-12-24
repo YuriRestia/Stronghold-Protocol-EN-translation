@@ -15,6 +15,7 @@ import {
   ALLIANCE_TABLE,
   REDEPLOY_CAUSES,
   STACK_TRIGGERS,
+  adjacentStackAreaInfo,
 } from '../../server/match/botPrtsAllianceTable.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -122,4 +123,23 @@ test('PRTS alliance table: the rows read in the code say what the code runs', ()
   assert.ok(slice(ALLIANCE_TABLE.victoriaShip.effects[0].src).includes('S.itemsOf(u).length >= 1'));
   // the devour's receiver: the marker gains the marked operators' base ATK
   assert.ok(slice(ALLIANCE_TABLE.egirShip.effects[1].src).includes('mods.atkFinal = atk'));
+});
+
+test('PRTS alliance table: adjacentStackAreaInfo reads 4-tile vs 8-tile milestone and strength (UV3)', () => {
+  const gd = { bond: (id) => BONDS[id] || null };
+  const narrow = adjacentStackAreaInfo(gd, 'skillfulShip', 1, 10);
+  assert.ok(narrow, 'skillfulShip has an adjacent-reach effect');
+  assert.equal(narrow.bondId, 'skillfulShip');
+  assert.equal(narrow.wide, false, 'below 40 stacks uses 4-tile orthogonal area');
+  assert.equal(narrow.strength, 10 + 1 * 10);
+  assert.equal(narrow.kind, 'aspd');
+
+  const wide = adjacentStackAreaInfo(gd, 'skillfulShip', 1, 40);
+  assert.ok(wide);
+  assert.equal(wide.wide, true, 'at >= 40 stacks expands to 8-tile surrounding area');
+  assert.equal(wide.strength, 10 + 1 * 40);
+
+  assert.equal(adjacentStackAreaInfo(gd, 'yanShip', 2, 100), null, 'non-adjacent bond returns null');
+  assert.equal(adjacentStackAreaInfo(gd, 'skillfulShip', 0, 40), null, 'inactive tier 0 returns null');
+  assert.equal(adjacentStackAreaInfo(gd, 'unknownBond', 1, 50), null, 'unknown bond returns null');
 });
