@@ -51,6 +51,7 @@ import {
 } from './botPrtsEconomy.js';
 import { nnueScoreBoard } from './botPrtsNnue.js';
 import {
+  buyInfiniteCycleItem,
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
   equipPrtsItemsFull,
@@ -400,6 +401,7 @@ function runEngineCycleBranch(sm, sps, { reserve, useForesight, isHyperBattery =
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
       freeHandRoom: () => makePrtsHandRoom(sm, sps),
+      buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
       checkPaidRoll: useForesight
         ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
           fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 3, reserve: runReserve }),
@@ -471,6 +473,7 @@ function runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBat
         ...runLimits(),
         takeOffers: () => prtsTakeOffers(sm, sps),
         freeHandRoom: () => makePrtsHandRoom(sm, sps),
+        buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
         checkPaidRoll: useForesight
           ? (mm, pp) => isHotInfinitePaidRoll(mm, pp, {
             fallback: (m2, p2) => foresightHasCycleHit(m2, p2, { maxDepth: 2, reserve: runReserve }),
@@ -504,6 +507,7 @@ function runLevelFirstBranch(sm, sps, { reserve, role, isHyperBattery = false })
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
       freeHandRoom: () => makePrtsHandRoom(sm, sps),
+      buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
       checkPaidRoll: null,
     }), isHyperBattery ? 520 : 260, { isHyperBattery });
   }
@@ -529,6 +533,7 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
       ...runLimits(),
       takeOffers: () => prtsTakeOffers(sm, sps),
       freeHandRoom: () => makePrtsHandRoom(sm, sps),
+      buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
       checkPaidRoll: null,
     }), 240);
   }
@@ -565,6 +570,7 @@ function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper', isHyperB
         ...runLimits(),
         takeOffers: () => prtsTakeOffers(sm, sps),
         freeHandRoom: () => makePrtsHandRoom(sm, sps),
+        buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
         checkPaidRoll: null,
       }), 720, { isHyperBattery });
     }
@@ -916,6 +922,7 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
         reserve: nextReserve,
         takeOffers: () => prtsTakeOffers(sm, sps),
         freeHandRoom: () => makePrtsHandRoom(sm, sps),
+        buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
         checkPaidRoll: null,
       }), 100);
     }
@@ -1118,6 +1125,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         reserve,
         takeOffers: () => prtsTakeOffers(ply2Sm, ply2Sps),
         freeHandRoom: () => makePrtsHandRoom(ply2Sm, ply2Sps),
+        buyCycleItem: (opts) => buyInfiniteCycleItem(ply2Sm, ply2Sps, opts),
         checkPaidRoll: null,
       }), 540, { isHyperBattery });
     }

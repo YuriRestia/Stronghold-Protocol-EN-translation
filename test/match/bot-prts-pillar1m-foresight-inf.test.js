@@ -4,10 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { buildContext, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
 import { buyInfiniteCycleItem } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
-import { applyHyperMultiplierRig, prtsFinishLayout, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
+import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
 import {
@@ -17,10 +17,12 @@ import {
   closingUnlockGap,
   DUSK_BASE,
   effectivePrtsRole,
+  engineKeepUids,
   HYPER_WARM_MIN_LP,
   investorKeepUids,
   isHyperFarmingActive,
   MOUNTAIN_BASE,
+  saleLockedUids,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from '../../server/match/botPrtsRoles.js';
@@ -2124,5 +2126,110 @@ test('Pillar 1-m v16: multi-retrigger seat hunts & locks Flametail, relaxes R10+
     assert.ok(uids.has(ft.uid) && uids.has(s1.uid) && uids.has(s2.uid), 'R14 econPin must retain Flametail + 2x Suzuran when keepForHidden is active');
   } finally {
     c.m.dispose();
+  }
+});
+
+test('Pillar 1-m v18: mid-prep unit-obtain copies stay sale-locked until golden and unlock on hiddenRound', () => {
+  const { m, gd, ps } = makeHyper(135, { round: 12, lp: 15, funds: 20, level: 5 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 110);
+    const ft1 = give(m, ps, 'chess_char_4_19_a', 'board', legalTileFor(m, ps, 'chess_char_4_19_a')); // Flametail
+    give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a')); // Suzuran
+    ps.recompute();
+    ps.layers.investShip = 110;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+
+    prtsEngineSync(m, ps);
+    assert.ok(ps.botStrategyState.prts.engineKeep.unitObtainBases.includes('chess_char_4_19_a'));
+
+    // Newly acquired mid-prep 2nd copy (without calling prtsEngineSync again) must be locked immediately.
+    const ft2 = give(m, ps, 'chess_char_4_19_a', 'hand');
+    assert.ok(engineKeepUids(m, ps).has(ft1.uid), 'first Flametail remains locked');
+    assert.ok(engineKeepUids(m, ps).has(ft2.uid), 'mid-prep 2nd Flametail copy must be sale-locked immediately');
+    assert.ok(saleLockedUids(m, ps).has(ft2.uid), 'saleLockedUids must include mid-prep 2nd Flametail copy');
+
+    // Once a golden copy exists, only one golden copy stays locked; extra normal copy is unlocked.
+    const ftGold = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'hand');
+    const keepAfterGold = engineKeepUids(m, ps);
+    assert.ok(keepAfterGold.has(ftGold.uid), 'golden Flametail must stay locked');
+    assert.equal(keepAfterGold.has(ft2.uid), false, 'extra normal Flametail unlocks once golden exists');
+
+    // On hiddenRound itself, dynamic unitObtainBases lock turns off so copies can be cycled freely.
+    m.round = gd.hiddenRound;
+    ps.botStrategyState.prts.engineKeep.round = m.round;
+    const ftExtra = give(m, ps, 'chess_char_4_19_a', 'hand');
+    assert.equal(engineKeepUids(m, ps).has(ftExtra.uid), false, 'hiddenRound must not lock extra unit-obtain copies');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v18: R14 boss arrangement keeps active keepForHidden engine (Flametail + 2x Suzuran) on board', () => {
+  const { m, gd, ps } = makeHyper(136, { round: 14, lp: 15, funds: 10, level: 6 });
+  try {
+    ps.bandId = 'band_lisa';
+    m.botRehearsal = 0;
+    setInvest(m, ps, 121);
+    const ft = give(m, ps, 'chess_char_4_19_a', 'board', legalTileFor(m, ps, 'chess_char_4_19_a'));
+    const s1 = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+    const s2 = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, 'chess_char_4_10_a', 'board', legalTileFor(m, ps, 'chess_char_4_10_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_3_21_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_3_21_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_2_04_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_04_a')));
+    give(m, ps, 'chess_char_5_23_a', 'board', legalTileFor(m, ps, 'chess_char_5_23_a'));
+    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'hand'); // *Vina Victoria on bench
+    ps.recompute();
+    ps.layers.investShip = 121;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
+    ps.layers.arcaneShip = 400;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 400 };
+    ps.layers.yanShip = 900;
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 900 };
+
+    const eng = prtsEngineState(m, ps);
+    assert.equal(eng.active, true, 'R14 keepForHidden engine should be active');
+
+    const gen = prtsHiddenCoreArrangeSteps(m, ps, { final: true });
+    let step = gen.next();
+    while (!step.done) step = gen.next();
+
+    const boardUids = new Set([...ps.board.values()].filter((p) => p?.kind === 'chess').map((p) => p.uid));
+    assert.ok(boardUids.has(ft.uid), 'R14 boss arrangement must keep Flametail on board');
+    assert.ok(boardUids.has(s1.uid) && boardUids.has(s2.uid), 'R14 boss arrangement must keep both Suzurans on board');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v18: prtsBuyScore values uncapped converters and up to 2 prep-end copiers on R14-R15', () => {
+  const { m, ps } = makeHyper(137, { round: 14, lp: 15, funds: 20, level: 6 });
+  try {
+    setInvest(m, ps, 121);
+    give(m, ps, DUSK_BASE, 'board', legalTileFor(m, ps, DUSK_BASE));
+    ps.recompute();
+    ps.layers.investShip = 121;
+    ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 121 };
+    ps.layers.yanShip = 300;
+    ps.layers.arcaneShip = 300;
+    ps.layers.skillfulShip = 100;
+
+    const ctx0 = buildContext(m, ps);
+    const astFirst = prtsBuyScore(m, ps, ASTGENNE_BASE, ctx0);
+    const duskSecond = prtsBuyScore(m, ps, DUSK_BASE, ctx0);
+    const sariaFirst = prtsBuyScore(m, ps, SARIA_BASE, ctx0);
+    const fillerScore = prtsBuyScore(m, ps, 'chess_char_4_10_a', ctx0); // Aroma (neither converter nor copier)
+
+    assert.ok(astFirst > fillerScore + 40, `R14 first uncapped converter Astgenne (${astFirst}) must beat filler (${fillerScore})`);
+    assert.ok(duskSecond > fillerScore + 30, `R14 2nd copy of uncapped converter Dusk (${duskSecond}) must get merge bonus over filler (${fillerScore})`);
+    assert.ok(sariaFirst > fillerScore + 30, `R14 first prep-end copier Saria (${sariaFirst}) must beat filler (${fillerScore})`);
+
+    give(m, ps, SARIA_BASE, 'hand');
+    ps.recompute();
+    const sariaSecond = prtsBuyScore(m, ps, SARIA_BASE, buildContext(m, ps));
+    assert.ok(sariaSecond > fillerScore + 30, `R14 2nd prep-end copier Saria (${sariaSecond}) with uncapped converter must beat filler (${fillerScore})`);
+  } finally {
+    m.dispose();
   }
 });

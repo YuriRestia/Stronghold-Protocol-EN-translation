@@ -2811,6 +2811,49 @@ export function prtsBuyScore(m, ps, id, ctx, { offerAt = null, parts = null } = 
     if (m.round <= 8) s += econ.gainGoldNext * 3 + econ.gainFreeRefresh * 3 + econ.gainEquip * 4;
   }
 
+  if (
+    prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps)
+    && m.round >= 8
+    && (hasUnlockedEngine(m, ps, gd) || hasActiveEngineBond(m, ps, gd))
+  ) {
+    const ownedPiecesAll = ps.allChess().filter((q) => q?.kind === 'chess');
+    const roleTagR = classifyEngineRole(gd, rec);
+    const unlockedNow = hasUnlockedEngine(m, ps, gd);
+    const isBossOrLater = m.round >= gd.bossRound;
+    const hasGoldenBase = ownedPiecesAll.some((q) => gd.baseIdOf(q.id) === base && gd.isGolden(q.id));
+    if (roleTagR.isConverter && !hasGoldenBase) {
+      const hasUncappedConvTarget = converterTargetBonds(gd, rec).some(
+        (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
+      );
+      if (hasUncappedConvTarget) {
+        if (!ctx.owned.bases.has(base) && !hyperFarm) {
+          s += 55;
+        } else if (ctx.owned.bases.has(base) && (unlockedNow || isBossOrLater)) {
+          s += (ownedCopies + 1 >= need) ? 58 : 42;
+        }
+      }
+    }
+    if (roleTagR.isCopyPrepFin) {
+      const ownedCopyFinCount = ownedPiecesAll.filter((q) => gd.baseIdOf(q.id) === base).length;
+      const hasUncappedOwnedConverter = ownedPiecesAll.some((q) => {
+        const qRec = gd.chess(q.id);
+        if (!qRec || !classifyEngineRole(gd, qRec).isConverter) return false;
+        return converterTargetBonds(gd, qRec).some(
+          (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
+        );
+      });
+      const hasOwnedPrinterAny = ownedPiecesAll.some((q) => {
+        const qRec = gd.chess(q.id);
+        return !!qRec && classifyEngineRole(gd, qRec).isEnginePrinter;
+      });
+      if (ownedCopyFinCount === 0 && !hyperFarm && (hasOwnedPrinterAny || hasUncappedOwnedConverter)) {
+        s += 45;
+      } else if (ownedCopyFinCount === 1 && hasUncappedOwnedConverter && (unlockedNow || isBossOrLater)) {
+        s += 38;
+      }
+    }
+  }
+
   const hasElite = ps.allChess().some((p) => gd.baseIdOf(p.id) === base && gd.isGolden(p.id));
   // a first copy of an operator that merges at 2 copies (data mergeCount) already leaves its merge one copy short, as a
   // pair does for 3: it holds the same pair ticket

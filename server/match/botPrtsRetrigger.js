@@ -88,6 +88,7 @@ export function prtsEngineSync(m, ps, ctx = null) {
   const gd = rc.gd;
   const keepDip = prtsDesignatedPolicy(m, ps).keepsEngineThroughTeamLpDip(m, ps);
   const uids = [];
+  let unitObtainBases = [];
   const addUid = (uid) => {
     if (uid != null && !uids.includes(uid)) uids.push(uid);
   };
@@ -103,6 +104,14 @@ export function prtsEngineSync(m, ps, ctx = null) {
   if ((st.active || (keepDip && m.round < gd.bossRound)) && typeof ps?.allChess === 'function') {
     const owned = ps.allChess().filter((p) => p?.kind === 'chess');
     if (st.plan.sources.length >= 2 && m.round < (gd.hiddenRound ?? gd.bossRound)) {
+      const tableForUnits = retriggerTable(gd);
+      unitObtainBases = [
+        ...new Set(
+          tableForUnits.obtain
+            .filter((id) => hasUnitObtainTrait(gd, id))
+            .map((id) => gd.baseIdOf(id)),
+        ),
+      ];
       const goldenUnitBases = new Set(
         owned.filter((p) => gd.isGolden(p.id) && hasUnitObtainTrait(gd, p.id)).map((p) => gd.baseIdOf(p.id)),
       );
@@ -184,7 +193,7 @@ export function prtsEngineSync(m, ps, ctx = null) {
       if (tag?.isBattleStackDoubler && hasInBattleStacker) addUid(p.uid);
     }
   }
-  prtsState(ps).engineKeep = { round: m.round, uids };
+  prtsState(ps).engineKeep = { round: m.round, uids, unitObtainBases };
   return st;
 }
 

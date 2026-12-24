@@ -3438,11 +3438,23 @@ function hiddenBossUnitScore(m, ps, piece, model, topCoreBond) {
   return score;
 }
 
-function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
+function buildHiddenCoreDpsLineups(m, ps, chosen, model, { keepUids = null } = {}) {
   const gd = gdOf(m, ps);
   const all = ps.allChess().filter((p) => p?.kind === 'chess');
   const cap = Math.min(ps.deployCap, chosen.length || ps.deployCap);
   if (!cap || all.length <= cap) return [];
+
+  const lockedPieces = keepUids?.size ? chosen.filter((p) => keepUids.has(p.uid)) : [];
+  const lockedSet = new Set(lockedPieces.map((p) => p.uid));
+  const fillWithLocked = (rankedAll) => {
+    if (!lockedPieces.length) return rankedAll.slice(0, cap);
+    const out = lockedPieces.slice(0, cap);
+    for (const p of rankedAll) {
+      if (out.length >= cap) break;
+      if (!lockedSet.has(p.uid)) out.push(p);
+    }
+    return out;
+  };
 
   const inChosen = new Set(chosen.map((p) => p.uid));
   const benchPool = all.filter((p) => {
@@ -3468,19 +3480,20 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
 
   const candidateSets = [];
   if (topCore) {
-    const coreKeepSet = all.slice()
-      .sort((a, b) => hiddenBossUnitScore(m, ps, b, model, topCore) - hiddenBossUnitScore(m, ps, a, model, topCore) || a.uid - b.uid)
-      .slice(0, cap);
+    const coreKeepSet = fillWithLocked(
+      all.slice().sort((a, b) => hiddenBossUnitScore(m, ps, b, model, topCore) - hiddenBossUnitScore(m, ps, a, model, topCore) || a.uid - b.uid),
+    );
     candidateSets.push(coreKeepSet);
   }
 
-  const allOutDpsSet = all.slice()
-    .sort((a, b) => hiddenBossUnitScore(m, ps, b, model, null) - hiddenBossUnitScore(m, ps, a, model, null) || a.uid - b.uid)
-    .slice(0, cap);
+  const allOutDpsSet = fillWithLocked(
+    all.slice().sort((a, b) => hiddenBossUnitScore(m, ps, b, model, null) - hiddenBossUnitScore(m, ps, a, model, null) || a.uid - b.uid),
+  );
   candidateSets.push(allOutDpsSet);
 
   const chosenRanked = chosen.slice()
     .map((p, idx) => ({ p, idx, s: hiddenBossUnitScore(m, ps, p, model, null) }))
+    .filter((entry) => !lockedSet.has(entry.p.uid))
     .sort((a, b) => a.s - b.s || a.p.uid - b.p.uid);
   const benchRanked = benchPool.slice()
     .sort((a, b) => hiddenBossUnitScore(m, ps, b, model, null) - hiddenBossUnitScore(m, ps, a, model, null) || a.uid - b.uid);
@@ -3508,6 +3521,7 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model) {
     if (seen.has(sig)) continue;
     seen.add(sig);
     const inNew = new Set(set.map((p) => p.uid));
+    if (lockedPieces.length && lockedPieces.some((p) => !inNew.has(p.uid))) continue;
     const outs = chosen.filter((p) => !inNew.has(p.uid));
     const ins = set.filter((p) => !inChosen.has(p.uid));
     if (!ins.length || outs.length < ins.length) continue;
@@ -3861,11 +3875,17 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
     // (PRTS split) legacy's Final Assault damage lineups (bot.js faDamageLineups, legacy chooseLineup judgment) are no
     // longer asked: the boss rounds' alternative lineups are PRTS's own (buildHiddenCoreDpsLineups below)
     const gunModel = fieldModel(m, ps, true);
+    const r14Eng = m.round === gd.bossRound ? prtsEngineState(m, ps) : null;
+    const r14KeepUids = r14Eng?.active && !r14Eng.lpDanger
+      ? new Set([r14Eng.engine.uid, ...r14Eng.retriggers.slice(0, 2).map((r) => r.uid)].filter((uid) => chosenSet.has(uid)))
+      : null;
+    const keepsR14Engine = (set) => !r14KeepUids?.size
+      || [...r14KeepUids].every((uid) => set.some((p) => p?.uid === uid));
     const chosenSustainCount = chosen.filter((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id))).length;
     const bossSustainWant = isGunBossRound(m) && m.round === gd.bossRound ? 2 : 1;
     if (noTouch && chosenSustainCount < bossSustainWant) {
       const healerAlt = buildHealerSwapLineup(m, ps, chosen, gunModel, { maxSustain: bossSustainWant });
-      if (healerAlt) {
+      if (healerAlt && keepsR14Engine(healerAlt.set)) {
         const altLineup = new Set(healerAlt.set.map((p) => p.uid));
         if (isGunBossRound(m)) {
           const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, healerAlt.set, bodyParams, {
@@ -3903,7 +3923,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       }
     }
 
-    const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true));
+    const dpsAlts = buildHiddenCoreDpsLineups(m, ps, chosen, fieldModel(m, ps, true), { keepUids: r14KeepUids });
     for (const alt of dpsAlts) {
       const altLineup = new Set(alt.set.map((p) => p.uid));
       const altMain = yield* prtsPlanLayoutSteps(m, ps, alt.set, bodyParams);

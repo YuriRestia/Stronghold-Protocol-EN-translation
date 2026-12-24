@@ -982,11 +982,39 @@ export function engineKeepUids(m, ps) {
   const lastRound = gd.hiddenRound ?? gd.bossRound ?? 15;
   const activeBossKeep = !beforeBossRound(m, gd)
     && (m.round ?? 0) <= lastRound
-    && !!ps.bonds?.[INVESTOR_BOND]?.active;
+    && (!!ps.bonds?.[INVESTOR_BOND]?.active || hasUnlockedEngine(m, ps, gd));
   if (!beforeBossRound(m, gd) && !activeBossKeep) return keep;
-  const owned = new Set(ps.allChess().map((p) => p.uid));
+  const ownedPieces = ps.allChess();
+  const owned = new Set(ownedPieces.map((p) => p.uid));
   for (const uid of st.uids) {
     if (owned.has(uid)) keep.add(uid);
+  }
+  if (
+    (m.round ?? 0) < lastRound
+    && (st.round == null || st.round === m.round)
+    && Array.isArray(st.unitObtainBases)
+    && st.unitObtainBases.length
+  ) {
+    const unitBases = new Set(st.unitObtainBases);
+    const goldenUnitBases = new Set(
+      ownedPieces
+        .filter((p) => p?.kind === 'chess' && gd.isGolden(p.id) && unitBases.has(gd.baseIdOf(p.id)))
+        .map((p) => gd.baseIdOf(p.id)),
+    );
+    const lockedGoldBases = new Set();
+    for (const p of ownedPieces) {
+      if (p?.kind !== 'chess') continue;
+      const base = gd.baseIdOf(p.id);
+      if (!unitBases.has(base)) continue;
+      if (goldenUnitBases.has(base)) {
+        if (gd.isGolden(p.id) && !lockedGoldBases.has(base)) {
+          lockedGoldBases.add(base);
+          keep.add(p.uid);
+        }
+      } else {
+        keep.add(p.uid);
+      }
+    }
   }
   return keep;
 }
