@@ -16,6 +16,7 @@ import { designatedPrtsRole, effectivePrtsRole } from '../../server/match/botPrt
 import { prtsEngineState } from '../../server/match/botPrtsRetrigger.js';
 import { prtsJudgeOrder } from '../../server/match/botPrtsJudge.js';
 import { prtsAnchorsQuiet } from '../../server/match/botPrtsLeakSignal.js';
+import { evalPrtsPrepEndExact } from '../../server/match/botPrtsPlacement.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REC_DIR = path.join(HERE, 'records');
@@ -616,10 +617,125 @@ function runCheckpoint(cfg) {
   logAction('destroy', ([uid]) => ({ id: idOfUid(uid) }));
   logAction('equip', ([itemUid, targetUid]) => ({ item: idOfUid(itemUid), id: idOfUid(targetUid) }));
   logAction('pickReward', ([idx]) => {
-    const offer = tps.shop?.rewardOffer;
+    const offer = tps.offers?.[0] || tps.shop?.rewardOffer;
     const slots = offer?.slots || [];
     return { source: offer?.source ?? null, pick: slots[idx]?.id ?? null, offer: slots.map((s) => s?.id ?? null) };
   });
+
+  // Stage E read-only telemetry: overflow lost above cap, pre-end unspent funds/loose items, and exact shadow endPrep parity.
+  const overflowByRound = new Map();
+  const origAddLayers = tps.addLayers.bind(tps);
+  tps.addLayers = (bondId, n, opts) => {
+    const canAdd = gd.bond(bondId) && Number.isFinite(n) && n > 0 && (!opts?.requireActive || tps.bonds?.[bondId]?.active);
+    const want = canAdd ? Math.floor(n) : 0;
+    const added = origAddLayers(bondId, n, opts);
+    if (want > added) {
+      overflowByRound.set(m.round, (overflowByRound.get(m.round) || 0) + (want - added));
+    }
+    return added;
+  };
+
+  const preEndByRound = new Map();
+  const prepEndChecks = [];
+  const origEndPrep = m.endPrep.bind(m);
+  m.endPrep = () => {
+    const r = m.round;
+    let shadow = null;
+    const checkThis = r >= cfg.until && tps.alive && m.phase === 'PREP';
+    if (checkThis) {
+      preEndByRound.set(r, {
+        funds: tps.funds,
+        looseItems: (tps.hand || []).filter((p) => p?.kind === 'item').map((p) => p.id),
+        boardCount: [...tps.board.values()].filter((p) => p?.kind === 'chess').length,
+      });
+      shadow = evalPrtsPrepEndExact(m, tps, tps.board);
+    }
+    origEndPrep();
+    if (checkThis) {
+      const realLayers = { ...(tps.layers || {}) };
+      const realActive = sumActiveLayers(tps.bonds, tps.layers);
+      const realFunds = Number(tps.funds) || 0;
+      const diffs = [];
+      if (shadow) {
+        const allBonds = new Set([...Object.keys(shadow.layers || {}), ...Object.keys(realLayers)]);
+        for (const b of allBonds) {
+          const sv = shadow.layers?.[b] || 0;
+          const rv = realLayers[b] || 0;
+          if (sv !== rv) diffs.push(`${b}:${sv}!=${rv}`);
+        }
+      }
+      const ok = !!shadow
+        && diffs.length === 0
+        && shadow.activeLayers === realActive
+        && shadow.funds === realFunds;
+      prepEndChecks.push({
+        round: r,
+        ok,
+        shadowActive: shadow?.activeLayers ?? null,
+        realActive,
+        shadowFunds: shadow?.funds ?? null,
+        realFunds,
+        diffs,
+      });
+    }
+  };
+
+  const computeWindowShop = (r) => {
+    let shopsSeen = 0;
+    let emptyShops = 0;
+    let affordableOpsPassed = 0;
+    let paidRefreshesWithBuyable = 0;
+    let curSlots = [];
+    let boughtThisShop = false;
+    const countAffordable = (funds) => {
+      let count = 0;
+      for (const id of curSlots) {
+        if (!id || !gd.chess(id)) continue;
+        const base = gd.baseIdOf(id);
+        const price = gd.chessPrice(base);
+        if (Number.isFinite(price) && price <= funds) count++;
+      }
+      return count;
+    };
+    const closeShop = (funds) => {
+      if (!curSlots.length) return;
+      if (!boughtThisShop) emptyShops++;
+      affordableOpsPassed += countAffordable(funds);
+    };
+    const rActs = actionLog.filter((e) => e.r === r);
+    let lastFunds = 0;
+    for (const e of rActs) {
+      if (e.a === 'start') {
+        curSlots = Array.isArray(e.shop) ? e.shop.slice() : [];
+        boughtThisShop = false;
+        shopsSeen++;
+        lastFunds = e.funds ?? 0;
+      } else if (e.a === 'buy' && e.ok !== false && e.id) {
+        const idx = curSlots.indexOf(e.id);
+        if (idx >= 0) curSlots[idx] = null;
+        boughtThisShop = true;
+        lastFunds = e.f1 ?? lastFunds;
+      } else if (e.a === 'refresh' && e.ok !== false) {
+        const aff = countAffordable(e.f0 ?? lastFunds);
+        if ((e.f0 ?? 0) > (e.f1 ?? 0) && aff > 0) paidRefreshesWithBuyable++;
+        closeShop(e.f0 ?? lastFunds);
+        curSlots = Array.isArray(e.shop) ? e.shop.slice() : [];
+        boughtThisShop = false;
+        shopsSeen++;
+        lastFunds = e.f1 ?? lastFunds;
+      } else if (e.a === 'levelUp' && e.ok !== false) {
+        closeShop(e.f0 ?? lastFunds);
+        curSlots = Array.isArray(e.shop) ? e.shop.slice() : [];
+        boughtThisShop = false;
+        shopsSeen++;
+        lastFunds = e.f1 ?? lastFunds;
+      } else if (e.f1 != null) {
+        lastFunds = e.f1;
+      }
+    }
+    if (rActs.length) closeShop(lastFunds);
+    return { shopsSeen, emptyShops, affordableOpsPassed, paidRefreshesWithBuyable };
+  };
 
   const prtsRounds = [];
   const recRoundMap =new Map((rec.rounds || []).map((r) => [r.r, r.seats?.[cfg.seat] || null]));
@@ -647,6 +763,13 @@ function runCheckpoint(cfg) {
       .filter((p) => p?.kind === 'chess' && p.items?.length)
       .flatMap((p) => p.items.map((it) => `${labelOf(p.id)}:${it.id}`));
     const planInfo = planByRound.get(r) || null;
+    const preEnd = preEndByRound.get(r) || null;
+    const activeLayers = sumActiveLayers(tps.bonds, tps.layers);
+    const totalLayers = sumLayers(tps.layers);
+    const looseItemIds = preEnd ? preEnd.looseItems : heldItems;
+    const keepsLeftover = Array.isArray(gd.leftoverKeptBands) && gd.leftoverKeptBands.includes(tps.bandId);
+    const inv1UnspentFunds = preEnd && preEnd.funds > 0 && !keepsLeftover ? preEnd.funds : 0;
+    const inv2WindowShop = computeWindowShop(r);
     const row = {
       round: r,
       phase: m.phase,
@@ -654,18 +777,27 @@ function runCheckpoint(cfg) {
       lp: tps.lp,
       level: tps.shop.level,
       funds: tps.funds,
+      unspentEnd: preEnd?.funds ?? null,
+      overflowLost: overflowByRound.get(r) || 0,
+      idleLayers: totalLayers - activeLayers,
       freeHand: (tps.hand || []).filter((p) => !p).length,
       roundGained: tps.round?.gainedChess ?? 0,
       roundSpent: tps.round?.spent ?? 0,
       buys: tps.stats?.buys || 0,
       refreshes: tps.stats?.refreshes || 0,
-      totalLayers: sumLayers(tps.layers),
-      activeLayers: sumActiveLayers(tps.bonds, tps.layers),
+      totalLayers,
+      activeLayers,
       topBonds: topBonds(tps.layers, 5),
       activeBonds,
       board: boardPieces,
       hand: handPieces,
       items: heldItems.concat(eqItems),
+      invariants: {
+        inv1UnspentFunds,
+        inv2WindowShop,
+        inv3LooseItemsEnd: looseItemIds.length,
+        looseItemIds,
+      },
       plan: planInfo,
       judge: prtsJudgeOrder(m, tps),
       quiet: prtsAnchorsQuiet(m, tps),
@@ -720,6 +852,31 @@ function runCheckpoint(cfg) {
     console.log(`    board: ${row.board.join(', ')}`);
   }
 
+  console.log('\nStage E invariants & waste:');
+  for (const row of prtsRounds) {
+    const ws = row.invariants.inv2WindowShop;
+    console.log(`  R${row.round}: unspent=${row.unspentEnd ?? 'n/a'} overflow=${row.overflowLost} idle=${row.idleLayers} | shops=${ws.shopsSeen} empty=${ws.emptyShops} passed=${ws.affordableOpsPassed} paidRefBuy=${ws.paidRefreshesWithBuyable} | looseItems=${row.invariants.inv3LooseItemsEnd}`);
+  }
+  const prepEndMismatches = prepEndChecks.filter((c) => !c.ok).length;
+  console.log(`PrepEnd parity: ${prepEndChecks.length - prepEndMismatches}/${prepEndChecks.length} exact`);
+  if (prepEndMismatches > 0) {
+    for (const c of prepEndChecks.filter((x) => !x.ok)) {
+      console.log(`  MISMATCH R${c.round}: shadow=${c.shadowActive}/${c.shadowFunds} real=${c.realActive}/${c.realFunds} [${c.diffs.join(', ')}]`);
+    }
+  }
+
+  const invariantsSummary = {
+    totalUnspentFunds: prtsRounds.reduce((s, r) => s + (r.invariants.inv1UnspentFunds || 0), 0),
+    totalOverflowLost: prtsRounds.reduce((s, r) => s + (r.overflowLost || 0), 0),
+    finalIdleLayers: prtsRounds.at(-1)?.idleLayers ?? 0,
+    totalEmptyShops: prtsRounds.reduce((s, r) => s + (r.invariants.inv2WindowShop.emptyShops || 0), 0),
+    totalAffordableOpsPassed: prtsRounds.reduce((s, r) => s + (r.invariants.inv2WindowShop.affordableOpsPassed || 0), 0),
+    totalPaidRefreshesWithBuyable: prtsRounds.reduce((s, r) => s + (r.invariants.inv2WindowShop.paidRefreshesWithBuyable || 0), 0),
+    totalLooseItemsRounds: prtsRounds.reduce((s, r) => s + (r.invariants.inv3LooseItemsEnd || 0), 0),
+    rewardOffersLogged: actionLog.filter((e) => e.a === 'pickReward' && Array.isArray(e.offer) && e.offer.length > 0).length,
+    rewardPicksTotal: actionLog.filter((e) => e.a === 'pickReward').length,
+  };
+
   console.log('\nFINAL:');
   console.log(`  PRTS:  act=${finalActiveLayers} all=${finalLayers} | LP=${tps.lp} | lv=${tps.shop.level} | ${summary?.victory ? 'WIN' : 'LOSS'} ${summary?.roundsPassed ?? 0}R teamLp=${summary?.teamLp ?? 'n/a'} | ${elapsedSec}s`);
   if (recFinalRow) {
@@ -737,6 +894,9 @@ function runCheckpoint(cfg) {
     prtsRounds,
     diagSells,
     actions: actionLog,
+    prepEndChecks,
+    prepEndMismatches,
+    invariantsSummary,
     final: {
       totalLayers: finalLayers,
       activeLayers: finalActiveLayers,

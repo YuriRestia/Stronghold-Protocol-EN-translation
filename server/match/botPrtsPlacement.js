@@ -766,14 +766,18 @@ function hasPositionalPrepEnd(gd, placed) {
   return false;
 }
 
-export function prtsPrepEndState(m, ps, board) {
-  if (!m?.wave || !board || typeof m.botFor !== 'function') return null;
-  const base = `${m.round}|${ps.funds}|${Object.entries(ps.layers || {}).map(([b, n]) => `${b}:${n}`).join(',')}`;
+export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = false } = {}) {
+  if (!m || !ps || !board || typeof m.botFor !== 'function') return null;
+  if (!allowBoss && !m.wave) return null;
+  const gained = ps.round?.gainedChess ?? 0;
+  const spent = ps.round?.spent ?? 0;
+  const base = `${m.round}|${ps.funds}|${gained}|${spent}|${applyRig ? 1 : 0}|${allowBoss ? 1 : 0}|${Object.entries(ps.layers || {}).map(([b, n]) => `${b}:${n}`).join(',')}`;
   const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
   const gd = gdOf(m, ps);
+  const itemsSig = (p) => (p.items || []).map((it) => it.id).join('+');
   const key = hasPositionalPrepEnd(gd, placed)
-    ? placed.map(([k, p]) => `${p.uid}@${k}:${p.dir || 'RIGHT'}`).join(' ')
-    : placed.map(([, p]) => p.uid).join(',');
+    ? placed.map(([k, p]) => `${p.uid}@${k}:${p.dir || 'RIGHT'}[${itemsSig(p)}]`).join(' ')
+    : placed.map(([, p]) => `${p.uid}[${itemsSig(p)}]`).join(',');
   let memo = prepEndMemo.get(ps);
   if (!memo || memo.base !== base) {
     memo = { base, posts: new Map() };
@@ -789,27 +793,53 @@ export function prtsPrepEndState(m, ps, board) {
       const idx = freeSlot(sps.hand);
       if (idx >= 0) tryAction(() => sps.move(p.uid, { area: 'hand', idx }));
     }
-    // two passes, like the planner's own deployment: a piece whose tile was still taken gets it on the second
-    for (let pass = 0; pass < 2; pass++) {
-      for (const [k, p] of placed) {
-        const loc = sps.find(p.uid);
-        if (!loc || (loc.area === 'board' && loc.key === k)) continue;
-        const [r, c] = parseKey(k);
-        tryAction(() => sps.move(p.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'));
+    const matchesExact = placed.every(([k, p]) => {
+      const live = sps.board.get(k);
+      return live?.uid === p.uid && (live.dir || 'RIGHT') === (p.dir || 'RIGHT');
+    });
+    if (!matchesExact) {
+      // two passes, like the planner's own deployment: a piece whose tile was still taken gets it on the second
+      for (let pass = 0; pass < 2; pass++) {
+        for (const [k, p] of placed) {
+          const wantDir = p.dir || 'RIGHT';
+          const loc = sps.find(p.uid);
+          if (!loc || (loc.area === 'board' && loc.key === k && (loc.piece?.dir || 'RIGHT') === wantDir)) continue;
+          const [r, c] = parseKey(k);
+          tryAction(() => sps.move(p.uid, { area: 'board', row: r, col: c }, wantDir));
+        }
       }
     }
-    if (hasPositionalPrepEnd(gd, placed)
+    if (applyRig && hasPositionalPrepEnd(gd, placed)
       && prtsEffectivePolicy(sm, sps, { rawRole: prtsState(sps).role }).isHyperFarmingActive(sm, sps)) {
       applyHyperMultiplierRig(sm, sps);
     }
     sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
     sps.endPrep();
-    post = { layers: { ...(sps.layers || {}) }, funds: Number(sps.funds) || 0 };
+    const layers = { ...(sps.layers || {}) };
+    const bonds = {};
+    for (const [k, b] of Object.entries(sps.bonds || {})) {
+      bonds[k] = {
+        active: !!b?.active,
+        count: b?.count || 0,
+        tier: b?.tier || 0,
+        layers: layers[k] || 0,
+      };
+    }
+    const activeLayers = typeof sps.activatedLayers === 'function'
+      ? sps.activatedLayers()
+      : Object.entries(sps.bonds || {}).reduce((acc, [k, b]) => acc + (b?.active ? (layers[k] || 0) : 0), 0);
+    const totalLayers = Object.values(layers).reduce((acc, n) => acc + (Number(n) || 0), 0);
+    post = { layers, bonds, activeLayers, totalLayers, funds: Number(sps.funds) || 0 };
   } catch {
     post = null;
   }
   memo.posts.set(key, post);
   return post;
+}
+
+/** Exact shadow prep-end evaluator (no rig mutation, runs on normal, boss, and hidden rounds). */
+export function evalPrtsPrepEndExact(m, ps, board = ps?.board) {
+  return prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
 }
 
 /**
