@@ -3620,7 +3620,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     // paying while held, or an active BOARD_AND_DECK contributor. Pure fund-banking leftovers from last prep only leave
     // when none of those hold.
     const pTag = classifyEngineRole(gd, c);
-    const isHyperSeat = prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery;
+    const isHyperSeat = prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery(m, ps);
     const allPieces = ps.allChess();
     const freeHandNow = countFree(ps.hand);
     const inHandNow = ps.hand.includes(p);

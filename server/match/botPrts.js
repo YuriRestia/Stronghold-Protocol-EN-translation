@@ -549,7 +549,7 @@ export const PRTS_ECONOMY = defineTactic({
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
           const isHyperLastPrep = isLastPrep(m, gd)
-            && prtsEffectivePolicy(m, ps, { rawRole: roleOf(ctx) }).plannerIsHyperBattery;
+            && prtsEffectivePolicy(m, ps, { rawRole: roleOf(ctx) }).plannerIsHyperBattery(m, ps);
           if (isHyperLastPrep && ps.funds >= 1) {
             if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
               const infGen = naturalInfinitePass(m, ps, {
@@ -645,7 +645,7 @@ function* prtsMainPassSteps(ctx, opts) {
 
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
     const isHyperLastPrep = isLastPrep(m, gd)
-      && prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery;
+      && prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery(m, ps);
     if (isHyperLastPrep) {
       prepareLastPrepLiquidation(m, ps);
       if (shouldRunNaturalInfinite(m, ps)) {
@@ -804,7 +804,7 @@ export const PRTS_PLACEMENT = defineTactic({
         protectPrtsBenchDiy(m, ps);
         prtsLeftoverSpend(m, ps);
         const gd = gdOf(m, ps);
-        if (isLastPrep(m, gd) && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery) {
+        if (isLastPrep(m, gd) && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery(m, ps)) {
           finishPrtsLastPrepBoardAndItems(m, ps);
         }
         if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });

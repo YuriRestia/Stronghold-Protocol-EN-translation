@@ -14,6 +14,7 @@ import {
   prtsSellBench,
 } from '../../server/match/botPrtsEconomy.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
+import { prtsEffectivePolicy } from '../../server/match/botPrtsPolicy.js';
 import { legalTiles } from '../../server/match/board.js';
 import { DATA, give, giveItem, makeMatch } from './harness.js';
 
@@ -194,4 +195,12 @@ test('Stage C.1: cashOutFloor is 0 on non-free-refresh last prep and stays 18 wi
   s2.p0.recompute();
   s2.p0.funds = 10;
   assert.equal(policy.maxCycleNetSpend(s2.m, s2.p0, s2.gd), 0, 'free-refresh R15 preserves 18g bankroll floor');
+});
+
+test('Anchor isolation: prtsEffectivePolicy().plannerIsHyperBattery(m, ps) returns false for anchor seats', () => {
+  const anchor = makeSeat({ round: 15, bossRound: true, bandId: 'band_justin', role: 'anchor', funds: 12 });
+  anchor.m.round = anchor.gd.hiddenRound;
+  const pol = prtsEffectivePolicy(anchor.m, anchor.p0, { rawRole: 'anchor' });
+  assert.equal(typeof pol.plannerIsHyperBattery, 'function', 'plannerIsHyperBattery must be called as a method');
+  assert.equal(pol.plannerIsHyperBattery(anchor.m, anchor.p0), false, 'anchor seat must never activate hyper last-prep maximizer');
 });

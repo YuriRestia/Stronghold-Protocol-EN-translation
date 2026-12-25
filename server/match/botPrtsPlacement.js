@@ -4560,7 +4560,7 @@ export function prtsFinishLayout(m, ps, { takeOffers = null } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-    const isHyperSeat = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).plannerIsHyperBattery;
+    const isHyperSeat = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).plannerIsHyperBattery(m, ps);
     const hasUncappedConv = isHyperSeat && ps.allChess().some((p) => {
       const r = p?.kind === 'chess' ? gd.chess(p.id) : null;
       return !!r && classifyEngineRole(gd, r).isConverter
