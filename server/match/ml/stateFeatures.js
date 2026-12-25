@@ -268,6 +268,20 @@ export function extractStateRowsFromRecord(rec, gd) {
         totalCost += cur.cost * units;
         if (cur.isDiy) diyCount += units;
       }
+      if (!st.owned.size && Array.isArray(snap.units)) {
+        for (const uid of snap.units) {
+          const cr = getChess(gd, uid);
+          if (!cr) continue;
+          totalUnits++;
+          if (isGolden(gd, uid)) eliteCount++;
+          const t = clamp(tierOf(gd, uid) || 1, 1, 6);
+          tiers[t - 1]++;
+          tierSum += t;
+          if (t > maxTier) maxTier = t;
+          totalCost += priceOfChess(gd, uid);
+          if (cr.isDiy) diyCount++;
+        }
+      }
 
       const bondCounts = new Map();
       let activeBondCount = 0;
@@ -278,32 +292,40 @@ export function extractStateRowsFromRecord(rec, gd) {
       for (const b of snap.bonds || []) {
         if (!b) continue;
         bondCounts.set(b.id, b.count || 0);
-        if (b.active) activeBondCount++;
+        if (b.active || (b.tier || 0) > 0) activeBondCount++;
         if ((b.count || 0) >= maxBondMembers) { secondBondMembers = maxBondMembers; maxBondMembers = b.count || 0; }
         else if ((b.count || 0) > secondBondMembers) secondBondMembers = b.count || 0;
-        if ((b.stacks || 0) > maxBondStacks) maxBondStacks = b.stacks || 0;
-        totalStacks += b.stacks || 0;
+        const stks = b.layers ?? b.stacks ?? 0;
+        if (stks > maxBondStacks) maxBondStacks = stks;
+        totalStacks += stks;
       }
+
+      const effLevel = snap.level ?? st.level;
+      const effDeployed = snap.deployed ?? Math.min(deployCap, totalUnits);
+      const effCost = snap.value ?? totalCost;
+      const effElites = snap.elites ?? eliteCount;
+      const effItems = snap.items ?? st.equipped;
+      const effBand = snap.band ?? st.bandId;
 
       const x = new Float32Array(STATE_FEATURE_DIM);
       x[0] = r / 15;
       x[1] = Math.max(0, bossRound - r) / 15;
-      x[2] = st.level / 6;
+      x[2] = effLevel / 6;
       x[3] = clamp((snap.lp ?? 0) / 30, 0, 2);
       x[4] = clamp((snap.funds ?? 0) / 30, 0, 3);
       x[5] = clamp(Math.floor((snap.funds ?? 0) / 10), 0, interestCap) / Math.max(1, interestCap);
-      x[6] = Math.min(deployCap, totalUnits) / 8;
+      x[6] = effDeployed / 8;
       x[7] = deployCap / 8;
-      x[8] = Math.max(0, totalUnits - deployCap) / 8;
+      x[8] = Math.max(0, totalUnits - effDeployed) / 8;
       x[9] = 0;
 
       x[10] = totalUnits / 12;
-      x[11] = eliteCount / 8;
+      x[11] = effElites / 8;
       for (let i = 0; i < 6; i++) x[12 + i] = tiers[i] / 8;
       x[18] = totalUnits ? (tierSum / totalUnits) / 6 : 0;
       x[19] = maxTier / 6;
-      x[20] = clamp(totalCost / 60, 0, 3);
-      x[21] = st.equipped / 12;
+      x[20] = clamp(effCost / 60, 0, 3);
+      x[21] = effItems / 12;
       x[22] = st.unequipped / 8;
       x[23] = pairCount / 4;
       x[24] = st.merges / 10;
@@ -323,7 +345,7 @@ export function extractStateRowsFromRecord(rec, gd) {
       x[43] = r >= bossRound ? 1 : 0;
       x[44] = clamp((prevSnap.leaks ?? 0) / 10, 0, 2);
       x[45] = diyCount / 4;
-      x[46] = isEconBand(st.bandId) ? 1 : 0;
+      x[46] = isEconBand(effBand) ? 1 : 0;
       x[47] = playerCount / 4;
 
       const y = 0.65 * (victory ? 1 : 0) + 0.35 * clamp(roundsPassed / Math.max(1, bossRound), 0, 1);

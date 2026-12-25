@@ -135,15 +135,16 @@ const maxValFiles = Math.max(1, Number(opt['max-val-files'] ?? opt.maxValFiles) 
 const maxTrainRows = Math.max(100, Number(opt['max-train-rows'] ?? opt.maxTrainRows) || 80000);
 const maxValRows = Math.max(50, Number(opt['max-val-rows'] ?? opt.maxValRows) || 15000);
 
-const files = collectGz(String(opt.records).split(',').map((s) => s.trim()).filter(Boolean));
+const files = collectGz(String(opt.records).split(',').map((s) => s.trim()).filter(Boolean))
+  .sort((a, b) => fnv1a(path.basename(a)) - fnv1a(path.basename(b)));
 
-// Stage A: bounded cache backfill
+// Stage A: stratified bounded cache backfill
 let backfilled = 0;
 if (cacheDir) {
   for (const file of files) {
     if (backfilled >= maxBackfill) break;
     const stem = path.basename(file, '.json.gz');
-    const cacheFile = path.join(cacheDir, `${stem}.v1.json`);
+    const cacheFile = path.join(cacheDir, `${stem}.v2.json`);
     if (fs.existsSync(cacheFile)) continue;
     let rec;
     try { rec = JSON.parse(zlib.gunzipSync(fs.readFileSync(file))); } catch { continue; }
@@ -157,7 +158,7 @@ if (cacheDir) {
 
 const loadCachedOrParse = (file) => {
   if (cacheDir) {
-    const cacheFile = path.join(cacheDir, `${path.basename(file, '.json.gz')}.v1.json`);
+    const cacheFile = path.join(cacheDir, `${path.basename(file, '.json.gz')}.v2.json`);
     if (fs.existsSync(cacheFile)) {
       try { return JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
     }
@@ -169,6 +170,10 @@ const loadCachedOrParse = (file) => {
   return { seed: Number(rec.seed) || 0, isFf, rows: isFf ? [] : extractStateRowsFromRecord(rec, gd) };
 };
 
+const availableFiles = cacheDir
+  ? files.filter((f) => fs.existsSync(path.join(cacheDir, `${path.basename(f, '.json.gz')}.v2.json`)))
+  : files;
+
 const trainX = [];
 const trainY = [];
 const valX = [];
@@ -177,7 +182,7 @@ const valWin = [];
 let trainSeen = 0;
 let valSeen = 0;
 
-const valFiles = [...files].sort((a, b) => fnv1a(path.basename(a)) - fnv1a(path.basename(b))).slice(0, maxValFiles);
+const valFiles = availableFiles.slice(0, maxValFiles);
 const valRng = mulberry32(7331);
 let valFilesLoaded = 0;
 for (const file of valFiles) {
@@ -198,7 +203,7 @@ for (const file of valFiles) {
 }
 
 const trainShuffleRng = mulberry32((Number(opt.seed) || 42) + model.trees.length * 97 + 1);
-const trainCand = [...files];
+const trainCand = [...availableFiles];
 for (let i = trainCand.length - 1; i > 0; i--) {
   const j = Math.floor(trainShuffleRng() * (i + 1));
   const tmp = trainCand[i];

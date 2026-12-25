@@ -152,7 +152,7 @@ if ((arch0.totalCpuHrs || 0) >= maxCpuHrs) {
 
 // Pick candidate genome: anchors first, then MAP-Elites cell sampling + mutation/crossover
 let genome;
-let origin = 'anchor';
+let origin;
 const anchorIdx = chunkSeed - 1;
 if (anchorIdx >= 0 && anchorIdx < ANCHOR_GENOMES.length) {
   genome = clampGenome(ANCHOR_GENOMES[anchorIdx]);
