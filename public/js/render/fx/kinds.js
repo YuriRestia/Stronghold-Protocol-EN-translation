@@ -84,6 +84,13 @@ export const FX_KINDS = Object.freeze({
   // (fork, enemy sound audit job 3) sound-only moments (public/js/audio.js _fxSound): an official sound with no effect of
   // its own here — 'sound' { kind }, and Mudrock's tier 'mode' { n } — draw nothing
   sound: { a: 'none', c: 0xffffff }, mode: { a: 'none', c: 0xffffff },
+  // (fork) the Steam Knight slice's own events (render/steamKnightFx.js draws each, procedural fallbacks included): the
+  // generic flash at its position read as "that funny bright glow under him" at every artillery shot (the user, 2026-11-27)
+  steamKnight: { a: 'none', c: 0xffffff },
+  // and his clip forms (content/steamKnight.js phaseFx: the 'phase' fx's kind = render/units.js FORMS key), which the
+  // sim-fx scan reads as kinds: the model's clip is their look
+  skDrop: { a: 'none', c: 0xffffff }, skStance: { a: 'none', c: 0xffffff }, skArty: { a: 'none', c: 0xffffff },
+  skBlow: { a: 'none', c: 0xffffff }, skLeapUp: { a: 'none', c: 0xffffff },
   // (fork) 锏 S3's dash start and pulls (kits/ops/chess_char_6_19-blkkgt.js): moments for the official dash effects and
   // sounds (render/vfx/skills.js FX_BINDINGS, tools/assets/plan.mjs FX_SOUND_BANKS); the slashes keep their own 'slash'
   blkkgtDash: { a: 'none', c: 0xffd45a }, blkkgtPull: { a: 'none', c: 0xffd45a },

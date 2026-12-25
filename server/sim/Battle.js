@@ -162,7 +162,13 @@ export class Battle {
     this.errorCount = 0;
     this._errKeys = new Set();
     this._result = null;
-    this._skills = { onDamaged: (u) => { if (u.skill) u.skill.onDamaged(); } };
+    this._skMem = {};
+    this._skills = {
+      onDamaged: (u) => {
+        if (u.skill) u.skill.onDamaged();
+        if (u.extraSkills) for (let j = 0; j < u.extraSkills.length; j++) u.extraSkills[j].onDamaged();
+      },
+    };
     this.remainingDistance = (e) => remainingDistance(this, e);
 
     // ---- players

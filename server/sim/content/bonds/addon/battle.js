@@ -548,7 +548,7 @@ export function install(battle) {
   if (has(ID.swift)) {
     battle.on('skillEnd', (c) => {
       const u = c.unit;
-      if (!u || u.kind !== 'op' || c.reason === 'death' || !u.alive || !u.skill) return;
+      if (!u || (u.kind !== 'op' && !u.mem?.swiftEligible) || c.reason === 'death' || !u.alive || !u.skill) return;
       const st = byPid[u.ownerId];
       if (!st || !st.tiers[ID.swift]) return;
       // SPA-CC ccSwift (shared/rules.js): 20 + 0.25 × stacks % instead of the data's 0.35
@@ -556,8 +556,21 @@ export function install(battle) {
       const lv = L(battle, st, ID.swift);
       const p = prob(bb, lv);
       let gained = 0;
-      if (st.members[ID.swift].has(u) && battle.rng() < p) gained += u.skill.gainSp(num(bb.normal_sp), 'bond');
-      if (lv >= num(bb.power_bond_stack_cnt, Infinity) && battle.rng() < p) gained += u.skill.gainSp(num(bb.power_sp), 'bond');
+      const grantAll = (n) => {
+        if (!(n > 0)) return 0;
+        let add = 0;
+        for (const sk of u.allSkills) {
+          if (sk.noSkill || sk.disabled) continue;
+          add += sk.gainSp(n, 'bond');
+        }
+        return add;
+      };
+      if (st.members[ID.swift].has(u) && battle.rng() < p) gained += grantAll(num(bb.normal_sp));
+      if (lv >= num(bb.power_bond_stack_cnt, Infinity) && battle.rng() < p) gained += grantAll(num(bb.power_sp));
+      if (u.mem?.skHybridStats && gained > 0) {
+        u.mem.skHybridStats.swiftProcs++;
+        u.mem.skHybridStats.swiftSpTotal += gained;
+      }
       if (gained > 0) fxOn(battle, 'sp', u, 'bond:swiftShip', 'proc', { n: gained });
     });
   }
@@ -627,6 +640,14 @@ export function install(battle) {
       if (!t || t.side !== 'ally' || t.kind !== 'op' || dmg.tags?.includes('bond:stead:share')) return;
       const st = byPid[t.ownerId];
       if (!st || (st.tiers[ID.stead] ?? 0) < 2 || st.members[ID.stead].has(t)) return;
+      const redirectSk = battle._skMem?.skDurableRedirect?.[t.ownerId];
+      if (redirectSk && redirectSk.alive && redirectSk.deployed) {
+        // [ASSUMED] prototype — Siege Mod V 2-summon Durable override: 80% redirected to Allied Steam Knight (awaiting Fish OK)
+        reserveTransfer(c, 0.8, 'bond:stead:share', (amount, tags) => {
+          battle.dealDamage({ source: null, target: redirectSk, amount, type: 'true', dodgeMode: 'ignore', calculation: 'resolved', tags });
+        });
+        return;
+      }
       const members = [...st.members[ID.stead]].filter(onField);
       if (!members.length) return;
       const ratio = Math.max(0, Math.min(1, num(st.bb[ID.stead].damage_resistance)));

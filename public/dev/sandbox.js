@@ -48,11 +48,11 @@
 // &at=t<tick> in the link, set by "Start here next time", which starts the battle on load) steps the battle on screen
 // when the moment is at most 240 ticks ahead, else starts the same battle again already at that moment: the
 // runner's own silent catch-up of a reconnect (onStart's `elapsed`, run while paused so it lands on an exact tick) to a
-// second before it, then that last second frame-stepped on screen (+1 a frame), paused on the tick. The battle is the
-// same every time: its seed is the template's; skill holds changed mid-battle (sb.hold, the drawer) are not replayed.
-// Effects already started before that last second (a long projectile flight) are not drawn — the catch-up drops the
-// events; units, forms and the snapshot's lasting fxs are there. The timeline's markers (the "Markers" list picks whose:
-// the own operators' skills, summons appearing) come from the events of every run of the same setup. Outfits are the sandbox's own per unit (the field view's
+// second before it, then that last second frame-stepped on screen (+1 a frame), paused on the tick. The battle is the same every time: its seed is the template's, the Steam Knight
+// panel values ride in the spec; skill holds changed mid-battle (sb.hold, the drawer) are not replayed. Effects already
+// started before that last second (a long projectile flight) are not drawn — the catch-up drops the events; units, forms
+// and the snapshot's lasting fxs are there. The timeline's markers (the "Markers" list picks whose: the Steam Knight's
+// moves, the own operators' skills, summons appearing) come from the events of every run of the same setup. Outfits are the sandbox's own per unit (the field view's
 // `outfitOf` by uid), not the player's saved choice (ui/outfits.js), which this page neither reads nor changes. Sound:
 // the game's audio manager (js/audio.js) with the player's volume settings — prep / combat BGM, battle SFX and voices.
 // Puppeteer hook: window.__sandbox = { ready, error, view, runner, units(), bench(), wave(), fight(), prep(), facing,
@@ -102,6 +102,8 @@ import { readBackup } from '../js/ui/backupModel.js';
 import { loadPref, savePref } from '../js/store.js';
 import * as W from './sandbox-waves.js';
 import * as V from './sandbox-variants.js';
+import { mountSteamKnightPanel } from './sandbox-steamknight.js';
+import { mountBoardCoords } from './sandbox-coords.js';
 import * as SM from './sandbox-match.js';
 import { renderOverlay, operatorGroups, itemGroups } from './sandbox-ui.js';
 import { DIRS, EQUIP_SLOTS, parseUnits, parseTokens, unitsParam, battleUnit, skillSpOf, sandboxZoom, leftOutReason, matchUnitsByOperator, holdSkill, parseSpeed, pickAutoPlaceTile } from './sandbox-units.js';
@@ -701,6 +703,11 @@ async function main() {
   // the moment the page opens at ("Start here next time", &at=); null: the start
   let goAt = parseAt(q.get('at'));
   const noteOurs = q.get('notes') === 'ours';
+  // (fork) the Steam Knight slice: its flag and panel values (sandbox-steamknight.js); off, the battle is the vanilla one
+  const skPanel = mountSteamKnightPanel($('sk-panel'), q, () => sync(), () => knightMusic?.(), { audio, speed: () => speed, float: floatPanel });
+  let knightMusic = null;   // set by a running battle: his music again (a new pick)
+  let skDrop = null;        // a running battle's entrance music timing, until his touchdown (fight(): skTime / skWatch)
+  if (skPanel.cfg()) $('sk-box').open = true;
 
   const activeDevOverrides = () => SM.mergedDeviceOverrides(rmState.manualDeviceOverrides, rmState.playerEffects, data.getRaw('effects'));
   let baseStage = data.lookup('stages', template.spec.stageId);
@@ -1085,6 +1092,7 @@ async function main() {
     p.set('speed', String(speed));
     if (goAt != null) p.set('at', atText(goAt)); else p.delete('at');
     if (noteOurs) p.set('notes', 'ours'); else p.delete('notes');
+    skPanel.write(p);
     for (const [k, v] of [['layers', layers], ['bonus', bonus]]) { const s = countsParam(v); if (s) p.set(k, s); else p.delete(k); }
     p.delete('fight');
     history.replaceState(null, '', `${location.pathname}?${p}`);
@@ -1253,6 +1261,8 @@ async function main() {
   // …and its own battle sounds (js/audio.js unitSfx: sfx.outfits[skinId], when that outfit has official banks of its own)
   setOutfitSfxResolver((info) => (info && info.side !== 'enemy' && (!info.kind || info.kind === 'op') ? skinByUid.get(info.uid) || null : null));
   const view = await createFieldView($('field'), { data, assets, audio, settings: settings(), outfitOf });
+  // (fork) the Steam Knight's model and effects load while the board is set up, so his first landing draws
+  if (skPanel.cfg()) view.preloadSteamKnightFx?.();
   view.setStage(stage);
   const net = { on: () => () => {}, send() {}, request: async () => ({ ok: true }) };
   let runner = null;
@@ -2217,6 +2227,8 @@ async function main() {
   $('reset-layout').onclick = resetAllPanels;
 
   const stopBattleAudio = () => {
+    clearInterval(skDrop?.timer);
+    skDrop = null;
     try {
       audio.stopFieldSounds?.();
       audio.setFieldUnits?.([]);
@@ -3179,6 +3191,7 @@ async function main() {
     renderSpeed();
     sync();
     if (runner?.setSpeed?.(speed)) localFeed(speed);
+    skPanel.musicRefresh?.();
   };
   // the frame rate, the units' renderer (render/spinegpu.js) and the effects' crowd budget (render/vfx/system.js), each second
   setInterval(() => {
@@ -3312,6 +3325,12 @@ async function main() {
       if (rmState.morphPlus || rmState.rules.isoPlus === 'plusplus') spec.morphPairing = 'plus';
       spec.flags = { ...(spec.flags || {}), rules: rmState.rules };
     }
+    // (fork) the Steam Knight slice: the flag and its panel values ride in the spec's flags (sim content/steamKnight.js)
+    const skCfg = skPanel.cfg();
+    if (skCfg && !useReplayVerbatim) {
+      spec.flags = { ...(spec.flags || {}), steamKnight: skCfg };
+      view.preloadSteamKnightFx?.();
+    }
     ui.unit = null;
     try { view.highlightTiles([], PIN_RANGE); } catch { /* ignore */ }
     gains = null;
@@ -3339,6 +3358,56 @@ async function main() {
     lastBattleSpec = spec;
     let catchupDone = !silentResync;
     // (another version: the battles run on its data and bounds, like a room of that version — runner.js loadSim)
+    let knightId = null;
+    // (flow v2 A2) his entrance music: the `entrance` fx gives `touchdownIn` (battle s to his feet on the ground), so the
+    // touchdown's game time is known; the music starts so the track's beat drop (the music panel's) is heard when the
+    // screen's render clock reaches it — silence first when the run-up is shorter than the wait, else part-way in. The
+    // clock's rate (the speed; 0 while paused) is watched until the touchdown: a change re-times the music once, with a
+    // short fade (paused: it fades out and is timed again on Resume). Later leaps leave it alone (A2.5).
+    clearInterval(skDrop?.timer);
+    skDrop = null;   // { G: game s of the touchdown, rate: the speed it was timed at, timed, timer }
+    // the battle's speed as the sandbox sets it (0 while paused): not the render clock's own rate, which wobbles while
+    // it eases toward the sim and re-timed the music every few tenths of a second
+    const skRate = () => (paused ? 0 : speed);
+    const skTime = () => {
+      const d = skDrop;
+      const key = skPanel.bgm();
+      if (!d || !key) { if (d) clearInterval(d.timer); skDrop = null; return; }
+      const now = view.debug?.interp?.renderT;
+      const rate = skRate();
+      d.rate = rate;
+      if (!(rate > 0)) { audio.stopTimedBgm({ fade: 0.25, back: false }); d.timed = false; return; }
+      const inS = (d.G - (Number.isFinite(now) ? now : d.gt)) / rate;
+      if (inS <= 0) { clearInterval(d.timer); skDrop = null; return; }
+      audio.playBgmTimed(key, { dropAt: skPanel.drop(), inS, fade: d.timed ? 0.25 : 0.8 });
+      d.timed = true;
+    };
+    const skWatch = () => {
+      const d = skDrop;
+      if (!d) return;
+      const now = view.debug?.interp?.renderT;
+      if (Number.isFinite(now) && now >= d.G) { clearInterval(d.timer); skDrop = null; return; }   // landed: no more re-timing
+      if (skRate() !== d.rate) { skTime(); return; }
+      // the drift check (the user, 2026-11-28: "Add the correction"): the picture can fall behind the music while the page
+      // stalls (a headless run froze about 2 s in the airstrike, the drop came 0.17–0.35 s early), so once, about 1 s
+      // before his touchdown, the music is re-timed (short fade) when it is more than 0.1 s off the screen's clock
+      const rate = d.rate;
+      if (d.corrected || !(rate > 0) || !Number.isFinite(now)) return;
+      const left = (d.G - now) / rate;
+      if (left > 1.0) return;
+      d.corrected = true;
+      const p = audio.bgmPosition?.();
+      if (!p || p.key !== skPanel.bgm() || left < 0.3) return;
+      const drift = p.t - (skPanel.drop() - left);
+      sb.skMusicDrift = +drift.toFixed(3);   // (dev hook: what the check found; + = the music was ahead)
+      if (Math.abs(drift) > 0.1) skTime();
+    };
+    if (skPanel.bgm()) audio.armBgm(skPanel.bgm());   // decoded now and kept, so the entrance starts on time
+    knightMusic = () => {
+      if (!runner || knightId == null) return;
+      if (skDrop) { skTime(); return; }   // a new pick before his touchdown: timed to it as well
+      if (skPanel.bgm()) audio.playBgm(skPanel.bgm()); else bgm(true);
+    };
     runner = createBattleRunner({ net, store: null, ...(seasonSim ? { loadSim: () => loadBrowserSim(seasonSim) } : null) });
     const poolDriver = rmState.replay?.poolFrames?.length && (spec.kind === 'boss' || spec.kind === 'hidden')
       ? SM.createSiblingPoolDriver(rmState.replay.poolFrames, spec.fieldId || 'sandbox', (msg) => runner?.onPool?.(msg))
@@ -3353,8 +3422,12 @@ async function main() {
         if (!poolDriver) prebakePromise = prebakeBattleTape(spec, field);
       }
       audio.setFieldUnits(field.units);
+      tlField(field);
       battleField = field;
       if (!silentResync) setCamLayer('ALL', false);
+      // (Go to: a field shown mid-battle — its spawn events went with the catch-up, its units are in the field meta)
+      const sk = Array.isArray(field?.units) ? field.units.find((u) => u?.defId === 'enemy_1533_stmkgt') : null;
+      if (sk && knightId == null) { knightId = sk.id; if (skPanel.bgm()) audio.playBgm(skPanel.bgm()); }
     });
     runner.on('snap', (snap) => {
       if (poolDriver) {
@@ -3394,6 +3467,28 @@ async function main() {
         view.pushEvents(ev);
         audio.handleBattleEvents(ev?.ev);
         tlEv(ev);
+        // the Steam Knight slice: his music while he is on the field (the panel's pick), the round's own once he is gone
+        for (const e of Array.isArray(ev?.ev) ? ev.ev : []) {
+          if (e?.[0] === 'fx' && e[1] === 'steamKnight' && e[4]?.kind === 'entrance' && Number.isFinite(e[4].touchdownIn)) {
+            knightId = e[4].id;
+            if (skPanel.bgm()) {
+              clearInterval(skDrop?.timer);
+              const gt = Number(ev.gt) || 0;
+              skDrop = { G: gt + e[4].touchdownIn, gt, rate: null, timed: false, timer: setInterval(skWatch, 100) };
+              skTime();
+            }
+          } else if (e?.[0] === 'spawn' && e[1]?.defId === 'enemy_1533_stmkgt') {
+            const timed = knightId === e[1].id;
+            knightId = e[1].id;
+            if (!timed && skPanel.bgm()) audio.playBgm(skPanel.bgm());
+          } else if (e?.[0] === 'die' && knightId != null && e[1] === knightId) {
+            knightId = null;
+            clearInterval(skDrop?.timer);
+            skDrop = null;
+            audio.playSteamKnight?.('die');
+            if (skPanel.bgm()) bgm(true);
+          }
+        }
       }
     });
     sb.runner = runner;
@@ -3445,7 +3540,7 @@ async function main() {
   };
   // ---- Jump to (the user, 2026-11-28): the row — a moment in seconds or ticks, back / ahead from the moment on screen,
   // "Start here next time" (the only writer of &at=) — and the timeline: click or drag to jump, markers of the units the
-  // "Markers" list ticks (operators' skills, summons appearing), gathered from the runs of this setup
+  // "Markers" list ticks (the knight's moves, operators' skills, summons appearing), gathered from the runs of this setup
   const TPS = 30;
   const UNIT_KEY = 'sb.jumpUnit';
   const OFF_KEY = 'sb.markOff';
@@ -3589,8 +3684,11 @@ async function main() {
   /** sb.goTo('29.5' | 't885'): a jump, whatever the box's unit. */
   const goTo = (s) => { const t = parseAt(s); return t == null ? false : jumpTo(t); };
 
-  // the timeline's markers: units by id (the own operators and summons), marks by unit + label + tick; a new setup (the
-  // spec without its battleId) starts them again — the same setup replays the same battle
+  // the timeline's markers: units by id (the own operators and summons, the Steam Knight), marks by unit + label + tick;
+  // a new setup (the spec without its battleId) starts them again — the same setup replays the same battle
+  const KNIGHT = 'enemy_1533_stmkgt';
+  // his moves worth a marker, by the kind of his fx (sim content/steamKnight.js; 'airHit': the first missile of a salvo)
+  const KNIGHT_MOVES = { landing: 'Lands', arty: 'Artillery', stance: 'Pile charge', dashStart: 'Dash', zanHold: 'Zantetsuken', leapUp: 'Leap', airShot: 'Airstrike', airHit: 'Missiles hit' };
   const tl = { sig: null, units: new Map(), marks: new Map(), seq: 0, snapTick: null, far: 0, whoKeys: '', html: '', ax: '' };
   const allMarks = () => [...tl.marks.values()].flat();
   tl.off = new Set((() => { try { return JSON.parse(localStorage.getItem(OFF_KEY) || '[]'); } catch { return []; } })());
@@ -3603,7 +3701,8 @@ async function main() {
   const tlUnit = (info) => {
     if (!info || info.id == null || tl.units.has(info.id)) return;
     let cat = null, name = null;
-    if (info.ownerId === myId && info.kind === 'op') {
+    if (info.defId === KNIGHT) { cat = 'knight'; name = 'Steam Knight'; }
+    else if (info.ownerId === myId && info.kind === 'op') {
       const e = board.find((b) => uidOf(b) === info.uid);
       cat = 'op'; name = nameOf(e ? recordOf(e) : data.lookup('chess', info.defId));
     } else if (info.ownerId === myId && info.kind === 'token') {
@@ -3621,7 +3720,7 @@ async function main() {
     if (!list) tl.marks.set(lk, (list = []));
     const same = list.find((m) => lo <= m.tick && hi >= m.lo);
     if (same) { same.lo = Math.max(same.lo, lo); same.tick = Math.min(same.tick, hi); return; }
-    if (list.some((m) => Math.abs(hi - m.tick) < 45)) return;   // a skill toggled again within 1.5 s
+    if (list.some((m) => Math.abs(hi - m.tick) < 45)) return;   // a salvo's later missiles, a skill toggled again within 1.5 s
     list.push({ id: ++tl.seq, u, label, lo, tick: hi });
   };
   const tlField = (field) => { for (const u of Array.isArray(field?.units) ? field.units : []) tlUnit(u); };
@@ -3639,7 +3738,11 @@ async function main() {
         if (u?.cat === 'token') tlMark(u, 'appears', lo, hi);
       } else if (e[0] === 'skill' && e[2]) {
         const u = tl.units.get(e[1]);
-        if (u) tlMark(u, 'skill', lo, hi);
+        if (u && u.cat !== 'knight') tlMark(u, 'skill', lo, hi);
+      } else if (e[0] === 'fx' && e[1] === 'steamKnight') {
+        const move = KNIGHT_MOVES[e[4]?.kind];
+        const u = tl.units.get(e[4]?.id);
+        if (move && u) tlMark(u, move, lo, hi);
       }
     }
   };
@@ -3666,9 +3769,9 @@ async function main() {
     tl.whoKeys = keys;
     const all = [...byKey.values()];
     $('tl-who-sum').textContent = all.length ? `${all.filter((u) => !tl.off.has(u.key)).length} of ${all.length} shown` : '(start a battle to fill the list)';
-    $('tl-units').innerHTML = [['op', 'Operators'], ['token', 'Summons']].map(([cat, title]) => {
+    $('tl-units').innerHTML = [['knight', 'Steam Knight'], ['op', 'Operators'], ['token', 'Summons']].map(([cat, title]) => {
       const list = all.filter((u) => u.cat === cat);
-      return list.length ? `<fieldset class="is-${cat}"><legend>${title}</legend>${list.map((u) => `<label><input type="checkbox" data-key="${escHtml(u.key)}"${tl.off.has(u.key) ? '' : ' checked'}><span class="sw"></span>${escHtml(u.name)}</label>`).join('')}</fieldset>` : '';
+      return list.length ? `<fieldset class="is-${cat}"><legend>${title}</legend>${list.map((u) => `<label><input type="checkbox" data-key="${escHtml(u.key)}"${tl.off.has(u.key) ? '' : ' checked'}><span class="sw"></span>${escHtml(cat === 'knight' ? 'his moves' : u.name)}</label>`).join('')}</fieldset>` : '';
     }).join('');
   };
   $('tl-units').onchange = (e) => {
@@ -3707,13 +3810,13 @@ async function main() {
     let ax = '';
     for (let s = 0; s <= tlSpan(); s += step) ax += `<span style="left:${x(s * TPS)}px">${s} s</span>`;
     if (ax !== tl.ax) { tl.ax = ax; $('tl-ax').innerHTML = ax; }
-    // LANES label rows, operators' marks placed first; a marker with no room on any row shows as a bare stem on the
+    // LANES label rows, the knight's moves placed first; a marker with no room on any row shows as a bare stem on the
     // lowest (its name in the tooltip); labels measured in the line's font
     const LANES = 4, ROW = 14, TRACK = 64;   // (TRACK: the track's top in the line, sandbox.html .jt__line / .jt__track)
     const busy = Array.from({ length: LANES }, () => []);
-    const PRI = { op: 0, token: 1 };
+    const PRI = { knight: 0, op: 1, token: 2 };
     const placed = allMarks().filter((m) => !tl.off.has(m.u.key)).sort((a, b) => PRI[a.u.cat] - PRI[b.u.cat] || a.tick - b.tick).map((m) => {
-      const text = `${shortName(m.u.name)} ${m.label}`;
+      const text = m.u.cat === 'knight' ? m.label : `${shortName(m.u.name)} ${m.label}`;
       const px = x(m.tick);
       const half = textWidth(text) / 2 + 6;
       // a label near either end stays inside the line (its stem still at the moment)
@@ -3851,7 +3954,11 @@ async function main() {
                   if (u?.cat === 'token') tlMark(u, 'appears', tick, tick);
                 } else if (ev[0] === 'skill' && ev[2]) {
                   const u = tl.units.get(ev[1]);
-                  if (u) tlMark(u, 'skill', tick, tick);
+                  if (u && u.cat !== 'knight') tlMark(u, 'skill', tick, tick);
+                } else if (ev[0] === 'fx' && ev[1] === 'steamKnight') {
+                  const move = KNIGHT_MOVES[ev[4]?.kind];
+                  const u = tl.units.get(ev[4]?.id);
+                  if (move && u) tlMark(u, move, tick, tick);
                 }
               }
             }
@@ -3989,6 +4096,8 @@ async function main() {
   $('bank-next').onclick = () => bank(true);
 
   sb.view = view;
+  // the board's row / column numbers (sandbox-coords.js): the battle's field, else the round's prep field
+  sb.coords = mountBoardCoords(view, () => battleField?.rect ?? template?.spec?.rect ?? null);
   sb.units = () => board.map(({ uid, ...u }) => u);
   // the skill hold of board unit i, changed mid-battle (the step hook reads it every step: holdSkill) — a proof capture turns
   // a skill on, then off, at the moments it records (crew-tools capture.mjs --at)

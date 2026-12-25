@@ -209,6 +209,7 @@
     .jt__units .sw { width: 8px; height: 8px; border-radius: 2px; background: var(--mk, #f5a524); }
     .jt__units .is-op { --mk: #7cc4ff; }
     .jt__units .is-token { --mk: #c39bff; }
+    .sb [hidden] { display: none !important; }
     .sb details > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sb details > summary small { color: var(--text-lo); font-weight: 400; margin-left: 4px; }
     .sb details > .sb-sec { display: grid; gap: 6px; }
@@ -355,6 +356,11 @@
                 <ol class="sb-log" id="round-log" aria-label="Stack history"></ol>
                 <button id="bond-reset" type="button" class="sb-btn--ghost">Reset stacks and +count</button>
               </div>
+            </details>
+
+            <details class="sb-mini-fold" id="sk-box">
+              <summary><span class="sb-mini-fold__lbl">Steam Knight</span><span class="sb-mini-fold__meta">dev slice</span></summary>
+              <div class="sb-mini-fold__body sb-sec" id="sk-panel"></div>
             </details>
           </div>
 

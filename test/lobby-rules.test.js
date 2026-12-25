@@ -93,7 +93,7 @@ describe('lobby rules', () => {
     const host = await player('Host2');
     assert.equal((await host.request({ t: 'room.create', mode: 'coop', difficulty: 'NORMAL' })).t, 'ok');
     const st = await host.waitFor('room.state', (s) => s.hostId === host.id);
-    for (const bad of [{ lateranoMod: 'C' }, { victoriaMod: 'B' }, { stage: 5 }, { bans: 'kjeragShip' }, { bans: ['a', 'a'] }, { blaze: 'yes' }]) {
+    for (const bad of [{ lateranoMod: 'C' }, { victoriaMod: 'D' }, { stage: 5 }, { bans: 'kjeragShip' }, { bans: ['a', 'a'] }, { blaze: 'yes' }]) {
       await expectError(host, { t: 'room.setRules', rules: bad }, ERR.BAD_MSG);
     }
     await expectOk(host, { t: 'room.setRules', rules: { lateranoMod: 'B', stage: 'act2autochess_m02', bans: ['yanShip', 'kjeragShip'] } });

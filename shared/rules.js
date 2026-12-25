@@ -59,7 +59,7 @@ export const RULES = Object.freeze([
   { key: 'isoPlus', type: 'choice', options: ['off', 'plus', 'plusplus'], category: 'cheat' }, // Damazti Isomorph+ / ++: more item → Alliance pairs (GitHub #134; shared/ruleData.js ISO_PLUS)
   // Alliance Modules: A = the original effect
   { key: 'lateranoMod', type: 'choice', options: ['A', 'B'], category: 'neutral' },
-  { key: 'victoriaMod', type: 'choice', options: ['A', 'C'], category: 'neutral' },
+  { key: 'victoriaMod', type: 'choice', options: ['A', 'B', 'C'], category: 'neutral' },
   // rebalanced alliances
   { key: 'virtuosaBonds', type: 'bool', category: 'neutral' },  // 塑心 also in 迅捷 and 助力
   { key: 'blaze', type: 'bool', category: 'neutral' },          // 煌 replaces 凯瑟琳 in her shop slot

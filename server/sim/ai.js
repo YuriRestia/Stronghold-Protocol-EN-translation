@@ -427,6 +427,7 @@ export function performAttack(b, u, prof, targets, opts = null) {
     b._safe(() => prof.fireNotes(b, u, prof, targets, { isSkill, attackId }), 'profile.fireNotes', u);
     if (b._hooks.attack) b.emit('attack', { attacker: u, targets, isSkill });
     if (u.skill) u.skill.onAttackPerformed(targets, isSkill, !!(opts && opts.noAmmo));
+    if (u.extraSkills) for (let j = 0; j < u.extraSkills.length; j++) u.extraSkills[j].onAttackPerformed(targets, isSkill, !!(opts && opts.noAmmo));
     if (prof.afterAttack) b._safe(() => prof.afterAttack(b, u, targets), 'profile.afterAttack', u);
     return;
   }
@@ -451,6 +452,7 @@ export function performAttack(b, u, prof, targets, opts = null) {
   }
   if (b._hooks.attack) b.emit('attack', { attacker: u, targets, isSkill });
   if (u.skill) u.skill.onAttackPerformed(targets, isSkill, !!(opts && opts.noAmmo));
+  if (u.extraSkills) for (let j = 0; j < u.extraSkills.length; j++) u.extraSkills[j].onAttackPerformed(targets, isSkill, !!(opts && opts.noAmmo));
   if (prof.afterAttack) b._safe(() => prof.afterAttack(b, u, targets), 'profile.afterAttack', u);
 }
 
