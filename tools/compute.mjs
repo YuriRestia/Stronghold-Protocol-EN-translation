@@ -251,9 +251,15 @@ async function run(opts) {
     if (!s) { s = { failed: 0, lastLaunch: 0, wallMs: 0 }; jobStats.set(id, s); }
     return s;
   };
-  const lim = { cpu: opts.cpu, mem: opts.mem };
+  const boostCpu = opts.boostCpu > 0 ? opts.boostCpu : 0;
+  const boostHours = opts.boostHours > 0 ? opts.boostHours : 0;
+  let boostUntil = boostCpu && boostHours ? Date.now() + boostHours * 3600 * 1000 : 0;
+  const lim = { cpu: boostUntil ? boostCpu : opts.cpu, mem: opts.mem };
   let target = 1, rr = 0, drain = null;
   console.log(`compute: ${jobs.length} job(s), limits cpu ${lim.cpu}% mem ${lim.mem}%, at most ${opts.max} at once. Ctrl+C or \`node tools/compute.mjs stop\` ends it.`);
+  if (boostUntil) {
+    console.log(`compute: cpu boost active: ${boostCpu}% for ${boostHours}h (until ${new Date(boostUntil).toISOString()}), then reverting to ${opts.cpu}%.`);
+  }
 
   const launch = (job) => {
     const i = nextChunk(job, new Set(running.keys()));
@@ -286,11 +292,33 @@ async function run(opts) {
       st.wallMs += ms;
       const secs = Math.round(ms / 1000);
       if (!err && code === 0 && fs.existsSync(tmp)) {
-        fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
-        console.log(`compute: ${key} done in ${secs}s`);
+        try {
+          fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
+          console.log(`compute: ${key} done in ${secs}s`);
+        } catch (renErr) {
+          if (renErr?.code === 'ENOENT' && fs.existsSync(info.file)) {
+            job.failed = 0; st.failed = 0;
+            console.log(`compute: ${key} done in ${secs}s (output already present)`);
+          } else {
+            fs.rmSync(tmp, { force: true });
+            st.failed += 1; job.failed = st.failed;
+            console.error(`compute: ${key} rename failed (${renErr.message}), ${st.failed} in a row`);
+          }
+        }
       } else if (!err && job.capture && job.keepOnFail && code != null && fs.existsSync(tmp)) {
-        fs.appendFileSync(tmp, `\nexit ${code}\n`); fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
-        console.log(`compute: ${key} finished with exit ${code} (kept) in ${secs}s`);
+        try {
+          fs.appendFileSync(tmp, `\nexit ${code}\n`); fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
+          console.log(`compute: ${key} finished with exit ${code} (kept) in ${secs}s`);
+        } catch (renErr) {
+          if (renErr?.code === 'ENOENT' && fs.existsSync(info.file)) {
+            job.failed = 0; st.failed = 0;
+            console.log(`compute: ${key} finished with exit ${code} (kept, output already present) in ${secs}s`);
+          } else {
+            fs.rmSync(tmp, { force: true });
+            st.failed += 1; job.failed = st.failed;
+            console.error(`compute: ${key} rename failed (${renErr.message}), ${st.failed} in a row`);
+          }
+        }
       } else {
         fs.rmSync(tmp, { force: true });
         st.failed += 1;
@@ -314,6 +342,11 @@ async function run(opts) {
       const freshAll = loadJobs();
       for (const j of freshAll) j.failed = statsFor(j.id).failed;
       const freshJobs = freshAll.filter((j) => !isDone(j));
+      if (boostUntil && Date.now() >= boostUntil) {
+        lim.cpu = opts.cpu;
+        boostUntil = 0;
+        console.log(`compute: cpu boost ended, reverting cpu limit to ${opts.cpu}%.`);
+      }
       target = retarget(target, sampleLoad(), lim, opts.max);
       if (drain && (drain.disabled || (drain.failed || 0) >= 3 || isDone(drain))) drain = null;
       const runKeys = () => new Set(running.keys());
@@ -376,7 +409,13 @@ function main() {
     child.unref();
     console.log(`compute: started in the background (pid ${child.pid}), log compute/run.log. \`node tools/compute.mjs stop\` ends it.`); return;
   }
-  run({ cpu: val('--cpu', 80), mem: val('--mem', 80), max: val('--max', Math.max(1, os.cpus().length - 1)) });
+  run({
+    cpu: val('--cpu', 80),
+    mem: val('--mem', 80),
+    max: val('--max', Math.max(1, os.cpus().length - 1)),
+    boostCpu: val('--boost-cpu', 0),
+    boostHours: val('--boost-hours', 0),
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

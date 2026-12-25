@@ -206,7 +206,10 @@ if (!totalTrain) {
 
 const steps = Math.max(1, Number(opt.steps) || 200);
 const batchSize = Math.max(8, Number(opt.batch) || 128);
-const lr = Number(opt.lr) || 0.001;
+const baseLr = Number(opt.lr) || 0.001;
+const effLr = Math.max(baseLr * 0.1, baseLr / (1 + meta.steps / 30000));
+const weightPower = Number(opt['weight-power'] ?? opt.weightPower) || 1;
+const weightDecay = Number(opt['weight-decay'] ?? opt.weightDecay) || 3e-4;
 const rnd = mulberry32((Number(opt.seed) || 42) + meta.steps);
 
 let totalLoss = 0;
@@ -234,9 +237,9 @@ for (const ph of TRAIN_PHASES) {
       const r = rows[Math.floor(rnd() * rows.length)];
       bx[i] = r.x;
       by[i] = r.y;
-      bw[i] = r.w ?? 1;
+      bw[i] = Math.pow(r.w ?? 1, weightPower);
     }
-    const l = mlpTrainBatch(head, bx, by, bw, optState, { lr, weightDecay: 1e-4, lossType: isReg ? 'surrogate' : 'softmax_ce' });
+    const l = mlpTrainBatch(head, bx, by, bw, optState, { lr: effLr, weightDecay, lossType: isReg ? 'surrogate' : 'softmax_ce' });
     if (st === phSteps - 1) { totalLoss += l; lossTerms++; }
   }
   roundMlpWeights(head);
@@ -332,4 +335,4 @@ if (opt.snapshots) {
 
 const buyStr = buyValAcc == null ? '' : ` buyAcc=${(100 * buyValAcc).toFixed(1)}%`;
 const lvlStr = levelValAcc == null ? '' : ` levelAcc=${(100 * levelValAcc).toFixed(1)}%`;
-console.log(`dp-train (${size} step=${meta.steps} includeFF=${includeFastForward}): files=${filesLoaded} train=${totalTrain} val=${valCount} trainLoss=${meanTrainLoss.toFixed(4)} valLoss=${meanValLoss.toFixed(4)} valAcc=${(100 * meanValAcc).toFixed(1)}%${buyStr}${lvlStr}`);
+console.log(`dp-train (${size} step=${meta.steps} lr=${effLr.toFixed(5)} includeFF=${includeFastForward}): files=${filesLoaded} train=${totalTrain} val=${valCount} trainLoss=${meanTrainLoss.toFixed(4)} valLoss=${meanValLoss.toFixed(4)} valAcc=${(100 * meanValAcc).toFixed(1)}%${buyStr}${lvlStr}`);

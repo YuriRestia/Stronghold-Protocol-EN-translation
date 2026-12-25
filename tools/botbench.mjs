@@ -270,7 +270,8 @@ async function runOne(cfg, seed) {
   if (recordsDir && summary) {
     const full = finishRecord(m, summary);
     if (full && surrogateModel) full.fastForward = { ...rec.fastForward, file: surrogateModelPath };
-    const stem = `${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}`;
+    const scenTag = scenario?.id ? `-${String(scenario.id).replace(/[^A-Za-z0-9_.-]/g, '_')}` : '';
+    const stem = `${recordsDir}/${rec.botStrategy}${scenTag}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, '_')}-${seed}`;
     if (full) writeFileSync(`${stem}.json.gz`, gzipSync(JSON.stringify(full)));
     if (full && sampled) writeFileSync(`${stem}.knobs.json`, JSON.stringify(sampled.knobs)); // read by game-vectors extract
   }

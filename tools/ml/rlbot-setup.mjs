@@ -102,7 +102,7 @@ const dpTrainJob = (sz) => ({
     '--in', '{prev}',
     '--init', `compute/out/rlbot-models/dp/${sz}-init.json`,
     '--config', 'compute/local/rlbot-config.json',
-    '--records', 'compute/out/rlbot-records/diverse,compute/out/rlbot-records/diy,compute/out/rlbot-records/eval,compute/out/rlbot-records/ff,logs/records',
+    '--records', 'compute/out/rlbot-records/diverse,compute/out/rlbot-records/diy,compute/out/rlbot-records/gift,compute/out/rlbot-records/ff,logs/records',
     '--cache', 'compute/out/rlbot-cache/dp',
     '--out', '{out}',
     '--latest', `compute/out/rlbot-models/dp/${sz}-latest.json`,
@@ -111,11 +111,12 @@ const dpTrainJob = (sz) => ({
     '--snapshots', 'compute/out/rlbot-models/dp/snapshots',
     '--steps', '200',
     '--snap-every', '5',
+    '--weight-power', '4',
   ],
   seed: 1,
   size: 1,
   sequential: true,
-  minIntervalMs: 120000,
+  minIntervalMs: 60000,
 });
 
 const jobs = [
@@ -130,7 +131,7 @@ const jobs = [
     ],
     seed: 810001,
     size: 4,
-    maxConcurrent: 2,
+    maxConcurrent: 4,
   }],
   ['rlbot-data-diy.json', {
     id: 'rlbot-data-diy',
@@ -140,7 +141,7 @@ const jobs = [
     ],
     seed: 850001,
     size: 2,
-    maxConcurrent: 2,
+    maxConcurrent: 4,
     variants: [
       { name: 'nothing', args: ['--profile', 'tools/ml/profiles/diy-nothing.json'] },
       { name: 'classic', args: ['--profile', 'tools/ml/profiles/diy-classic.json'] },
@@ -169,8 +170,8 @@ const jobs = [
     ],
     seed: 880001,
     size: 2,
-    maxConcurrent: 2,
-    maxCpuShare: 0.15,
+    maxConcurrent: 4,
+    maxCpuShare: 0.25,
     variants: giftVariants,
   }],
   ['rlbot-train-surrogate-large-v2.json', surrogateTrainJob('large')],

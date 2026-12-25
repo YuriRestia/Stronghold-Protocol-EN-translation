@@ -168,7 +168,8 @@ if (meta.steps === 0) {
 
 const steps = Math.max(1, Number(opt.steps) || 250);
 const batchSize = Math.max(8, Math.min(trainRows.length, Number(opt.batch) || 128));
-const lr = Number(opt.lr) || 0.001;
+const baseLr = Number(opt.lr) || 0.001;
+const effLr = Math.max(baseLr * 0.1, baseLr / (1 + meta.steps / 30000));
 const optState = createAdamState(model);
 const rnd = mulberry32((Number(opt.seed) || 42) + meta.steps);
 
@@ -181,7 +182,7 @@ for (let st = 0; st < steps; st++) {
     bx[i] = row.x;
     by[i] = row.y;
   }
-  lastTrainLoss = mlpTrainBatch(model, bx, by, null, optState, { lr, weightDecay: 1e-4, lossType: 'surrogate' });
+  lastTrainLoss = mlpTrainBatch(model, bx, by, null, optState, { lr: effLr, weightDecay: 1e-4, lossType: 'surrogate' });
 }
 
 roundMlpWeights(model);

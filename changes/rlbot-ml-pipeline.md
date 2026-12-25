@@ -2,7 +2,7 @@
 
 ### rlbot (#197) ML/tactics pipeline and compute loop
 
-- Added the end-to-end `rlbot` (`evenifyouforget#197`) training and inference pipeline (`mlp`, `modelRegistry`, `SurrogateBattle`, `surrogate-arrange`, `dp-*` decision-point tactics, `diy-picks` presets, `inject-random`/`force-band`/`steer-playstyle`, `recipe-arrange`, `comp-router`), anti-sabotage decision metrics (`test/match/bot-no-legacy-sabotage.test.js`), `tools/ml/*` init/train/snapshot/dashboard scripts, and `tools/compute.mjs` throttling (`maxConcurrent`, `minIntervalMs`, `maxCpuShare`, live config reload). Opt-in offline/benchmark only; not wired into live room bots.
+- Added the end-to-end `rlbot` (`evenifyouforget#197`) training and inference pipeline (`mlp`, `modelRegistry`, `SurrogateBattle`, `surrogate-arrange`, `dp-*` decision-point tactics, `diy-picks` presets, `inject-random`/`force-band`/`steer-playstyle`, `recipe-arrange`, `comp-router`), anti-sabotage decision metrics (`test/match/bot-no-legacy-sabotage.test.js`), `tools/ml/*` init/train/snapshot/dashboard scripts, and `tools/compute.mjs` throttling (`maxConcurrent`, `minIntervalMs`, `maxCpuShare`, live config reload, `--boost-cpu`/`--boost-hours`, safe `renameSync`). Fixed `botbench.mjs` `--scenario` record naming to include `scenario.id` and added LR decay + advantage `--weight-power` to DP training. Opt-in offline/benchmark only; not wired into live room bots.
 
 Kind: internal
 
