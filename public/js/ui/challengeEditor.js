@@ -182,7 +182,7 @@ export function ChallengeEditorModal({ open, onClose }) {
           const baseId = c.baseId || id;
           const pick = forcedSlots?.[baseId];
           const unit = pick?.charId ? gameData?.backups?.units?.[pick.charId] : null;
-          if ('diy'.includes(q) || 'custom'.includes(q) || '自选'.includes(q) || `t${c.tier}`.includes(q)) return true;
+          if ('diy'.includes(q) || 'custom'.includes(q) || t('自选').toLowerCase().includes(q) || `t${c.tier}`.includes(q)) return true;
           if (unit && ((unit.name || '').toLowerCase().includes(q) || (unit.appellation || '').toLowerCase().includes(q)
             || pick.charId.toLowerCase().includes(q))) return true;
         }
@@ -208,7 +208,7 @@ export function ChallengeEditorModal({ open, onClose }) {
         return charId.toLowerCase().includes(q)
           || (unit?.name || '').toLowerCase().includes(q)
           || (unit?.appellation || '').toLowerCase().includes(q)
-          || 'custom'.includes(q) || 'diy'.includes(q) || '自选'.includes(q);
+          || 'custom'.includes(q) || 'diy'.includes(q) || t('自选').toLowerCase().includes(q);
       })
       .sort((a, b) => byName(a.unit?.name || a.charId, b.unit?.name || b.charId));
   };
