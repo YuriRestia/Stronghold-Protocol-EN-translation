@@ -89,7 +89,11 @@ export function buildBattleSpec(o = {}) {
     waveId: o.waveId ?? null,
     bossId: o.bossId ?? null,
     content: o.content ?? 'full',
-    boss: bossLike && o.boss ? { poolHp: Number(o.boss.poolHp) || 0, poolMax: Number(o.boss.poolMax) || 1 } : null,
+    boss: bossLike && o.boss ? {
+      poolHp: Number(o.boss.poolHp) || 0,
+      poolMax: Number(o.boss.poolMax) || 1,
+      ...(o.boss.risk && typeof o.boss.risk === 'object' ? { risk: o.boss.risk } : {}),
+    } : null,
     // the content set the battle runs on and the art it was drawn with (header): not read by the sim
     ...(isContentHash(o.cs) ? { cs: o.cs } : {}),
     ...(isContentHash(o.vs) ? { vs: o.vs } : {}),
@@ -238,9 +242,17 @@ export class LocalBossPool {
     if (Number.isFinite(g) && g > this.degenGate) this.degenGate = Math.floor(g);
   }
 
+  /** Minimum HP this field may display or drain the pool to locally (server gate/hold or own Degenbrecher). */
+  _floor() {
+    const rf = Number(this.risk?.floor);
+    return Math.max(Number.isFinite(rf) && rf > 0 ? rf : 0, this.localHold ? 1 : 0);
+  }
+
   get hp() {
-    if (this.replica) return this.serverHp < BOSS_POOL_MIN_HP ? 0 : this.serverHp;
-    const h = this.serverHp - Math.max(0, this.cum - this.acked);
+    if (this.serverHp < BOSS_POOL_MIN_HP) return 0;
+    if (this.replica) return this.serverHp;
+    const floor = Math.min(this.serverHp, this._floor());
+    const h = Math.max(floor, this.serverHp - Math.max(0, this.cum - this.acked));
     return h < BOSS_POOL_MIN_HP ? 0 : h;
   }
 
@@ -256,10 +268,9 @@ export class LocalBossPool {
     let a = Number(amount);
     const left = this.hp;
     if (!Number.isFinite(a) || a <= 0 || left <= 0) return 0;
-    if (this.risk) {
-      // the server's gate / hold (and this field's own hold) before the server has heard of this damage
-      if (this.risk.inv) return 0;
-      const floor = Math.max(Number(this.risk.floor) || 0, this.localHold ? 1 : 0);
+    if (this.risk?.inv) return 0;
+    const floor = this._floor();
+    if (floor > 0) {
       a = Math.min(a, left - floor);
       if (!(a > 0)) return 0;
     }

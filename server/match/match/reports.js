@@ -33,16 +33,17 @@ export class MatchReports {
     if (Number.isInteger(msg.resolved)) p.resolved = Math.max(0, Math.min(1e5, msg.resolved));
     f.lastProgressAt = this.sched.now();
     if (f.kind === 'boss' || f.kind === 'hidden') {
+      if (this.bossPool && this.bossPool.risk && typeof msg.hold === 'boolean') this.bossPool.setHold(f.fieldId, msg.hold);
       this._creditBoss(f, msg.bossDmg, msg.by);
-      // SPA-CC boss-pool Risk tags (server/sim/bossRisk.js): Arts / Physical damage, United 2's hold
+      // SPA-CC boss-pool Risk tags (server/sim/bossRisk.js): Arts / Physical damage (capped by f.bossAcked) and Delegation sync
       if (this.bossPool && this.bossPool.risk) {
         if (msg.bossArts != null || msg.bossPhys != null) this.bossPool.noteTyped(f.fieldId, Math.min(Number(msg.bossArts) || 0, f.bossAcked), Math.min(Number(msg.bossPhys) || 0, f.bossAcked));
-        if (typeof msg.hold === 'boolean') this.bossPool.setHold(f.fieldId, msg.hold);
         // Delegation: the field's damage to its Degenbrecher, for the other fields' copies (the linked HP bar)
         if (Number.isFinite(msg.degen) || Number.isFinite(msg.degenGate)) this.bossPool.noteDegen(f.fieldId, msg.degen, msg.degenGate);
       }
       this._creditLp(f, msg.leaks, true);
       this._noteLeaksBy(f, msg.leaksBy);
+      this._reconcileHeldBossResults();
       this._checkFinalEnd();
       this._broadcastPool(false);
       // 4 Hz per field: b.pool carries the exact pool / team LP; m.public (boss HP, LP, progress) follows at ~1 Hz
@@ -93,6 +94,15 @@ export class MatchReports {
       // the pair's fight (and, with every field done, end the Final Assault as a defeat). The field is handed to the
       // partner's replica or the server instead, and the sender never reports it again.
       if (!this._finalEnding && !(pool && pool.hp <= 0)) {
+        if (pool && pool.risk && (pool.risk.inv || pool.risk.floor > 0)) {
+          // A held or locked pool (ccDelegation United 2 floor, ccLockout gate/invulnerability) is not waiting on the
+          // BOSS_MIN_CLEAR_GS budget: parking a premature 'cleared' result in f.heldResult would freeze the field (and
+          // any United 2 hold it owns) until overtime drains team LP to 0.
+          this.log.info?.(`[match ${this.roomCode}] ${f.fieldId}: ${result.reason} result from ${ps.playerId} while pool is blocked (hp=${Math.round(pool.hp)}, floor=${pool.risk.floor}, inv=${pool.risk.inv}) — handed over`);
+          this._bossHandover(f, 'pool-held', { demote: true });
+          this._broadcastPool(true);
+          return OK;
+        }
         // 'cleared' while the budget still holds part of the client's cumulative report back: when that report covers
         // what the pool holds, the client emptied the pool as it saw it, only faster than BOSS_MIN_CLEAR_GS lets the
         // server credit (999-layer boards kill a 绝境 leader in 2–4 game s; official "boss一秒死", DESIGN §20.10). The
