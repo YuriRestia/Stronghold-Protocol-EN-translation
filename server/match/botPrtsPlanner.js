@@ -19,6 +19,7 @@ import { createRng, deriveSeed } from '../sim/rng.js';
 import { buildNormalWave } from './waves.js';
 import { prtsLossExempt, prtsOperatorsLost } from './botPrtsKnockouts.js';
 import { prtsNoteBattleGains } from './botPrtsTraits.js';
+import { battleStackRoomWorthFarming, evaluateEndStateProjection } from './botPrtsValue.js';
 import {
   fundsReserveOf,
   gdOf,
@@ -286,7 +287,6 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
   const visiActive = !!sps.bonds?.[VISI_BOND]?.active;
   const miraActive = !!sps.bonds?.[MIRA_BOND]?.active;
   const invL = sps.layers?.[INVESTOR_BOND] || 0;
-  const visiL = sps.layers?.[VISI_BOND] || 0;
   const wantSwireBank = sm.round <= 11
     && (opp.hasInvest || !isBondBlockedSimple(sm, gd, 'yanShip'))
     && swire304Count < 4;
@@ -306,7 +306,8 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
     const base = gd.baseIdOf(slot.id);
     // row 6e: a pair held for a higher shop level is no merge buy (prtsHoldMerge)
     const merges = prtsMergesNow(sm, sps, slot.id);
-    const isExtra501 = base === EXECUTOR_ALTER_BASE && opp.hasVisi && visiL < 150 && (ex501Count < 2 || merges);
+    const visiFarm = battleStackRoomWorthFarming(sm, sps, gd, VISI_BOND);
+    const isExtra501 = base === EXECUTOR_ALTER_BASE && opp.hasVisi && visiFarm.worth && (ex501Count < 2 || merges);
     const isSwireExtra = base === SWIRE_ALTER_BASE && wantSwireBank;
     if (ownedBases.has(base) && !merges && !isExtra501 && !isSwireExtra) return;
     const price = sps.priceOf(slot);
@@ -326,13 +327,13 @@ function buyFlexibleEngineBridge(sm, sps, reserve, { aggressive = false } = {}) 
     if (opp.hasInvest && investActive && invL < 100 && base === MOUNTAIN_BASE) sc += 130;
     if (base === ASTGENNE_BASE && wantAstgenne) sc += 132;
     if (base === DUSK_BASE && wantDusk) sc += 122;
-    if (opp.hasVisi && visiL < 150 && base === EXECUTOR_ALTER_BASE && (!ownedBases.has(base) || isExtra501)) {
-      sc += ex501Count === 0 ? 135 : 110;
+    if (opp.hasVisi && visiFarm.worth && base === EXECUTOR_ALTER_BASE && (!ownedBases.has(base) || isExtra501)) {
+      sc += ex501Count === 0 ? (visiFarm.urgent ? 135 : 95) : (visiFarm.urgent ? 110 : 80);
     }
-    if (opp.hasVisi && visiL < 150 && base === CIVILIGHT_BASE && ex501Count >= 1 && !ownedBases.has(base)) {
-      sc += 115;
+    if (opp.hasVisi && visiFarm.worth && base === CIVILIGHT_BASE && ex501Count >= 1 && !ownedBases.has(base)) {
+      sc += visiFarm.urgent ? 115 : 85;
     }
-    if (opp.hasVisi && visiL < 150 && base === INES_BASE && !ownedBases.has(base)) sc += 110;
+    if (opp.hasVisi && visiFarm.urgent && base === INES_BASE && !ownedBases.has(base)) sc += 110;
     if (base === SARIA_BASE && hasPrinter && !ownedBases.has(base) && sm.round >= 7) sc += 105;
     if (opp.hasVisi && bonds.includes(VISI_BOND) && !visiActive) sc += 95;
     if (opp.hasMira && bonds.includes(MIRA_BOND) && !miraActive && sm.round >= 6) sc += 80;
@@ -799,10 +800,15 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     const swireTotal = swireNormal + swireGolden;
     const yanOrArcAct = !!sps.bonds?.yanShip?.active || !!sps.bonds?.arcaneShip?.active;
     const skillOrArcAct = !!sps.bonds?.skillfulShip?.active || !!sps.bonds?.arcaneShip?.active;
+    const visiFarmLeaf = battleStackRoomWorthFarming(sm, sps, gd, VISI_BOND);
+    const endProj = evaluateEndStateProjection(sm, sps, gd);
     let farmRigBonus = 0;
-    if (visiL < 150) {
+    if (visiFarmLeaf.urgent) {
       farmRigBonus += Math.min(2, exDeployed) * 45;
       if (civPairsEx) farmRigBonus += 35;
+    } else if (visiFarmLeaf.worth) {
+      farmRigBonus += Math.min(2, exDeployed) * 28;
+      if (civPairsEx) farmRigBonus += 25;
     }
     if (mtnDeployed && invTier >= 1 && invL < 100) farmRigBonus += 45;
     if (sm.round >= 8 && (invTier >= 1 || visiActive || swireTotal >= 2)) {
@@ -810,7 +816,9 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
       if (astgenneDeployed && skillOrArcAct) farmRigBonus += 35;
     }
     if (sariaPairsPrinter) farmRigBonus += 35;
-    if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 35;
+    if (lv >= 6 && (invL >= 100 || visiL >= 150)) farmRigBonus += 75;
+    else if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 45;
+    const projLift = Math.min(420, Math.round(endProj.uncappedConverterLift * 0.25));
     const roundScale = sm.round <= 6 ? 0.35 : sm.round === 7 ? 0.60 : 1.0;
     const hasAnyLitEngine = invTier >= 1 || !!visiActive || !!miraActive;
     const scaledFarmRig = hasAnyLitEngine ? farmRigBonus : Math.round(farmRigBonus * 0.5);
@@ -828,7 +836,9 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
       : (hasAnyLitEngine ? Math.min(45, (sps.stats?.refreshes || 0) * 1.0) : 0);
     engineEdgeScore = Math.round((invProg + visiProg + miraProg + scaledFarmRig) * roundScale)
       + swireBankBonus
-      + velBonus;
+      + velBonus
+      + projLift
+      - endProj.deadlockPenalty;
   }
   const engineProgress = invCnt + visiCnt + miraCnt
     + (invTier >= 1 ? 3 : 0) + visiActive * 2 + miraActive * 2
@@ -1015,8 +1025,8 @@ function combatTerm(order, sim, { layer, lpPenalty, deployCap }) {
 
 function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, visiL = 0, invL = 0, order = 'losses', deployCap = 0 } = {}) {
   const farmBoost = isHyperBattery
-    ? ((visiL < 150 ? (sim.layerGains?.[VISI_BOND] || 0) : 0)
-      + (invL < 100 ? (sim.layerGains?.[INVESTOR_BOND] || 0) : 0)) * 2.5
+    ? ((visiL < 850 ? (sim.layerGains?.[VISI_BOND] || 0) * (visiL < 150 ? 2.5 : 1.2) : 0)
+      + (invL < 100 ? (sim.layerGains?.[INVESTOR_BOND] || 0) * 2.5 : 0))
     : 0;
   const r1Combat = combatTerm(order, sim, { layer: R1_LAYER_WEIGHT, lpPenalty, deployCap }) + farmBoost;
   if (!r2.hasR2) return f.econScore + r1Combat;

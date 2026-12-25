@@ -58,6 +58,7 @@ import {
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
   canUseItemPiece,
+  equipLooseMorphForHandRoom,
   equipPrtsItemsFull,
   readItemResults,
   scoreCombatShopItem,
@@ -3693,6 +3694,8 @@ export function makePrtsHandRoom(m, ps, ctx = buildContext(m, ps), chosenUids = 
     if (freeSlot(ps.hand) >= 0) return true;
     if (ps.hand.some((p) => p?.kind === 'item')) {
       equipPrtsItemsFull(m, ps);
+      if (freeSlot(ps.hand) >= 0) return true;
+      equipLooseMorphForHandRoom(m, ps);
       if (freeSlot(ps.hand) >= 0) return true;
     }
   }

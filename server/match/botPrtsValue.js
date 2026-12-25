@@ -556,3 +556,109 @@ export function marginalCopierGainOverMatch(m, ps, gd, converterPiece, boardPiec
   }
   return total;
 }
+
+/**
+ * Dynamic farming check for battle-stack bonds (e.g. Foresight):
+ * replaces literal `visiL < 150` cutoffs with room-and-battles-left arithmetic.
+ * Returns `urgent: true` below the bond's top milestone, and `worth: true` while battles remain
+ * and at least 150L of headroom exists under BOND_LAYER_CAP (999).
+ */
+export function battleStackRoomWorthFarming(m, ps, gd, bondId) {
+  const battlesLeft = Math.max(0, (gd?.bossRound ?? 14) - (m?.round ?? 0));
+  if (battlesLeft <= 0 || !isBondActivatable(m, gd, ps, bondId)) {
+    return { urgent: false, worth: false, room: 0, battlesLeft: 0, topMilestone: 150 };
+  }
+  const bondRec = typeof gd?.bond === 'function' ? gd.bond(bondId) : gd?.bonds?.[bondId];
+  const ms = Array.isArray(bondRec?.layerMilestones) ? bondRec.layerMilestones : [];
+  const topMilestone = ms.reduce((mx, x) => Math.max(mx, Number(x?.layer ?? 0) || 0), 0) || 150;
+  const cur = ps?.layers?.[bondId] || 0;
+  const room = Math.max(0, BOND_LAYER_CAP - cur);
+  const urgent = cur < topMilestone;
+  const worth = urgent || (room >= 150 && battlesLeft >= 1);
+  return { urgent, worth, room, battlesLeft, topMilestone };
+}
+
+/**
+ * End-of-match capped active-stack projection (Stages B & D):
+ * projects planned alliances forward over remaining preps/battles, strictly capping each at 999L
+ * (overflow = 0, unplanned alliances = 0), computing uncapped converter lift and hand-deadlock penalty.
+ */
+export function evaluateEndStateProjection(m, ps, gd) {
+  const endPlan = planEndBonds(m, ps, gd);
+  const rem = roundsRemaining(m, gd);
+  const battlesLeft = Math.max(0, (gd?.bossRound ?? 14) - (m?.round ?? 0));
+  const estSpend = Math.max(36, ps?.round?.spent || 0);
+  const estObtains = Math.max(18, ps?.round?.gainedChess || 0);
+
+  const owned = (ps?.allChess?.() || []).filter((p) => p?.kind === 'chess');
+  const board = ps?.board ? [...ps.board.values()].filter((p) => p?.kind === 'chess') : [];
+  let copiers = 0;
+  let hasBattleDoubler = false;
+  for (const p of owned) {
+    const rec = gd.chess(p.id);
+    if (!rec) continue;
+    const tag = classifyEngineRole(gd, rec);
+    if (tag.isCopyPrepFin) copiers++;
+    if (tag.isBattleStackDoubler) hasBattleDoubler = true;
+  }
+  const copierMul = 1 + Math.min(2, copiers) * 0.7;
+
+  let projectedActiveLayers = 0;
+  let uncappedConverterLift = 0;
+  for (const bId of endPlan.plannedBonds) {
+    const cur = ps?.layers?.[bId] || 0;
+    const room = Math.max(0, BOND_LAYER_CAP - cur);
+    let convGain = 0;
+    let battleGain = 0;
+    if (room > 0) {
+      for (const p of owned) {
+        const rec = gd.chess(p.id);
+        if (!rec) continue;
+        const tag = classifyEngineRole(gd, rec);
+        if (tag.isConverter && converterTargetBonds(gd, rec).includes(bId)) {
+          const goldMul = gd.isGolden(p.id) ? 1.5 : 1.0;
+          for (const t of traitsOf(gd, rec)) {
+            if (t.event !== 'prepEnd' || t.kind !== 'stacks') continue;
+            if (t.counter === 'spent') {
+              convGain += Math.floor(estSpend / Math.max(1, t.per || 3)) * (t.rate || 0) * goldMul;
+            } else if (t.counter === 'obtained') {
+              convGain += estObtains * (t.rate || 0) * goldMul;
+            }
+          }
+        }
+      }
+      convGain *= rem * copierMul;
+
+      if (battlesLeft > 0) {
+        for (const bp of board) {
+          const rec = gd.chess(bp.id);
+          if (!rec) continue;
+          const tag = classifyEngineRole(gd, rec);
+          if (tag.isInBattle && tag.targetEngineBonds?.includes(bId)) {
+            const perBattle = gd.isGolden(bp.id) ? 30 : 18;
+            battleGain += perBattle * battlesLeft * (hasBattleDoubler ? 1.8 : 1.0);
+          }
+        }
+      }
+    }
+    const cappedConvAdd = Math.min(room, Math.round(convGain));
+    const cappedTotalAdd = Math.min(room, Math.round(convGain + battleGain));
+    projectedActiveLayers += Math.min(BOND_LAYER_CAP, cur + cappedTotalAdd);
+    uncappedConverterLift += cappedConvAdd;
+  }
+
+  const freeHand = (ps?.hand || []).filter((x) => !x).length;
+  const keepsLeftover = Array.isArray(gd?.leftoverKeptBands) && gd.leftoverKeptBands.includes(ps?.bandId);
+  const deadlockPenalty = (!keepsLeftover && freeHand === 0 && (ps?.funds || 0) >= 2)
+    ? Math.min(450, (ps?.funds || 0) * 18)
+    : 0;
+
+  return {
+    projectedActiveLayers,
+    uncappedConverterLift,
+    deadlockPenalty,
+    endPlan,
+    rem,
+    battlesLeft,
+  };
+}

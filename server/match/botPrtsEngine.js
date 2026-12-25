@@ -5,7 +5,7 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
-import { isMeaningfulDeckBond, isRedundantConverter } from './botPrtsValue.js';
+import { battleStackRoomWorthFarming, isMeaningfulDeckBond, isRedundantConverter } from './botPrtsValue.js';
 import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
@@ -1272,15 +1272,15 @@ export function* naturalInfiniteSteps(m, ps, {
         if (ps.completesChessMerge?.(slot.id) && isHarmfulSupportMerge(m, ps, gd, slot.id)) return;
         const merges = !!ps.completesChessMerge?.(slot.id);
         const roleTag = classifyEngineRole(gd, rec);
-        const needVisiFarm = !isBossRound && !isBondBlocked(m, gd, 'visiShip') && visiL < 150;
+        const visiFarm = battleStackRoomWorthFarming(m, ps, gd, 'visiShip');
         const hasGoldEx501 = goldenBases.has(EXECUTOR_ALTER_BASE);
         const wantsEx501 = !isBossRound && base === EXECUTOR_ALTER_BASE
-          && ((needVisiFarm && (ex501Count < 2 || merges))
+          && ((visiFarm.worth && (ex501Count < 2 || merges))
             || (!isBondBlocked(m, gd, 'visiShip') && visiL < 700 && merges));
         const wantsCiv = !isBossRound && base === CIVILIGHT_BASE
           && !isBondBlocked(m, gd, 'visiShip')
-          && (needVisiFarm
-            ? (ex501Count >= 1 || hasInBattleEngineStacker || (visiActive && visiL < 150))
+          && (visiFarm.worth
+            ? (ex501Count >= 1 || hasInBattleEngineStacker || (visiActive && visiFarm.worth))
             : (visiL < 700 && (hasGoldEx501 || ex501Count >= 2)))
           && !ownedBases.has(base);
         const wantsSaria = base === SARIA_BASE

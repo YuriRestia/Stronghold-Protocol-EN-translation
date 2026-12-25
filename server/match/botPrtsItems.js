@@ -1480,8 +1480,22 @@ export function useImmediateConsumables(m, ps, { takeOffers = null } = {}) {
         noteItemHeld(m, ps, item);
         continue;
       }
-      const cands = legalCarriersFor(m, ps, rec, false);
-      target = cands.find((p) => hasFreeEquipSlot(m, ps, p, rec)) || null;
+      // Prefer carriers whose active or >= 60L activatable alliances have room under BOND_LAYER_CAP (avoids overflowing 999L bonds).
+      const bondRoomOf = (piece) => {
+        const pBonds = pieceBonds(gd, piece, m.rules);
+        let room = 0;
+        for (const bId of pBonds) {
+          if (!isBondActivatable(m, gd, ps, bId)) continue;
+          const curL = ps.layers?.[bId] || 0;
+          if (!ps.bonds?.[bId]?.active && curL < 60) continue;
+          room += Math.max(0, BOND_LAYER_CAP - curL);
+        }
+        return room;
+      };
+      const cands = legalCarriersFor(m, ps, rec, false)
+        .filter((p) => hasFreeEquipSlot(m, ps, p, rec))
+        .sort((a, b) => bondRoomOf(b) - bondRoomOf(a) || a.uid - b.uid);
+      target = cands[0] || null;
     } else if (key === 'use_equip_reward_char_chess_bond_layer') {
       target = pickIdTagCarrier(m, ps, rec, focus, seconds);
     } else if (key === 'use_equip_reward_char_chess_with_same_bond') {
@@ -2081,7 +2095,8 @@ function equipDoctorsProjection(m, ps) {
   const keepConvBonus = !noLaterRound(m, gd);
   const engineBonus = (baseId, rec) => {
     if (!keepConvBonus) return 0;
-    if (PROJECTION_ENGINE_BASES.has(baseId) || hasUncappedConverter(m, ps, gd, rec)) return 20;
+    if (hasUncappedConverter(m, ps, gd, rec)) return 65;
+    if (PROJECTION_ENGINE_BASES.has(baseId)) return 20;
     return 0;
   };
   for (const item of [...ps.hand, ...(ps.temp || [])]) {
@@ -2577,6 +2592,46 @@ export function equipPrtsItemsFull(m, ps) {
   equipHyperFarmingItems(m, ps);
   equipDamaztiBridges(m, ps);
   equipRemainingPrtsItems(m, ps);
+}
+
+/**
+ * Equip one loose `canGiveBond` morph item (e.g. Damazti Isomorph) onto a deployed board carry
+ * to relieve a full 10/10 hand without selling any operator (breaks 85cc8284 R12 hand deadlocks).
+ */
+export function equipLooseMorphForHandRoom(m, ps) {
+  const gd = gdOf(m, ps);
+  if (!ps || freeSlot(ps.hand) >= 0) return false;
+  const looseMorph = (ps.hand || []).find((it) => it?.kind === 'item' && gd.item(it.id)?.canGiveBond);
+  if (!looseMorph) return false;
+  const rec = gd.item(looseMorph.id);
+  const forbidsDiy = itemForbidsDiy(rec);
+
+  const cands = [...ps.board.values()]
+    .filter((p) => (
+      p?.kind === 'chess'
+      && !(forbidsDiy && chessIsDiy(gd.chess(p.id)))
+      && !(p.items || []).some((it) => gd.item(it.id)?.canGiveBond)
+      && hasFreeEquipSlot(m, ps, p, rec)
+    ))
+    .sort((a, b) => {
+      const embRank = (p) => {
+        const native = new Set(gd.chess(p.id)?.bonds || []);
+        const emb = (p.items || []).map((it) => gd.item(it.id)?.giveBondId)
+          .find((bId) => bId && !native.has(bId) && isBondActivatable(m, gd, ps, bId));
+        if (!emb) return 0;
+        const l = ps.layers?.[emb] || 0;
+        if (ps.bonds?.[emb]?.active) return 1000 + l;
+        return l >= 60 ? 500 + l : 100 + l;
+      };
+      const ea = embRank(a);
+      const eb = embRank(b);
+      if (eb !== ea) return eb - ea;
+      const ga = gd.isGolden(a.id) ? 1 : 0;
+      const gb = gd.isGolden(b.id) ? 1 : 0;
+      return gb - ga || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1) || a.uid - b.uid;
+    });
+  if (!cands[0]) return false;
+  return tryAction(() => ps.equip(looseMorph.uid, cands[0].uid)) && freeSlot(ps.hand) >= 0;
 }
 
 export function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = faRehearsalTicks(m) * TICK) {
