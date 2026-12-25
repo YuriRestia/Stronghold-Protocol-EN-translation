@@ -8,7 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeMatch } from './harness.js';
 import { bossPoolHp } from '../../server/match/finalAssault.js';
+import { createBotBossRun } from '../../server/match/botBattleRun.js';
+import { getDefaultSource } from '../../server/sim/simdata.js';
 import { CC } from '../../shared/ruleData.js';
+import { PHASE } from '../../shared/constants.js';
 
 const tier1 = (gd) => gd.visibleChess.find((id) => gd.tierOf(id) === 1 && !gd.chess(id).isGolden);
 
@@ -460,5 +463,124 @@ test('ccFamiglia Cleaner in solo: CC.silencers.soloCount (2) Silencers', () => {
     const [b] = h.m.riskBounties(h.ps('p_0'));
     assert.equal(b.card.enemyKey, CC.silencers.key);
     assert.equal(b.card.count, 2);
+  } finally { h.m.dispose(); }
+});
+
+test('ccDelegation United 2 (#112): progress applies hold before damage, blocked cleared results hand over instead of deadlocking in heldResult, and match finishes once holds release', () => {
+  const h = makeMatch({
+    mode: 'coop', difficulty: 'HARD', humans: 4, bots: 0, seed: 42, fake: true, clientCombat: true, clients: false, instant: false,
+    lobbyRules: { ccDelegation: 2 },
+    script: (b) => (b.kind === 'boss' ? { bossDps: 0 } : { duration: 2 }),
+  }).start();
+  try {
+    const m = h.m;
+    h.autoHumans();
+    h.drive(() => m.phase === PHASE.FINAL_ASSAULT);
+    const [f1, f2] = m.fields;
+    const max = m.bossPool.maxHp;
+    assert.ok(f1.spec.boss?.risk && f2.spec.boss?.risk, 'b.start carries initial risk view');
+
+    h.sched.advance(6000);
+    // Damage + hold: true in the same b.progress must clamp at 1 HP instead of emptying the pool
+    m.handle(f1.authority, { t: 'b.progress', battleId: f1.battleId, gt: 6, killed: 0, total: 10, bossDmg: max, by: { [f1.players[0]]: max }, bossArts: 0, bossPhys: max, hold: true });
+    m.handle(f2.authority, { t: 'b.progress', battleId: f2.battleId, gt: 6, killed: 0, total: 10, bossDmg: 100, by: { [f2.players[0]]: 100 }, bossArts: 0, bossPhys: 100, hold: true });
+    assert.equal(m.bossPool.hp, 1);
+    assert.deepEqual([...m.bossPool.risk.holds].sort(), ['b1', 'b2']);
+
+    const mkCleared = (f, dmg) => ({
+      reason: 'cleared', time: 6.1, killed: 0, total: 10, errors: 0,
+      perPlayer: Object.fromEntries(f.players.map((pid, i) => [pid, {
+        killed: 0, total: i ? 0 : 10, leaked: [], perfect: true, layerGains: {}, coins: 0,
+        damageDealt: i ? 0 : dmg, bossDamage: i ? 0 : dmg, healingDone: 0, deaths: 0, unitsEnd: [], unitStats: [],
+      }])),
+    });
+    const old1 = f1.authority, old2 = f2.authority;
+    m.handle(old1, { t: 'b.result', battleId: f1.battleId, result: mkCleared(f1, max) });
+    m.handle(old2, { t: 'b.result', battleId: f2.battleId, result: mkCleared(f2, 100) });
+    assert.equal(f1.heldResult, null, 'f1 not frozen in heldResult while hold/floor blocks pool');
+    assert.equal(f2.heldResult, null, 'f2 not frozen in heldResult while hold/floor blocks pool');
+    assert.equal(m.verifyStats.rejected, 0);
+    assert.notEqual(f1.authority, old1);
+    assert.notEqual(f2.authority, old2);
+
+    // New authorities report hold: false + finishing hit
+    m.handle(f1.authority, { t: 'b.progress', battleId: f1.battleId, gt: 7, killed: 0, total: 10, bossDmg: max, by: { [f1.players[0]]: max }, bossArts: 0, bossPhys: max, hold: false });
+    m.handle(f2.authority, { t: 'b.progress', battleId: f2.battleId, gt: 7, killed: 0, total: 10, bossDmg: 200, by: { [f2.players[0]]: 200 }, bossArts: 0, bossPhys: 200, hold: false });
+    assert.equal(m.bossPool.hp, 0);
+    assert.equal(m._finalEnding, 'cleared');
+    const end = h.runToEnd();
+    assert.equal(end.victory, true);
+  } finally { h.m.dispose(); }
+});
+
+test('ccDelegation United 2 (#112): _reconcileHeldBossResults clears held field owning hold and finishes 1 HP once all holds release', () => {
+  const h = makeMatch({
+    mode: 'coop', difficulty: 'HARD', humans: 4, bots: 0, seed: 42, fake: true, clientCombat: true, clients: false, instant: false,
+    lobbyRules: { ccDelegation: 2 },
+    script: (b) => (b.kind === 'boss' ? { bossDps: 0 } : { duration: 2 }),
+  }).start();
+  try {
+    const m = h.m;
+    h.autoHumans();
+    h.drive(() => m.phase === PHASE.FINAL_ASSAULT);
+    const [f1, f2] = m.fields;
+    const max = m.bossPool.maxHp;
+
+    // f1 reports a full-pool clear at t = 1 s (no hold yet) → enters f1.heldResult waiting on the 5 s plausibility budget
+    h.sched.advance(1000);
+    m.handle(f1.authority, { t: 'b.progress', battleId: f1.battleId, gt: 1, killed: 0, total: 10, bossDmg: max, by: { [f1.players[0]]: max }, bossArts: 0, bossPhys: max, hold: false });
+    m.handle(f1.authority, { t: 'b.result', battleId: f1.battleId, result: {
+      reason: 'cleared', time: 1.1, killed: 0, total: 10, errors: 0,
+      perPlayer: Object.fromEntries(f1.players.map((pid, i) => [pid, {
+        killed: 0, total: i ? 0 : 10, leaked: [], perfect: true, layerGains: {}, coins: 0,
+        damageDealt: i ? 0 : max, bossDamage: i ? 0 : max, healingDone: 0, deaths: 0, unitsEnd: [], unitStats: [],
+      }])),
+    } });
+    assert.ok(f1.heldResult, 'f1 legitimately held on budget while unblocked');
+
+    // f2 then raises hold: true before the budget releases f1; after budget covers max, pool stops at 1 HP
+    h.sched.advance(500);
+    m.handle(f2.authority, { t: 'b.progress', battleId: f2.battleId, gt: 1.5, killed: 0, total: 10, bossDmg: 0, bossArts: 0, bossPhys: 0, hold: true });
+    h.sched.advance(5000);
+    assert.equal(m.bossPool.hp, 1, 'clamped at 1 HP while f2 holds');
+    assert.equal(m._finalEnding, null);
+
+    // Defensive check: a held field that also owns a hold is handed over cleanly
+    const old1 = f1.authority;
+    m.bossPool.setHold(f1.fieldId, true);
+    m._reconcileHeldBossResults();
+    assert.equal(f1.heldResult, null, 'held field owning a hold is released and handed over');
+    assert.notEqual(f1.authority, old1);
+
+    // Re-set a non-holding heldResult on f1 after clearing f1's hold, then release f2's hold with 0 additional damage
+    m.bossPool.setHold(f1.fieldId, false);
+    f1.heldResult = { reason: 'cleared', time: 6.5, killed: 0, total: 10, errors: 0, perPlayer: {} };
+    m.handle(f2.authority, { t: 'b.progress', battleId: f2.battleId, gt: 7, killed: 0, total: 10, bossDmg: 0, bossArts: 0, bossPhys: 0, hold: false });
+    assert.equal(m.bossPool.hp, 0, 'releasing the last hold finishes the remaining 1 HP');
+    assert.equal(m._finalEnding, 'cleared');
+  } finally { h.m.dispose(); }
+});
+
+test('ccDelegation United 3 (#112): createBotBossRun progress carries risk fields (bossArts, bossPhys, hold, degen, degenGate)', () => {
+  const h = makeMatch({
+    mode: 'solo', difficulty: 'FUNNY', humans: 1, seed: 3, captureFrames: false, clientCombat: true,
+    lobbyRules: { ccDelegation: 3 },
+  });
+  try {
+    h.autoHumans();
+    h.m.start();
+    h.toPrep(1);
+    h.ps('p_0').lp = 300;
+    h.drive(() => h.ended != null || h.m.phase === PHASE.FINAL_ASSAULT, { maxSteps: 8e6 });
+    assert.equal(h.m.phase, PHASE.FINAL_ASSAULT);
+    const f = h.m.fields[0];
+    const run = createBotBossRun(f.spec, { ds: getDefaultSource(), battleId: f.battleId });
+    run.stepTo(0.2);
+    const prog = run.progress();
+    assert.equal(typeof prog.bossArts, 'number');
+    assert.equal(typeof prog.bossPhys, 'number');
+    assert.equal(prog.hold, true, 'United 2/3 hold reported as soon as Degenbrecher spawns');
+    assert.equal(typeof prog.degen, 'number');
+    assert.equal(prog.degenGate, 0);
   } finally { h.m.dispose(); }
 });

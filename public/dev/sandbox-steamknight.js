@@ -230,7 +230,7 @@ const lowest = (k) => (FORCE_FIELDS.has(k) ? -1 : 0);
 function tuneStyle() {
   if (document.getElementById('sk-tune-style')) return;
   const css = `
-.sb.sk-tune { left: auto; right: 12px; top: 12px; width: min(1040px, calc(100vw - 340px)); height: calc(100vh - 24px); max-height: none; z-index: 8; overflow: hidden; }
+.sb.sk-tune { position: fixed; left: auto; right: 12px; top: 12px; width: min(1040px, calc(100vw - 340px)); height: calc(100vh - 24px); max-height: none; z-index: 8; overflow: hidden; }
 .sb.sk-tune[hidden] { display: none; }
 .sk-tune .sk-tune__body { grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; box-sizing: border-box; }
 .sk-tune .sk-tune__head { flex-wrap: wrap; }
