@@ -5,6 +5,7 @@ import { Match } from '../../server/match/Match.js';
 import { VirtualScheduler } from '../../server/match/scheduler.js';
 import { getData } from '../../server/data.js';
 import { profileFromData } from '../../server/match/botStrategies.js';
+import { PRTS_ECONOMY } from '../../server/match/botPrts.js';
 import { buildEvoProfileDef } from '../../server/match/botTacticsV2.js';
 import { createGbdtModel, gbdtPredict, trainGbdtTrees } from '../../server/match/ml/gbdt.js';
 import { STATE_FEATURE_DIM, extractLiveStateFeatures } from '../../server/match/ml/stateFeatures.js';
@@ -85,4 +86,27 @@ test('stateFeatures & vstate-shop: non-mutating deltas and full solo:FUNNY match
   assert.ok(summary, 'match completed');
   assert.equal(m.errors.length, 0, 'zero match errors');
   m.dispose();
+});
+
+test('prts CPU-budget params: PRTS_ECONOMY defaults unchanged and prts-noplan profile loads cleanly', () => {
+  assert.equal(PRTS_ECONOMY.params.usePlanner.default, true);
+  assert.equal(PRTS_ECONOMY.params.plannerR2.default, true);
+  assert.equal(PRTS_ECONOMY.params.plannerAlts.default, 6);
+  assert.equal(PRTS_ECONOMY.params.useLastPrepSearch.default, true);
+
+  const prof = profileFromData({
+    id: 'prts-noplan',
+    base: 'none',
+    maxRefreshes: 24,
+    tactics: [
+      'prts-draft',
+      'prts-diy-t6',
+      { tactic: 'prts-economy', params: { usePlanner: false, useLastPrepSearch: false } },
+      { tactic: 'prts-items', params: { useLastPrepSearch: false } },
+      { tactic: 'prts-placement', params: { useLastPrepSearch: false } },
+    ],
+  });
+  assert.equal(prof.id, 'prts-noplan');
+  assert.equal(typeof prof.prepBegin, 'function');
+  assert.equal(typeof prof.prepEnd, 'function');
 });

@@ -492,6 +492,10 @@ export const PRTS_ECONOMY = defineTactic({
   params: {
     foresight: { type: 'bool', default: true },
     stance: { type: 'choice', choices: ['auto', 'anchor', 'hyper', 'support'], default: 'auto' },
+    usePlanner: { type: 'bool', default: true },
+    plannerR2: { type: 'bool', default: true },
+    plannerAlts: { type: 'int', min: 0, max: 6, default: 6 },
+    useLastPrepSearch: { type: 'bool', default: true },
   },
   at: {
     prepPreamble(ctx) {
@@ -607,6 +611,7 @@ export const PRTS_ECONOMY = defineTactic({
 
 /** True when the current seat is a Hyper battery on the match's final prep (Spec v2 Step 1). */
 function isHyperLastPrepCtx(ctx) {
+  if (ctx.params?.useLastPrepSearch === false) return false;
   const { match: m, player: ps } = ctx;
   const gd = gdOf(m, ps);
   return isLastPrep(m, gd)
@@ -670,8 +675,14 @@ function* prtsMainPassSteps(ctx, opts) {
   }
 
   let why = !m.wave ? 'no wave' : (m.round < MIN_PLAN_ROUND ? 'r<6' : (m.round >= gd.bossRound ? 'boss round' : 'planner skipped'));
-  if (m.wave && m.round >= MIN_PLAN_ROUND && m.round < gd.bossRound && !m._botPrtsPlanning) {
-    const planned = planPrtsPrep(m, ps, { role, useForesight, maxRefreshes });
+  if (ctx.params?.usePlanner !== false && m.wave && m.round >= MIN_PLAN_ROUND && m.round < gd.bossRound && !m._botPrtsPlanning) {
+    const planned = planPrtsPrep(m, ps, {
+      role,
+      useForesight,
+      maxRefreshes,
+      plannerR2: ctx.params?.plannerR2 !== false,
+      maxAlts: ctx.params?.plannerAlts ?? 6,
+    });
     if (planned) tracePlannerOutcome(m, ps, role, reserve, planned);
     tracePlanChoice(m, ps, planned);
     why = planned ? planned.bestId : 'no plan';
@@ -692,6 +703,9 @@ function* prtsMainPassSteps(ctx, opts) {
 export const PRTS_ITEMS = defineTactic({
   id: 'prts-items',
   describe: 'PRTS item assignment: consumables, Damazti Isomorph bridges, Doctor Projection and every carrier',
+  params: {
+    useLastPrepSearch: { type: 'bool', default: true },
+  },
   at: {
     equipItems(ctx) {
       if (isHyperLastPrepCtx(ctx)) {
@@ -753,6 +767,9 @@ function emitArrangeTrace(m, ps, path) {
 export const PRTS_PLACEMENT = defineTactic({
   id: 'prts-placement',
   describe: 'PRTS arrangement on every board (boss, sustain, hyper and default paths), temp row and hand slot',
+  params: {
+    useLastPrepSearch: { type: 'bool', default: true },
+  },
   at: {
     *arrangeSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
@@ -795,7 +812,8 @@ export const PRTS_PLACEMENT = defineTactic({
       const { match: m, player: ps } = ctx;
       ownHook('finishLayout', ctx, 'finish', () => {
         const gd = gdOf(m, ps);
-        const hyperLast = isLastPrep(m, gd)
+        const hyperLast = ctx.params?.useLastPrepSearch !== false
+          && isLastPrep(m, gd)
           && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery(m, ps);
         if (hyperLast) {
           finishPrtsLastPrepBoardAndItems(m, ps);

@@ -271,6 +271,67 @@ const jobs = [
     count: 10,
     maxConcurrent: 4,
   }],
+  ['ml-c2-prts-fast-solo.json', {
+    id: 'ml-c2-prts-fast-solo',
+    argv: [
+      'tools/botbench.mjs', '--configs', 'solo:ABYSS',
+      '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1',
+      '--json', '{out}', '--quiet',
+    ],
+    seed: 970001,
+    size: 4,
+    count: 20,
+    maxConcurrent: 6,
+    variants: [
+      { name: 'prts-noplan', args: ['--profile', 'compute/out/ml-v2/profiles/prts-noplan.json'] },
+      { name: 'prts-anchor-fast', args: ['--profile', 'compute/out/ml-v2/profiles/prts-anchor-fast.json'] },
+      { name: 'prts-r1plan', args: ['--profile', 'compute/out/ml-v2/profiles/prts-r1plan.json'] },
+    ],
+  }],
+  ['ml-c2-prts-fast-coop.json', {
+    id: 'ml-c2-prts-fast-coop',
+    argv: [
+      'tools/botbench.mjs', '--configs', 'coop4:ABYSS',
+      '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1',
+      '--json', '{out}', '--quiet',
+    ],
+    seed: 975001,
+    size: 1,
+    count: 40,
+    maxConcurrent: 4,
+    variants: [
+      { name: 'prts-noplan', args: ['--profile', 'compute/out/ml-v2/profiles/prts-noplan.json'] },
+      { name: 'prts-r1plan', args: ['--profile', 'compute/out/ml-v2/profiles/prts-r1plan.json'] },
+    ],
+  }],
+  ['ml-c2-evo-s32.json', {
+    id: 'ml-c2-evo-s32',
+    argv: [
+      'tools/ml/evo-tactics-search.mjs',
+      '--archive', 'compute/out/ml-v2/evo-archive-s32.json',
+      '--best', 'compute/out/ml-v2/evo-best-s32.json',
+      '--surrogate', 'compute/out/rlbot-models/surrogate/best.json',
+      '--seed', '{seed}', '--eval-seeds', '32', '--max-cpu-hrs', '30', '--out', '{out}',
+    ],
+    seed: 1001,
+    size: 1,
+    count: 80,
+    maxConcurrent: 6,
+  }],
+  ['ml-c2-evo-confirm-s32.json', {
+    id: 'ml-c2-evo-confirm-s32',
+    after: ['ml-c2-evo-s32'],
+    argv: [
+      'tools/botbench.mjs', '--configs', 'solo:ABYSS',
+      '--profile', 'compute/out/ml-v2/evo-best-s32.json',
+      '--seeds', '{size}', '--seed', '{seed}', '--jobs', '1',
+      '--json', '{out}', '--quiet',
+    ],
+    seed: 970001,
+    size: 4,
+    count: 20,
+    maxConcurrent: 4,
+  }],
   ['rlbot-eval-latest.json', {
     id: 'rlbot-eval-latest',
     argv: [

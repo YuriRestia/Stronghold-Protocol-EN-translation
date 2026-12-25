@@ -1186,7 +1186,7 @@ function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, vis
  * + Round `r + 1` lookahead, and return a validated replay tape when superior. `bestId` is `base` when the live main
  * pass (prtsMainBuySteps, `maxRefreshes` paid refreshes) stays the best.
  */
-export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxRefreshes = 24 } = {}) {
+export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxRefreshes = 24, plannerR2 = true, maxAlts = 6 } = {}) {
   const gd = gdOf(m, ps);
   if (!ps || !m.wave || m._botPrtsPlanning) return null;
   const effRole = effectivePrtsRole(m, ps, { rawRole: role });
@@ -1435,7 +1435,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   prtsPublishLeakForecast(m, ps, simBase.leaks);
   // UV1: the stacks that rehearsal gained per alliance, for the stack reader's event sources (botPrtsTraits.js)
   prtsNoteBattleGains(m, ps, simBase);
-  const r2Base = (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS)
+  const r2Base = (plannerR2 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
     ? advanceOneRoundAndEvaluate(base.sm, base.sps, simBase, { role: effRole, useForesight })
     : { hasR2: false, alive: true, score: 0, r2Layers: base.activeLayers, r2OpeningFunds: 0, r2Elites: base.elites, r2Leaks: 0, r2SimLayers: 0 };
   // UV4 (carried need): the lookahead's own battle of the base branch one round on, if it ran (no extra battle), is her
@@ -1482,7 +1482,8 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   );
 
   const survivingAlts = [];
-  for (const alt of uniqueAlts) {
+  const runAlts = maxAlts < uniqueAlts.length ? uniqueAlts.slice(0, maxAlts) : uniqueAlts;
+  for (const alt of runAlts) {
     if (!alt.tape.length) continue;
     // RH2: a hyper ranks the layers gained above the leaks, so her alternative's battle runs to its end (a leak cut
     // short would hide the layers it was leaking for)
@@ -1491,13 +1492,13 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     const fatalAlt = altLpLoss >= ps.lp && !(baseLpLoss >= ps.lp && altLpLoss < baseLpLoss);
     const demotesHyperAlt = demotesHyperCheck(altLpLoss);
     const overLeakR1 = !selfishEcon && sim.leaks > base.leaks + r1AllowExtra && !(econHyperOrder && moreHyperLayers({ ...alt, simLayers: sim.simLayers }));
-    const r2 = (!fatalAlt && !demotesHyperAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
+    const r2 = (plannerR2 && !fatalAlt && !demotesHyperAlt && !overLeakR1 && (!liveClock || Date.now() - t0 <= LIVE_TIME_BUDGET_MS))
       ? advanceOneRoundAndEvaluate(alt.sm, alt.sps, sim, {
         role: effRole,
         useForesight,
         maxR2Leaks: econHyperOrder ? Infinity : base.r2Leaks + r1AllowExtra + 1,
       })
-      : { hasR2: false, alive: !fatalAlt, score: 0, r2Layers: alt.activeLayers, r2OpeningFunds: 0, r2Elites: alt.elites, r2Leaks: 0, r2SimLayers: 0, r2Skipped: true };
+      : { hasR2: false, alive: !fatalAlt, score: 0, r2Layers: alt.activeLayers, r2OpeningFunds: 0, r2Elites: alt.elites, r2Leaks: 0, r2SimLayers: 0, r2Skipped: plannerR2 };
     alt.leaks = sim.leaks;
     alt.deaths = sim.deaths;
     alt.kills = sim.kills;
