@@ -766,7 +766,7 @@ const INSTALL = {
   uniequip_fishv_siege(battle, u) {
     const pid = u.ownerId;
     registerHybridSummon(battle, pid, { siegeUnit: u });
-    const reg = battle.mem.skSiegeVCombos ??= Object.create(null);
+    const reg = (battle._skMem ??= {}).skSiegeVCombos ??= Object.create(null);
     if (reg[pid]) return;
     reg[pid] = true;
     const REED2 = 'char_1020_reed2';
@@ -778,7 +778,7 @@ const INSTALL = {
       if (!c.target || c.target.side !== 'enemy' || !c.target.alive || !c.dmg || c.dmg.cancel || !isMainHit(c.dmg)) return;
       // [ASSUMED] prototype — STATUS.slow (50%) vs STATUS.sluggish (80% 停顿) — awaiting Fish OK
       battle.applyStatus(c.target, 'slow', { duration: 5, source: c.source });
-      const sk = battle.mem?.skHybrid?.[pid];
+      const sk = battle._skMem?.skHybrid?.[pid];
       const api = sk?.mem?.skHybrid;
       if (!sk || !sk.alive || !api) return;
       for (let i = 0; i < 2 && c.target.alive; i++) {
@@ -788,7 +788,7 @@ const INSTALL = {
     battle.on('fatal', (c) => {
       const target = c.unit;
       if (!target || c.prevented || target.kind !== 'op' || target.ownerId !== pid || charOf(target) !== HORN) return;
-      const sk = battle.mem?.skHybrid?.[pid];
+      const sk = battle._skMem?.skHybrid?.[pid];
       if (!sk || !sk.alive || !sk.deployed) return;
       c.prevented = true;
       target.hp = Math.min(1, target.s.maxHp);

@@ -155,7 +155,7 @@ function clearLine(battle, x0, y0, x1, y1) {
  * Multiple sources merge onto a single Allied Steam Knight spawned at battleStart.
  */
 export function registerHybridSummon(battle, playerId, req = {}) {
-  const mem = battle.mem ??= {};
+  const mem = battle._skMem ??= {};
   const regs = mem.skHybridReg ??= Object.create(null);
   let reg = regs[playerId];
   if (!reg) {
@@ -182,7 +182,7 @@ export function registerHybridSummon(battle, playerId, req = {}) {
 }
 
 function resolveHybridSummon(battle, playerId) {
-  const reg = battle.mem?.skHybridReg?.[playerId];
+  const reg = battle._skMem?.skHybridReg?.[playerId];
   if (!reg || reg.spawned) return null;
   reg.spawned = true;
 
@@ -231,16 +231,16 @@ function resolveHybridSummon(battle, playerId) {
     vicHpSum,
     combos,
   };
-  battle.mem.skHybridPending = opts;
+  battle._skMem.skHybridPending = opts;
   const unit = battle.spawnToken(playerId, HYBRID_STEAM_KNIGHT_ID, spot[0], spot[1], { dir, anySource: true });
   if (!unit) {
-    battle.mem.skHybridPending = null;
+    battle._skMem.skHybridPending = null;
     return null;
   }
-  const map = battle.mem.skHybrid ??= Object.create(null);
+  const map = battle._skMem.skHybrid ??= Object.create(null);
   map[playerId] = unit;
   if (reg.count >= 2) {
-    const rd = battle.mem.skDurableRedirect ??= Object.create(null);
+    const rd = battle._skMem.skDurableRedirect ??= Object.create(null);
     rd[playerId] = unit;
   }
   return unit;
@@ -248,7 +248,7 @@ function resolveHybridSummon(battle, playerId) {
 
 /** Update the Victoria Mod B knight-only damage scale when bond layers change. */
 export function syncVictoriaBScale(battle, playerId) {
-  const unit = battle.mem?.skHybrid?.[playerId];
+  const unit = battle._skMem?.skHybrid?.[playerId];
   if (!unit || !unit.mem?.skHybrid?.vicModB) return;
   unit.mem.skHybrid.updateVictoriaScale();
 }

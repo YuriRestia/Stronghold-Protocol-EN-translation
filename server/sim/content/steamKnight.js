@@ -263,9 +263,9 @@ export function steamKnightKit(bb, raw) {
     // 强攻手 "普通攻击最大目标数等于阻挡数（不会低于1）"; server/sim/ai.js:360-370]
     trait: { attack: 'melee', dmgType, projectile: null, canHitFly: false, maxTargets: 1, hitAllBlocked: true, heal: null, noAttack: false },
     install(battle, unit) {
-      if (battle.mem?.skHybridPending) {
-        const opts = battle.mem.skHybridPending;
-        battle.mem.skHybridPending = null;
+      if (battle._skMem?.skHybridPending) {
+        const opts = battle._skMem.skHybridPending;
+        battle._skMem.skHybridPending = null;
         return installHybridSteamKnight(battle, unit, opts);
       }
       const cfg = () => cfgOf(battle) ?? {};

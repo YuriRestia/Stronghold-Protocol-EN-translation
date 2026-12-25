@@ -162,7 +162,7 @@ export class Battle {
     this.errorCount = 0;
     this._errKeys = new Set();
     this._result = null;
-    this.mem = {};
+    this._skMem = {};
     this._skills = {
       onDamaged: (u) => {
         if (u.skill) u.skill.onDamaged();

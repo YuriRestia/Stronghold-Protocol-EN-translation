@@ -640,7 +640,7 @@ export function install(battle) {
       if (!t || t.side !== 'ally' || t.kind !== 'op' || dmg.tags?.includes('bond:stead:share')) return;
       const st = byPid[t.ownerId];
       if (!st || (st.tiers[ID.stead] ?? 0) < 2 || st.members[ID.stead].has(t)) return;
-      const redirectSk = battle.mem?.skDurableRedirect?.[t.ownerId];
+      const redirectSk = battle._skMem?.skDurableRedirect?.[t.ownerId];
       if (redirectSk && redirectSk.alive && redirectSk.deployed) {
         // [ASSUMED] prototype — Siege Mod V 2-summon Durable override: 80% redirected to Allied Steam Knight (awaiting Fish OK)
         reserveTransfer(c, 0.8, 'bond:stead:share', (amount, tags) => {
