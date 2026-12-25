@@ -189,10 +189,15 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     const gd = ps.gd || m?.gd;
     const r = m?.round ?? 0;
     const bossRound = gd?.bossRound ?? 14;
-    if (r >= bossRound) return false;
-
     const bandCap = gd?.leftoverKeptBands?.includes(ps?.bandId) ? 5 : 0;
     const reserve = ctx?.reserve ?? this.fundsReserve(m, ps, gd, bandCap);
+    if (r >= bossRound) {
+      return nextLv === 6
+        && !!gd
+        && hasUnlockedEngine(m, ps, gd)
+        && (ps.layers?.[INVESTOR_BOND] || 0) >= 100
+        && (ps.funds ?? 0) >= upCost + 12 + reserve;
+    }
 
     if (nextLv === 5 && r >= 8) {
       if (ctx?.forPlannerBranch) return true;
@@ -274,6 +279,8 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
       } else if (r >= 13 && !investMissing && ps.lp >= 16 && ps.funds >= price + 10 + reserve) {
         allowFastL6 = true;
       }
+    } else if (r >= bossRound && unlocked && invL >= 100 && ps.funds >= price + 12 + reserve) {
+      allowFastL6 = true;
     }
     return { allowed: true, allowFastL6, earlyReturn: null };
   }

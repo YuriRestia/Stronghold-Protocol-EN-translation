@@ -8,7 +8,7 @@ import { planProtected } from '../../server/match/aiEconomy.js';
 import { buildContext, investorMultiplier, makePrtsHandRoom, neededPrepEndCopiersOnFinalRound, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsOfferPick, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
 import { buildPrtsRoundPlan, prtsHoldMerge, prtsLevelWant } from '../../server/match/botPrtsMacro.js';
 import { inheritPrtsProbe, prtsProbeCharge } from '../../server/match/botPrtsProbe.js';
-import { buyInfiniteCycleItem, buyOneBossGearOrProjection, equipPrtsItemsFull, liquidateHiddenRoundDeadPieces, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
+import { buyInfiniteCycleItem, buyOneBossGearOrProjection, equipPrtsItemsFull, liquidateHiddenRoundDeadPieces, prtsBossItemHunt, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, sellNaturalCycleLeftovers, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineFollowThrough, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
@@ -32,7 +32,7 @@ import {
   SARIA_BASE,
   SWIRE_ALTER_BASE,
 } from '../../server/match/botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds, eventFunds, isHarmfulSupportMerge, seatEngine, stackFunds } from '../../server/match/botPrtsTraits.js';
+import { classifyEngineRole, converterTargetBonds, eventFunds, heldItemCopies, isHarmfulSupportMerge, seatEngine, stackFunds } from '../../server/match/botPrtsTraits.js';
 import { frontOf } from '../../server/sim/dir.js';
 import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { isBlockerRec } from '../../server/match/botPrtsEconomy.js';
@@ -3252,6 +3252,156 @@ test('Pillar 1-m v29: equipPrtsItemsFull pairs loose banked emblem onto carrier 
     equipPrtsItemsFull(m, ps);
     assert.ok((carrier.items || []).some((it) => it.uid === swiftEmblem.uid), 'loose banked-bond emblem must pair onto carrier holding unpaired Damazti');
     assert.equal((other.items || []).some((it) => it.uid === swiftEmblem.uid), false, 'must not strand emblem on carrier without Damazti');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v30: prtsNativeSellJunk keeps non-golden uncapped Astgenne on bench at freeHand=1', () => {
+  const { m, gd, ps } = makeHyper(184, { round: 13, lp: 15, funds: 10, level: 5 });
+  try {
+    setInvest(m, ps, 161);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const ast = give(m, ps, ASTGENNE_BASE, 'hand');
+    while (ps.hand.filter((x) => !x).length > 1) {
+      give(m, ps, 'chess_char_1_03_a', 'hand');
+    }
+    ps.recompute();
+    ps.layers.arcaneShip = 337;
+    ps.layers.skillfulShip = 33;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 337 };
+    ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 33 };
+
+    prtsNativeSellJunk(m, ps, { role: 'hyper' });
+    assert.ok(ps.find(ast.uid), 'prtsNativeSellJunk must keep uncapped non-golden Astgenne at freeHand=1');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v30: R14 econPin yields duplicate non-golden converter to field Suzuran #2', () => {
+  const { m, gd, ps } = makeHyper(185, { round: 14, lp: 15, funds: 10, level: 5 });
+  try {
+    ps.bandId = 'band_lisa';
+    setInvest(m, ps, 161);
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, gd.goldenIdOf('chess_char_2_04_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_04_a')));
+    const aroma = give(m, ps, 'chess_char_4_10_a', 'board', legalTileFor(m, ps, 'chess_char_4_10_a'));
+    aroma.items = [ps.newPiece('item', 'chess_item_6_09_e_a', { poolCopies: 0 }), ps.newPiece('item', 'chess_item_3_04_e_a', { poolCopies: 0 })];
+    give(m, ps, gd.goldenIdOf(SARIA_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(SARIA_BASE)));
+    const ast1 = give(m, ps, ASTGENNE_BASE, 'board', legalTileFor(m, ps, ASTGENNE_BASE));
+    const ast2 = give(m, ps, ASTGENNE_BASE, 'board', legalTileFor(m, ps, ASTGENNE_BASE));
+    const ft = give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a')));
+    const suz1 = give(m, ps, 'chess_char_5_10_a', 'board', legalTileFor(m, ps, 'chess_char_5_10_a'));
+    const suz2 = give(m, ps, 'chess_char_5_10_a', 'hand');
+    ps.recompute();
+    ps.layers.investShip = 161;
+    ps.layers.yanShip = 913;
+    ps.layers.arcaneShip = 636;
+    ps.layers.skillfulShip = 156;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 161 };
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 913 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 636 };
+    ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 156 };
+
+    const lineup = prtsChooseLineup(m, ps, buildContext(m, ps)).set;
+    const uids = new Set(lineup.map((u) => u.uid));
+    assert.ok(uids.has(ft.uid) && uids.has(suz1.uid) && uids.has(suz2.uid), 'R14 econPin must field *Flametail + BOTH Suzurans');
+    assert.equal([ast1, ast2].filter((u) => uids.has(u.uid)).length, 1, 'duplicate non-golden Astgenne #2 must yield slot to Suzuran #2');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v30: R15 prtsHiddenCoreArrangeSteps skips DPS alts dropping active high-layer bonds', () => {
+  const { m, gd, ps } = makeHyper(186, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    m.botRehearsal = 4;
+    const wild = give(m, ps, gd.goldenIdOf('chess_char_2_18_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_18_a')));
+    const degen = give(m, ps, 'chess_char_6_19_a', 'board', legalTileFor(m, ps, 'chess_char_6_19_a'));
+    give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    give(m, ps, gd.goldenIdOf('chess_char_2_04_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_2_04_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_3_03_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_3_03_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_4_19_a'), 'board', legalTileFor(m, ps, gd.goldenIdOf('chess_char_4_19_a')));
+    give(m, ps, gd.goldenIdOf('chess_char_6_15_a'), 'hand');
+    give(m, ps, gd.goldenIdOf('chess_char_6_13_a'), 'hand');
+    ps.recompute();
+    ps.layers.swiftShip = 204;
+    ps.layers.kazimierzShip = 150;
+    ps.bonds.swiftShip = { count: 2, active: true, tier: 1, layers: 204 };
+    ps.bonds.kazimierzShip = { count: 3, active: true, tier: 1, layers: 150 };
+
+    const gen = prtsHiddenCoreArrangeSteps(m, ps, { final: true, defer: true });
+    let step = gen.next();
+    while (!step.done) step = gen.next();
+    const plans = Array.isArray(step.value?.plans) ? step.value.plans : [];
+    for (const pl of plans) {
+      const puids = new Set([...pl.values()].map((x) => x?.uid).filter((u) => u != null));
+      assert.ok(puids.has(wild.uid) && puids.has(degen.uid), `R15 candidate ${pl?.label?.k || '?'} must not drop active Swift/Kazimierz`);
+    }
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v30: post-rehearsal prtsBossItemHunt(sellBench=true) refuses dead 2/3 emblem purchase', () => {
+  const { m, ps } = makeHyper(187, { round: 15, lp: 15, funds: 12, level: 5 });
+  try {
+    const arch = give(m, ps, 'chess_char_3_21_b', 'board', legalTileFor(m, ps, 'chess_char_3_21_b'));
+    const morph = giveItem(m, ps, 'chess_item_6_09_e_a', 'hand');
+    ps.equip(morph.uid, arch.uid);
+    give(m, ps, 'chess_char_4_20_b', 'board', legalTileFor(m, ps, 'chess_char_4_20_b')); // *Fartooth (1/3 Kazimierz)
+    ps.recompute();
+    ps.layers.kazimierzShip = 150;
+    ps.bonds.kazimierzShip = { count: 1, active: false, tier: 0, layers: 150 };
+    ps.shop.slots = [{ kind: 'item', id: 'chess_item_4_07_e_a', price: 3, basePrice: 3, sold: false }]; // Kazimierz Knightclub Pennant
+
+    prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 0 });
+    assert.equal(ps.shop.slots[0].sold, false, 'post-rehearsal sellBench=true must not buy dead 2/3 Kazimierz emblem');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v30: heldItemCopies counts golden rations as 2 and equipPrtsItemsFull destroys excess bot-seat rations', () => {
+  const { m, ps } = makeHyper(188, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    ps.isBot = true;
+    const c1 = give(m, ps, DUSK_BASE, 'board', legalTileFor(m, ps, DUSK_BASE));
+    const c2 = give(m, ps, ASTGENNE_BASE, 'board', legalTileFor(m, ps, ASTGENNE_BASE));
+    const goldenRation = ps.newPiece('item', 'chess_item_3_05_e_b', { poolCopies: 0 });
+    c1.items = [goldenRation];
+    const extraRation = giveItem(m, ps, 'chess_item_3_05_e_a', 'hand');
+    ps.recompute();
+    ps.layers.swiftShip = 50;
+
+    assert.equal(heldItemCopies(ps, 'chess_item_3_05_e_a'), 3, 'golden 3_05_e_b (2) + normal 3_05_e_a (1) = 3 copies');
+    equipPrtsItemsFull(m, ps);
+    assert.equal((c2.items || []).some((it) => it.uid === extraRation.uid), false, 'excess 3rd+ ration must not equip onto board carry');
+    assert.equal(ps.find(extraRation.uid), null, 'excess ration on bot seat on R15 must be destroyed');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v30: PrtsHyperPolicy allows R14/R15 L5->L6 only for flush Investor-unlocked seats', () => {
+  const { m, ps } = makeHyper(189, { round: 14, lp: 15, funds: 30, level: 5 });
+  try {
+    ps.bandId = 'band_lisa';
+    const hyperPol = new PrtsHyperPolicy();
+    setInvest(m, ps, 161);
+    ps.shop.upgradePrice = 8;
+    ps.recompute();
+    assert.equal(hyperPol.allowLevelSix(m, ps, { r: 14, bossRound: 14, price: 8, reserve: 0, invL: 161 }).allowFastL6, true);
+    assert.equal(prtsLevelWant(m, ps, { spare: false }), 8, 'flush unlocked Investor seat may go L6 on R14');
+    ps.funds = 12;
+    assert.equal(hyperPol.allowLevelSix(m, ps, { r: 14, bossRound: 14, price: 8, reserve: 0, invL: 161 }).allowFastL6, false);
+    assert.equal(prtsLevelWant(m, ps, { spare: false }), -1, 'low-funds unlocked Investor seat stays L5 on R14');
+    ps.funds = 30;
+    ps.layers.investShip = 3;
+    ps.bonds.investShip = { count: 0, active: false, tier: 0, layers: 3 };
+    assert.equal(hyperPol.allowLevelSix(m, ps, { r: 14, bossRound: 14, price: 8, reserve: 0, invL: 3 }).allowFastL6, false);
+    assert.equal(prtsLevelWant(m, ps, { spare: false }), -1, 'non-Investor seat stays L5 on R14');
   } finally {
     m.dispose();
   }

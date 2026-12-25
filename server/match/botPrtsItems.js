@@ -707,7 +707,20 @@ function wantsMorphOnBossRound(m, ps, gd, rec) {
   return { want: false, immediateCarrier: null };
 }
 
-function findBankedOrConvEmblemCarrier(m, ps, gd, rec) {
+function countEquippedItemCopies(gd, ps, baseId) {
+  let count = 0;
+  for (const p of ps.board.values()) {
+    if (!p || p.kind !== 'chess') continue;
+    for (const it of p.items || []) {
+      if (gd.item(it.id)?.baseId === baseId) {
+        count += gd.isGolden(it.id) ? 2 : 1;
+      }
+    }
+  }
+  return count;
+}
+
+function findBankedOrConvEmblemCarrier(m, ps, gd, rec, { allowPartialBanked = true } = {}) {
   const bondId = rec?.giveBondId;
   if (!bondId || rec.canGiveBond) return null;
   if (!isBondActivatable(m, gd, ps, bondId) || ps.bonds?.[bondId]?.active) return null;
@@ -745,7 +758,7 @@ function findBankedOrConvEmblemCarrier(m, ps, gd, rec) {
       }
     }
     const morphBridgeCap = Math.min(morphOnBoardCount + heldMorphs.length, morphOnBoardCount + twoFreeSlotCarriers);
-    const inMissingTargets = r15BankedBondPlan(m, ps, gd).missingTargets.has(bondId);
+    const inMissingTargets = allowPartialBanked && r15BankedBondPlan(m, ps, gd).missingTargets.has(bondId);
     if (!inMissingTargets && Math.max(curCount, ownedBases.size) + Math.max(1, morphBridgeCap) < th0) return null;
   } else if (Math.max(curCount, ownedBases.size) + 1 < th0) {
     return null;
@@ -1512,10 +1525,10 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
   const hasHighThreshold = !!focus && topBondThreshold(gd, focus) > (ps.deployCap || gd.deployCap || 8);
   const hasBridgeAccess = hasMorph || hasFreeBondItem(gd, ps) || bandGrantsMorph(gd, ps.bandId) || hasHighThreshold;
 
-  const holdsBondItemFor = (bondId) => [...ps.hand, ...(ps.temp || [])].some(
-    (p) => p?.kind === 'item' && !gd.item(p.id)?.canGiveBond && gd.item(p.id)?.giveBondId === bondId
-  );
-  const needsAnotherEmblem = (bondId) => !holdsBondItemFor(bondId) || morphCount > countOwnedEmblemsFor(gd, ps, bondId);
+  const needsAnotherEmblem = (bondId) => {
+    const ownedEmblems = countOwnedEmblemsFor(gd, ps, bondId);
+    return ownedEmblems === 0 || morphCount > ownedEmblems;
+  };
 
   let bestSlot = -1;
   let bestPriority = 0;
@@ -1609,19 +1622,22 @@ export function findBestPrtsShopItem(m, ps, { allowLooseCombatGear = false, hold
       const rankIdx = HYPER_FARM_ITEM_PREFIXES.findIndex((pfx) => String(slot.id).startsWith(pfx));
       priority = 92 - (rankIdx >= 0 ? rankIdx * 2 : 8);
     } else if (m.round >= gearPol.minRound && m.round < gd.bossRound && COMBAT_ITEM_CATEGORIES.includes(rec.category)) {
-      const completesMerge = !!ps.completesItemMerge?.(slot.id);
-      const tier = rec.tier || 1;
-      const scored = scoreCombatShopItem(m, ps, rec, { focus, seconds, completesMerge });
-      if (scored) {
-        if (completesMerge && ps.funds - price >= Math.max(bankReserve, 2)) {
-          priority = Math.max(60 + tier, scored.priority);
-        } else if (tier >= 5 && ps.funds - price >= Math.max(bankReserve, 8)) {
-          priority = Math.max(57 + tier, scored.priority);
-        } else if (hasDuckLordLobby(m, gd) && tier >= 3 && ps.funds - price >= Math.max(bankReserve, 5)) {
-          priority = Math.max(55 + tier, scored.priority);
-        } else if (allowLooseCombatGear && tier >= gearPol.minTier
-          && ps.funds - price >= Math.max(bankReserve, gearPol.looseReserve)) {
-          priority = scored.priority;
+      const blockPreBossSpDup = isTeamSpBuffItem(rec) && countOwnedItemCopies(gd, ps, rec.baseId) >= 2;
+      if (!blockPreBossSpDup) {
+        const completesMerge = !!ps.completesItemMerge?.(slot.id);
+        const tier = rec.tier || 1;
+        const scored = scoreCombatShopItem(m, ps, rec, { focus, seconds, completesMerge });
+        if (scored) {
+          if (completesMerge && ps.funds - price >= Math.max(bankReserve, 2)) {
+            priority = Math.max(60 + tier, scored.priority);
+          } else if (tier >= 5 && ps.funds - price >= Math.max(bankReserve, 8)) {
+            priority = Math.max(57 + tier, scored.priority);
+          } else if (hasDuckLordLobby(m, gd) && tier >= 3 && ps.funds - price >= Math.max(bankReserve, 5)) {
+            priority = Math.max(55 + tier, scored.priority);
+          } else if (allowLooseCombatGear && tier >= gearPol.minTier
+            && ps.funds - price >= Math.max(bankReserve, gearPol.looseReserve)) {
+            priority = scored.priority;
+          }
         }
       }
     } else if (ps.completesItemMerge?.(slot.id) && ((rec.tier || 1) >= 4 || (m.round >= gd.bossRound && COMBAT_ITEM_CATEGORIES.includes(rec.category)))
@@ -1687,10 +1703,10 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
   const hasMorph = morphCount > 0;
   const hasHighThreshold = !!focus && topBondThreshold(gd, focus) > (ps.deployCap || gd.deployCap || 8);
 
-  const holdsBondItemFor = (bondId) => [...ps.hand, ...(ps.temp || [])].some(
-    (p) => p?.kind === 'item' && !gd.item(p.id)?.canGiveBond && gd.item(p.id)?.giveBondId === bondId
-  );
-  const needsAnotherEmblem = (bondId) => !holdsBondItemFor(bondId) || morphCount > countOwnedEmblemsFor(gd, ps, bondId);
+  const needsAnotherEmblem = (bondId) => {
+    const ownedEmblems = countOwnedEmblemsFor(gd, ps, bondId);
+    return ownedEmblems === 0 || morphCount > ownedEmblems;
+  };
 
   const hasEquippedBondItemFor = (bondId) => ps.allChess().some(
     (c) => (c.items || []).some((it) => {
@@ -2427,6 +2443,30 @@ function equipRemainingPrtsItems(m, ps) {
       if (pairCarrier && prtsEquip(m, ps, item, pairCarrier)) continue;
     }
 
+    if (isTeamSpBuffItem(rec) && countEquippedItemCopies(gd, ps, rec.baseId) >= 2) {
+      const ebId = rec.giveBondId;
+      const ebNeeded = !!ebId
+        && isBondActivatable(m, gd, ps, ebId)
+        && !ps.bonds?.[ebId]?.active
+        && (ps.layers?.[ebId] || 0) >= 100;
+      const canPairWithMorph = ebNeeded && [...ps.board.values()].some((p) => {
+        if (!p || p.kind !== 'chess') return false;
+        const cRec = gd.chess(p.id);
+        if (!cRec || (itemForbidsDiy(rec) && chessIsDiy(cRec))) return false;
+        const items = p.items || [];
+        return items.some((it) => gd.item(it.id)?.canGiveBond)
+          && !items.some((it) => gd.item(it.id)?.giveBondId && !gd.item(it.id)?.canGiveBond)
+          && hasFreeEquipSlot(m, ps, p, rec);
+      });
+      if (!canPairWithMorph) {
+        const inTemp = (ps.temp || []).some((t) => t?.uid === item.uid);
+        if (ps.isBot && (m.round >= gd.bossRound || countFree(ps.hand) <= 2 || inTemp)) {
+          tryAction(() => ps.destroy(item.uid));
+        }
+        continue;
+      }
+    }
+
     if (rec.giveBondId && !rec.canGiveBond) {
       const bondCarrier = pickBondEmblemCarrier(m, ps, rec, focus, seconds);
       if (bondCarrier && prtsEquip(m, ps, item, bondCarrier)) continue;
@@ -2565,7 +2605,7 @@ export function equipHeldBossItems(m, ps, model = fieldModel(m, ps, true), T = f
  * Buy the single best affordable Doctor's Projection or faItemMods combat item from the shop
  * for deployed boss carries, equipping it immediately. Returns true if a purchase succeeded.
  */
-export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true), { takeOffers = null } = {}) {
+export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true), { takeOffers = null, allowPartialBanked = true } = {}) {
   if (!ps || freeSlot(ps.hand) < 0) return false;
   const gd = gdOf(m, ps);
   const isHidden = m.round === gd.hiddenRound && m.round !== gd.bossRound;
@@ -2626,7 +2666,7 @@ export function buyOneBossGearOrProjection(m, ps, model = fieldModel(m, ps, true
         morphCarrier = morphCheck.immediateCarrier;
       }
     } else if (m.round >= gd.bossRound && rec.giveBondId && !rec.canGiveBond) {
-      emblemCarrier = findBankedOrConvEmblemCarrier(m, ps, gd, rec);
+      emblemCarrier = findBankedOrConvEmblemCarrier(m, ps, gd, rec, { allowPartialBanked });
       if (emblemCarrier) prio = 92;
     }
     const blockEmblemFa = !!rec.giveBondId && !rec.canGiveBond && !emblemCarrier
@@ -2846,7 +2886,7 @@ export function prtsBossItemHunt(m, ps, { sellBench = true, maxRefreshes = 30, c
         && sl.kind === 'chess' && ps.completesChessMerge(sl.id) && !isHarmfulSupportMerge(m, ps, gd, sl.id) && ps.priceOf(sl) <= ps.funds - reserve);
       if (mergeIdx >= 0 && tryAction(() => ps.buy(mergeIdx))) continue;
     }
-    if (buyOneBossGearOrProjection(m, ps, model, { takeOffers })) continue;
+    if (buyOneBossGearOrProjection(m, ps, model, { takeOffers, allowPartialBanked: !sellBench })) continue;
     if (refreshes >= maxRefreshes || freeSlot(ps.hand) < 0) break;
     const cost = ps.shop.freeRefreshes > 0 ? 0 : gd.refreshPrice;
     if (isHidden && cost > 0 && typeof checkRefresh === 'function'

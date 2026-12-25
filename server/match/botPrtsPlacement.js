@@ -3538,6 +3538,7 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model, { keepUids = null } = {
       bondCountBonus: ps.bondCountBonus,
     });
     const bondDropPenalty = activeCoreBondSum(baseBonds, nextBonds, gd, ps.layers);
+    if (isLastMatchRound(m, gd) && bondDropPenalty > 0) continue;
     const bringsInDiy = ins.some((p) => !!gd.chess(p.id)?.diyFor);
     if (bringsInDiy && bondDropPenalty > 0) continue;
     rankedAlts.push({

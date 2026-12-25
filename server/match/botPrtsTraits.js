@@ -955,14 +955,23 @@ function enabledStacks(m, ps, ctx, rec) {
 
 // ---- item worth on her board (row 8d) -----------------------------------------------------------------------------
 
-/** Copies of item `itemId` she holds: in the hand / temp row and equipped on her operators. */
+/** Copies of item `itemId` she holds (by baseId, counting golden items as 2): in hand / temp and equipped. */
 export function heldItemCopies(ps, itemId) {
+  const gd = ps?.gd;
+  const targetBase = gd?.item?.(itemId)?.baseId || itemId;
+  const countPiece = (id) => {
+    const base = gd?.item?.(id)?.baseId || id;
+    if (base !== targetBase) return 0;
+    return gd?.isGolden?.(id) ? 2 : 1;
+  };
   let n = 0;
   for (const p of [...(ps.hand || []), ...(ps.temp || [])]) {
-    if (p?.kind === 'item' && p.id === itemId) n++;
+    if (p?.kind === 'item') n += countPiece(p.id);
   }
   for (const p of ps.allChess()) {
-    for (const it of p.items || []) if (it?.id === itemId) n++;
+    for (const it of p.items || []) {
+      if (it?.id) n += countPiece(it.id);
+    }
   }
   return n;
 }

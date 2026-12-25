@@ -2605,7 +2605,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         const hasUncappedConvOnBoard = m.round >= gd.bossRound && nextSet.some((q) => {
           const qr = gd.chess(q.id);
           return !!qr && classifyEngineRole(gd, qr).isConverter
-            && converterTargetBonds(gd, qr).some((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
+            && converterTargetBonds(gd, qr).some((b) => isBondActivatable(m, gd, ps, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
         });
         for (let i = 0; i < nextSet.length; i++) {
           const cur = nextSet[i];
@@ -2613,7 +2613,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           if (econPinUids.has(cur.uid) || curRec?.diyFor) continue;
           const curTag = curRec ? classifyEngineRole(gd, curRec) : null;
           if (m.round >= gd.bossRound && curTag?.isConverter && converterTargetBonds(gd, curRec).some(
-            (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
+            (b) => isBondActivatable(m, gd, ps, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
           )) continue;
           if (curTag?.isCopyPrepFin && hasUncappedConvOnBoard) continue;
           const afterPieces = nextSet.slice();
@@ -2636,34 +2636,44 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           }
         }
         if (dropIdx < 0 && m.round === gd.bossRound) {
-          const copyFinCountOnBoard = nextSet.reduce((acc, q) => {
+          let copyFinCountOnBoard = 0;
+          const convBaseCounts = new Map();
+          for (const q of nextSet) {
             const qr = gd.chess(q.id);
-            return acc + (qr && classifyEngineRole(gd, qr).isCopyPrepFin ? 1 : 0);
-          }, 0);
-          if (copyFinCountOnBoard >= 2) {
-            for (let i = 0; i < nextSet.length; i++) {
-              const cur = nextSet[i];
-              const curRec = gd.chess(cur.id);
-              if (econPinUids.has(cur.uid) || curRec?.diyFor || gd.isGolden(cur.id)) continue;
-              if (!curRec || !classifyEngineRole(gd, curRec).isCopyPrepFin) continue;
-              const afterPieces = nextSet.slice();
-              afterPieces[i] = pr;
-              const after = countsOf(afterPieces);
-              let breaksEngine = false;
-              let lostLayers = 0;
-              for (const [b, bases] of before.entries()) {
-                const th0 = gd.bond(b)?.thresholds?.[0] ?? 99;
-                if (bases.size < th0 || (after.get(b)?.size ?? 0) >= th0) continue;
-                if (deckBonds.includes(b)) breaksEngine = true;
-                lostLayers += ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
-              }
-              if (breaksEngine || lostLayers > 100) continue;
-              const val = standalone.get(cur.uid) ?? 0;
-              if (lostLayers < bestRank || (lostLayers === bestRank && val < bestVal)) {
-                bestRank = lostLayers;
-                bestVal = val;
-                dropIdx = i;
-              }
+            if (!qr) continue;
+            const qt = classifyEngineRole(gd, qr);
+            if (qt.isCopyPrepFin) copyFinCountOnBoard++;
+            if (qt.isConverter) {
+              const qb = gd.baseIdOf(q.id);
+              convBaseCounts.set(qb, (convBaseCounts.get(qb) || 0) + 1);
+            }
+          }
+          for (let i = 0; i < nextSet.length; i++) {
+            const cur = nextSet[i];
+            const curRec = gd.chess(cur.id);
+            if (econPinUids.has(cur.uid) || curRec?.diyFor || gd.isGolden(cur.id) || !curRec) continue;
+            const curTag = classifyEngineRole(gd, curRec);
+            const curBase = gd.baseIdOf(cur.id);
+            const isDupCopyFin = curTag.isCopyPrepFin && copyFinCountOnBoard >= 2;
+            const isDupConv = curTag.isConverter && (convBaseCounts.get(curBase) || 0) >= 2;
+            if (!isDupCopyFin && !isDupConv) continue;
+            const afterPieces = nextSet.slice();
+            afterPieces[i] = pr;
+            const after = countsOf(afterPieces);
+            let breaksEngine = false;
+            let lostLayers = 0;
+            for (const [b, bases] of before.entries()) {
+              const th0 = gd.bond(b)?.thresholds?.[0] ?? 99;
+              if (bases.size < th0 || (after.get(b)?.size ?? 0) >= th0) continue;
+              if (deckBonds.includes(b)) breaksEngine = true;
+              lostLayers += ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
+            }
+            if (breaksEngine || lostLayers > 100) continue;
+            const val = standalone.get(cur.uid) ?? 0;
+            if (lostLayers < bestRank || (lostLayers === bestRank && val < bestVal)) {
+              bestRank = lostLayers;
+              bestVal = val;
+              dropIdx = i;
             }
           }
         }
@@ -3518,6 +3528,23 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
   const junk = [];
   const sellList = Array.isArray(plan?.sell) ? plan.sell : [];
   const bankedKeep = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd).keepUids : null;
+  const goldenBases = new Set();
+  let hasConvOrPrinter = false;
+  let hasUncappedConvOnSeat = false;
+  for (const q of ps.allChess()) {
+    if (!q || q.kind !== 'chess') continue;
+    if (gd.isGolden(q.id)) goldenBases.add(gd.baseIdOf(q.id));
+    const qr = gd.chess(q.id);
+    if (!qr) continue;
+    const qt = classifyEngineRole(gd, qr);
+    if (qt.isEnginePrinter) hasConvOrPrinter = true;
+    if (qt.isConverter) {
+      hasConvOrPrinter = true;
+      if (converterTargetBonds(gd, qr).some((b) => isBondActivatable(m, gd, ps, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP)) {
+        hasUncappedConvOnSeat = true;
+      }
+    }
+  }
 
   for (const p of bench) {
     if (!p || p.kind !== 'chess') continue;
@@ -3573,6 +3600,14 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     // focus/second piece actually needed for its next threshold, a strong bench carry while hand space remains, a unit
     // paying while held, or an active BOARD_AND_DECK contributor. Pure fund-banking leftovers from last prep only leave
     // when none of those hold.
+    const pTag = classifyEngineRole(gd, c);
+    const keepUncappedConv = pTag.isConverter
+      && !goldenBases.has(base)
+      && converterTargetBonds(gd, c).some((b) => isBondActivatable(m, gd, ps, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
+    const keepCopyFin = pTag.isCopyPrepFin
+      && hasConvOrPrinter
+      && (ctx.copies.get(base) || 0) <= 2
+      && (!isLastMatchRound(m, gd) || hasUncappedConvOnSeat);
     const useful = !soldByPlan && (
       isProtected
       || usefulPair
@@ -3584,6 +3619,8 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
       || paysHeld
       || activeBoardAndDeckDrop(gd, ps, p)
       || !!bankedKeep?.has(p.uid)
+      || keepUncappedConv
+      || keepCopyFin
     );
     if (useful) continue;
     const tierBonus = soldByPlan ? 0 : bankedSet.has(p.uid) ? -50 : 0;
