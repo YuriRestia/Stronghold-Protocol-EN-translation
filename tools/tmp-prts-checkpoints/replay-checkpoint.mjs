@@ -559,8 +559,70 @@ function runCheckpoint(cfg) {
     return res;
   };
 
+  // Action log of the tested seat on the real match (the planner's shadow matches use other PlayerState objects):
+  // every shop action in order with the funds before and after, the shop a refresh or level-up showed, and a snapshot
+  // at the seat's first action of each round (what it held after the round-start grants). Read-only; capped.
+  const ACTION_LOG_MAX = 6000;
+  const actionLog = [];
+  const loggedRounds = new Set();
+  const shopIds = () => (tps.shop?.slots || []).map((s) => (s && !s.sold ? s.id : null));
+  const idOfUid = (uid) => tps.find?.(uid)?.piece?.id ?? null;
+  const totalLayersNow = () => Object.values(tps.layers || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+  const logRoundStart = () => {
+    if (loggedRounds.has(m.round) || actionLog.length >= ACTION_LOG_MAX) return;
+    loggedRounds.add(m.round);
+    actionLog.push({
+      r: m.round,
+      a: 'start',
+      funds: tps.funds,
+      level: tps.shop?.level ?? null,
+      shop: shopIds(),
+      hand: (tps.hand || []).filter(Boolean).map((p) => p.id),
+      temp: (tps.temp || []).filter(Boolean).map((p) => p.id),
+      board: [...tps.board.values()].map((p) => ({ id: p.id, items: (p.items || []).map((i) => i.id) })),
+      layers: { ...(tps.layers || {}) },
+    });
+  };
+  const logAction = (name, describe, after) => {
+    const orig = tps[name];
+    if (typeof orig !== 'function') return;
+    const bound = orig.bind(tps);
+    tps[name] = (...args) => {
+      logRoundStart();
+      const pre = describe ? describe(args) : {};
+      const f0 = tps.funds;
+      const res = bound(...args);
+      if (actionLog.length < ACTION_LOG_MAX) {
+        actionLog.push({
+          r: m.round,
+          a: name,
+          ...pre,
+          ...(after ? after() : {}),
+          ok: res?.ok !== false,
+          f0,
+          f1: tps.funds,
+          hand: (tps.hand || []).filter(Boolean).length,
+          layers: totalLayersNow(),
+        });
+      }
+      return res;
+    };
+  };
+  logAction('buy', ([slot]) => ({ id: tps.shop?.slots?.[slot]?.id ?? null }));
+  logAction('sell', ([uid]) => ({ id: idOfUid(uid) }));
+  logAction('refresh', null, () => ({ shop: shopIds() }));
+  logAction('levelUp', null, () => ({ to: tps.shop?.level ?? null, shop: shopIds() }));
+  logAction('freeze');
+  logAction('destroy', ([uid]) => ({ id: idOfUid(uid) }));
+  logAction('equip', ([itemUid, targetUid]) => ({ item: idOfUid(itemUid), id: idOfUid(targetUid) }));
+  logAction('pickReward', ([idx]) => {
+    const offer = tps.shop?.rewardOffer;
+    const slots = offer?.slots || [];
+    return { source: offer?.source ?? null, pick: slots[idx]?.id ?? null, offer: slots.map((s) => s?.id ?? null) };
+  });
+
   const prtsRounds = [];
-  const recRoundMap = new Map((rec.rounds || []).map((r) => [r.r, r.seats?.[cfg.seat] || null]));
+  const recRoundMap =new Map((rec.rounds || []).map((r) => [r.r, r.seats?.[cfg.seat] || null]));
   const roundStats = new Map();
   const snapRound = (r) => {
     if (roundStats.has(r)) return;
@@ -674,6 +736,7 @@ function runCheckpoint(cfg) {
     handoff,
     prtsRounds,
     diagSells,
+    actions: actionLog,
     final: {
       totalLayers: finalLayers,
       activeLayers: finalActiveLayers,
