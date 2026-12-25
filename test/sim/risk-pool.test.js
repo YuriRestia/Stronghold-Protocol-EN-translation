@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bossRiskConfig, initialRiskView, BossRiskState } from '../../server/sim/bossRisk.js';
 import { SharedBossPool, CreditPool } from '../../server/match/finalAssault.js';
-import { LocalBossPool } from '../../server/sim/spec.js';
+import { LocalBossPool, buildBattleSpec } from '../../server/sim/spec.js';
 import { makeBattle, enemyRec } from '../helpers/battleHarness.js';
 import { CC } from '../../shared/ruleData.js';
 
@@ -120,4 +120,47 @@ test('the field puts the view on its boss units: +RES, +DEF, 无敌; a living De
   h.spawn(CC.delegation.degen, { pos: [11, 9], routeIndex: 0, mods: { speedMul: 0 } });
   h.run(0.3);
   assert.ok(pool.risk.holds.has('b1'), 'held while she lives');
+});
+
+test('buildBattleSpec preserves boss.risk when present and omits it on vanilla specs', () => {
+  const vanilla = buildBattleSpec({ kind: 'boss', round: 14, boss: { poolHp: 1000, poolMax: 1000 } });
+  assert.deepEqual(vanilla.boss, { poolHp: 1000, poolMax: 1000 });
+  assert.equal('risk' in vanilla.boss, false);
+  const risk = { res: false, def: false, inv: false, hold: false, floor: 320, degen: {}, degenGate: {} };
+  const tagged = buildBattleSpec({ kind: 'boss', round: 14, boss: { poolHp: 1000, poolMax: 1000, risk } });
+  assert.deepEqual(tagged.boss.risk, risk);
+});
+
+test('LocalBossPool.hp never drops below risk.floor or localHold when local damage is unacknowledged, and honors localHold without risk', () => {
+  const lp = new LocalBossPool(1000, 1000, initialRiskView(bossRiskConfig({ ccDelegation: 2 }), 1000));
+  lp.setHold('b1', true);
+  lp.damage('p_0', 500, 'phys'); // cum = 500, acked = 0
+  lp.sync(1, 0, { res: false, def: false, inv: false, hold: true, floor: 1 });
+  assert.equal(lp.hp, 1, 'United 2 hold keeps LocalBossPool at 1 HP instead of premature 0');
+  lp.setHold('b1', false);
+  assert.equal(lp.hp, 1, 'server floor=1 keeps LocalBossPool at 1 HP while another field holds');
+  lp.sync(0, 0, { res: false, def: false, inv: false, hold: false, floor: 0 });
+  assert.equal(lp.hp, 0, 'drops to 0 once server empties the pool');
+
+  const lpLock = new LocalBossPool(1000, 1000, initialRiskView(bossRiskConfig({ ccLockout: 1 }), 1000));
+  lpLock.damage('p_0', 500, 'phys');
+  lpLock.sync(320, 0, { res: false, def: false, inv: true, hold: false, floor: 320 });
+  assert.equal(lpLock.hp, 320, 'Lockout gate keeps LocalBossPool at floor instead of dropping below it');
+
+  const plain = new LocalBossPool(1000);
+  plain.setHold('b1', true);
+  assert.equal(plain.damage('p_0', 5000, 'phys'), 999, 'localHold still clamps to 1 HP even before risk view arrives');
+  assert.equal(plain.hp, 1);
+});
+
+test('installBossPool sets United 2 hold on Degenbrecher\'s spawn tick before the 0.1 s tick poll', () => {
+  const pool = new SharedBossPool(1e6, { risk: bossRiskConfig({ ccDelegation: 2 }) });
+  const h = makeBattle({
+    defs: { enemies: { enemy_boss: enemyRec({ key: 'enemy_boss', hp: 1e6, speed: 0 }) } }, kind: 'boss', autoFinish: false,
+    timeLimit: 100, seed: 2, units: [], sharedBoss: pool, fieldId: 'b1',
+    flags: { rules: { ccDelegation: 2 } },
+  });
+  h.step(1);
+  h.spawn(CC.delegation.degen, { pos: [11, 9], routeIndex: 0, mods: { speedMul: 0 } });
+  assert.ok(pool.risk.holds.has('b1'), 'held immediately upon Degenbrecher spawn');
 });

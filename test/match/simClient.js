@@ -81,7 +81,7 @@ export class SimClient {
     this.pools.push(msg);
     for (const e of this.battles.values()) {
       const pool = e.battle.sharedBoss;
-      if (pool && typeof pool.sync === 'function') pool.sync(msg.hp, msg.acked ? msg.acked[e.fieldId] : undefined);
+      if (pool && typeof pool.sync === 'function') pool.sync(msg.hp, msg.acked ? msg.acked[e.fieldId] : undefined, msg.risk);
     }
   }
 
@@ -141,6 +141,11 @@ export class SimClient {
       if (p.leaksBy) msg.leaksBy = p.leaksBy; // like public/js/battle/runner.js
       msg.bossDmg = pool && Number.isFinite(pool.cum) ? pool.cum : 0;
       if (pool && pool.byPlayer) msg.by = { ...pool.byPlayer };
+      if (Number.isFinite(p.bossArts)) {
+        msg.bossArts = p.bossArts; msg.bossPhys = p.bossPhys; msg.hold = !!p.hold;
+        if (Number.isFinite(p.degen)) msg.degen = Math.max(0, Math.min(1e13, p.degen));
+        if (Number.isFinite(p.degenGate)) msg.degenGate = Math.max(0, Math.min(1000, p.degenGate));
+      }
     } else {
       msg.leaks = p.leaks;
       // 联防: the leakers' enemies still standing (like public/js/battle/runner.js)
