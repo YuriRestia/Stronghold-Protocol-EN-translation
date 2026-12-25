@@ -113,7 +113,7 @@ export function mountSteamKnightMusic(host, q, opts = {}) {
   const head = mk('div', { className: 'sb-head sb-grip', title: 'Drag to move' }, [
     mk('span', { className: 'sb-grip__dots', textContent: '⠿', ariaHidden: 'true' }), mk('h1', { textContent: 'Steam Knight music' }), close]);
   const win = mk('section', { className: 'sb brackets', id: 'sk-music-win', ariaLabel: 'Steam Knight music', hidden: true }, [mk('div', { className: 'sb-body' }, [head, box])]);
-  win.style.cssText = 'left:330px;width:640px;z-index:8';
+  win.style.cssText = 'position:fixed;left:330px;width:640px;z-index:8';
   const opener = mk('button', { type: 'button', id: 'sk-music-open' });
   opener.style.cssText = 'width:100%;text-align:left';
   // `opts.mount` (Dev 87, the tuning panel; the user, 2026-11-29: "music beat drop already have its own panel, why not give it

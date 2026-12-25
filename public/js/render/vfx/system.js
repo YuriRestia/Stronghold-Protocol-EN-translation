@@ -708,7 +708,7 @@ export class OfficialFx {
       }
     }
     // (fork) a depth nothing was drawn at for a few frames: its container goes
-    for (const [z, bucket] of this.depthSorted) {
+    if (this.depthSorted) for (const [z, bucket] of this.depthSorted) {
       if (this.frameNo - bucket.frame > 3) { if (!bucket.container.destroyed) bucket.container.destroy(); this.depthSorted.delete(z); }
     }
     this.particles = parts;
