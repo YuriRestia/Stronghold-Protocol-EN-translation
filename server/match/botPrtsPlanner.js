@@ -51,6 +51,7 @@ import {
 } from './botPrtsEconomy.js';
 import { nnueScoreBoard } from './botPrtsNnue.js';
 import {
+  buyInfiniteCycleItem,
   buyNeededCoopHealer,
   buyPriorityMorphOrProjection,
   equipPrtsItemsFull,
@@ -64,7 +65,7 @@ import {
   naturalInfiniteSteps,
   shouldRunNaturalInfinite,
 } from './botPrtsEngine.js';
-import { foresightHasCycleHit } from './botPrtsForesight.js';
+import { foresightHasCycleHit, foresightSmartLevelSix } from './botPrtsForesight.js';
 import { prtsCombatWeights, prtsJudgeOrder, prtsLpPenalty } from './botPrtsJudge.js';
 import { prtsPublishLeakForecast } from './botPrtsLeakSignal.js';
 import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
@@ -544,6 +545,53 @@ function runMergeTempoBranch(sm, sps, { reserve }) {
   }
 }
 
+function runSpinBeforeL6Branch(sm, sps, { reserve, role = 'hyper', useForesight = true, isHyperBattery = true }) {
+  const gd = gdOf(sm, sps);
+  const relaxForEngine = isHyperBattery && prtsDesignatedPolicy(sm, sps).relaxesPlanHoldForEngine(sm, sps);
+  const { hold, runLimits } = branchHold(sm, sps, reserve, null, { relaxForEngine });
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  if (!sm.isSolo && !hasTeamMedic(sm, gd) && sm.round >= 5) {
+    const ownsSustain = sps.allChess().some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
+    if (!ownsSustain) buyNeededCoopHealer(sm, sps, { reserve, hold });
+  }
+  drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
+    maxActions: isHyperBattery ? 460 : 220,
+    ...runLimits(),
+    allowLevelUp: false,
+    buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
+    takeOffers: () => prtsTakeOffers(sm, sps),
+    freeHandRoom: () => makePrtsHandRoom(sm, sps),
+    checkPaidRoll: null,
+  }), isHyperBattery ? 560 : 300, { isHyperBattery });
+
+  if ((sps.shop?.level || 1) === 5
+    && prtsPolicyForRole(role).isLevelUpAllowed(sm, sps, { forPlannerBranch: true, reserve })) {
+    const upgraded = useForesight
+      ? foresightSmartLevelSix(sm, sps, { reserve, role })
+      : false;
+    if (!upgraded && (sps.shop?.level || 1) === 5) {
+      const upCost = Math.max(0, sps.shop?.upgradePrice || 0);
+      if (sps.funds >= upCost + reserve + 4) {
+        tryAction(() => sps.levelUp());
+      }
+    }
+  }
+  if ((sps.shop?.level || 1) >= 6 && shouldRunNaturalInfinite(sm, sps)) {
+    drainSeat(sm, sps, naturalInfiniteSteps(sm, sps, {
+      maxActions: 240,
+      ...runLimits(),
+      allowLevelUp: true,
+      buyCycleItem: (opts) => buyInfiniteCycleItem(sm, sps, opts),
+      takeOffers: () => prtsTakeOffers(sm, sps),
+      freeHandRoom: () => makePrtsHandRoom(sm, sps),
+      checkPaidRoll: null,
+    }), 320, { isHyperBattery });
+  }
+  drainSeat(sm, sps, prtsBuyLoopSteps(sm, sps, { fillOnly: false, maxRefreshes: 24 }), 420, { isHyperBattery });
+  buyPriorityMorphOrProjection(sm, sps, { spareOnly: false, hold });
+  buyPriorityMorphOrProjection(sm, sps, { spareOnly: true, hold });
+}
+
 function runHyperEngineCommitBranch(sm, sps, { reserve, role = 'hyper', isHyperBattery = true }) {
   const gd = gdOf(sm, sps);
   const relaxForEngine = isHyperBattery && prtsDesignatedPolicy(sm, sps).relaxesPlanHoldForEngine(sm, sps);
@@ -1021,6 +1069,12 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       { id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight, isHyperBattery }) },
       { id: 'refresh-hunt-engine', run: (sm, sps) => runRefreshHuntEngineBranch(sm, sps, { reserve, useForesight, isHyperBattery }) },
     );
+    if ((ps.shop?.level || 1) === 5 && m.round >= 10 && m.round < gd.bossRound && shouldRunNaturalInfinite(m, ps)) {
+      branches.push({
+        id: 'spin-before-l6',
+        run: (sm, sps) => runSpinBeforeL6Branch(sm, sps, { reserve, role: effRole, useForesight, isHyperBattery }),
+      });
+    }
   } else if (effPolicy.shouldAddAnchorEngineCycle(m, ps) && shouldRunNaturalInfinite(m, ps)) {
     branches.push({ id: 'engine-cycle', run: (sm, sps) => runEngineCycleBranch(sm, sps, { reserve, useForesight }) });
   }
@@ -1192,6 +1246,10 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     for (const mAlt of altPool.filter((c) => c.isMimicryAlt && !uniqueAlts.includes(c)).slice(0, 2)) {
       uniqueAlts.push(mAlt);
     }
+    const spinAlt = altPool.find((c) => c.id === 'spin-before-l6');
+    if (spinAlt && !uniqueAlts.includes(spinAlt)) {
+      uniqueAlts.push(spinAlt);
+    }
   }
 
   const aliveMates = (m.order || []).filter((p) => p?.alive !== false);
@@ -1299,14 +1357,15 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     alt.r2Layers = r2.r2Layers;
     alt.r2OpeningFunds = r2.r2OpeningFunds;
     alt.r2Leaks = r2.r2Leaks;
-    alt.total = computeBranchTotal(alt, sim, r2, lpPenalty, totalOpts);
+    const rawTotal = computeBranchTotal(alt, sim, r2, lpPenalty, totalOpts);
+    alt.total = r2.r2Skipped ? Math.min(base.total - 1, rawTotal - 2000) : rawTotal;
     scores.push({
       id: alt.id,
       econScore: alt.econScore,
       leaks: alt.leaks,
       r2Layers: alt.r2Layers,
       r2OpeningFunds: alt.r2OpeningFunds,
-      r2Leaks: alt.r2Leaks,
+      r2Leaks: r2.r2Skipped ? -1 : alt.r2Leaks,
       total: alt.total,
     });
     if (!r2.r2Skipped) survivingAlts.push(alt);

@@ -118,8 +118,10 @@ import {
   HYPER_UNLOCKED_MIN_LP,
   INES_BASE,
   isCustomKeepId,
+  isLastMatchRound,
   isSaleLocked,
   MOUNTAIN_BASE,
+  r15BankedBondPlan,
   saleLockedUids,
   SANTALLA_BASE,
   SARIA_BASE,
@@ -1095,17 +1097,7 @@ function computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGo
     .filter((b) => !!bonds?.[b]?.active && (ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP);
   if (!uncappedActive.length) return 0;
   const goldMul = gd.isGolden(piece.id) ? 2 : 1;
-  let estStacks = 0;
-  for (const gid of rec.garrisonIds || []) {
-    const g = gd.garrison(gid);
-    if (!g) continue;
-    if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && g.bbStr?.add_method === 'round_gain_char') {
-      estStacks += (ps.round?.gainedChess || 0) * Math.max(1, Number(g.bb?.multi ?? 1));
-    } else if (g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST') {
-      const per = Math.max(1, Number(g.bb?.count ?? 3));
-      estStacks += Math.floor((ps.round?.spent || 0) / per) * Math.max(1, Number(g.bb?.layer ?? 1));
-    }
-  }
+  const estStacks = estimateConverterStacks(gd, ps, rec);
   let gainSum = 0;
   for (const b of uncappedActive) {
     const room = Math.max(0, BOND_LAYER_CAP - (ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0));
@@ -1113,6 +1105,63 @@ function computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGo
   }
   const val = 65 * uncappedActive.length * goldMul + Math.min(480, gainSum * 1.25);
   return isDupNonGolden ? val * 0.6 : val;
+}
+
+function estimateConverterStacks(gd, ps, rec) {
+  let estStacks = 0;
+  for (const gid of rec?.garrisonIds || []) {
+    const g = gd.garrison(gid);
+    if (!g) continue;
+    if (g.effectKey === 'SERVER_ADD_BOND_METHOD' && g.bbStr?.add_method === 'round_gain_char') {
+      estStacks += (ps?.round?.gainedChess || 0) * Math.max(1, Number(g.bb?.multi ?? 1));
+    } else if (g.effectKey === 'SERVER_ADD_BOND_ROUND_COIN_COST') {
+      const per = Math.max(1, Number(g.bb?.count ?? 3));
+      estStacks += Math.floor((ps?.round?.spent || 0) / per) * Math.max(1, Number(g.bb?.layer ?? 1));
+    }
+  }
+  return estStacks;
+}
+
+/**
+ * On the final round (isLastMatchRound), compute how many prep-end copyFront copiers (0, 1, or 2)
+ * still deliver meaningful marginal stacks before hitting BOND_LAYER_CAP.
+ * Non-final rounds preserve the existing 2-copier policy.
+ */
+export function neededPrepEndCopiersOnFinalRound(m, ps, gd, pieces, bonds = null) {
+  if (!isLastMatchRound(m, gd)) {
+    return { needed: 2, marginalByCopy: [Infinity, Infinity] };
+  }
+  let bestGain1 = 0;
+  let bestGain2 = 0;
+  for (const p of pieces || []) {
+    if (!p || p.kind !== 'chess') continue;
+    const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
+    if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
+    const goldMul = gd.isGolden(p.id) ? 2 : 1;
+    const estStacks = estimateConverterStacks(gd, ps, rec) * goldMul;
+    if (estStacks <= 0) continue;
+    const targets = converterTargetBonds(gd, rec).filter((b) => {
+      if (isBondBlocked(m, gd, b)) return false;
+      if (bonds && !bonds[b]?.active) return false;
+      const layer = ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0;
+      return layer < BOND_LAYER_CAP;
+    });
+    if (!targets.length) continue;
+    let gain1 = 0;
+    let gain2 = 0;
+    for (const b of targets) {
+      const room = Math.max(0, BOND_LAYER_CAP - (ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0));
+      const base = Math.min(room, estStacks);
+      const after1 = Math.min(room, estStacks * 2);
+      const after2 = Math.min(room, estStacks * 3);
+      gain1 += Math.max(0, after1 - base);
+      gain2 += Math.max(0, after2 - after1);
+    }
+    if (gain1 > bestGain1) bestGain1 = gain1;
+    if (gain2 > bestGain2) bestGain2 = gain2;
+  }
+  const needed = (bestGain1 >= 40 ? 1 : 0) + (bestGain2 >= 40 ? 1 : 0);
+  return { needed, marginalByCopy: [bestGain1, bestGain2] };
 }
 
 function buildHyperEngineFieldInfo(gd, pieces, ps = null, bonds = null, round = 0, { bossPrepEndOnly = false } = {}) {
@@ -1195,7 +1244,14 @@ function hyperEnginePieceBonus(
   info,
   bonds = null,
   round = 0,
-  { isDupNonGolden = false, bossPrepEndOnly = false, engineTargetUid = null } = {},
+  {
+    isDupNonGolden = false,
+    bossPrepEndOnly = false,
+    engineTargetUid = null,
+    isFinalRound = false,
+    copyFinRank = 0,
+    copierPlan = null,
+  } = {},
 ) {
   const rec = typeof gd.chess === 'function' ? gd.chess(piece.id) : null;
   if (!rec) return 0;
@@ -1207,7 +1263,12 @@ function hyperEnginePieceBonus(
       bonus += computeConverterPieceBonus(gd, ps, piece, rec, bonds, round, isDupNonGolden);
     }
     if (info.copyEndBases.has(base) && info.hasInBoardPrepEndPrinter) {
-      bonus += 90 + Math.min(120, (info.bestPrepEndCopyBonus || 0) * 0.4);
+      if (isFinalRound && copierPlan) {
+        const marginal = copyFinRank < 2 ? (copierPlan.marginalByCopy[copyFinRank] || 0) : 0;
+        bonus += marginal >= 40 ? Math.min(210, 35 + marginal * 1.1) : 0;
+      } else {
+        bonus += 90 + Math.min(120, (info.bestPrepEndCopyBonus || 0) * 0.4);
+      }
     }
     return bonus;
   }
@@ -1452,15 +1513,27 @@ function lineupScore(m, ps, set, ctx, handSlots = countFree(ps.hand), standalone
       if (isConv) seenConvBases.add(base);
     }
   } else if (bossPrepEndRig) {
+    const isFinalRound = isLastMatchRound(m, gd);
     const info = buildHyperEngineFieldInfo(gd, set, ps, bonds, m.round, { bossPrepEndOnly: true });
+    const copierPlan = isFinalRound ? neededPrepEndCopiersOnFinalRound(m, ps, gd, set, bonds) : null;
     const seenConvBases = new Set();
+    let copyFinRank = 0;
     for (const p of set) {
       const rec = gd.chess(p.id);
       const base = gd.baseIdOf(p.id);
-      const isConv = !!rec && classifyEngineRole(gd, rec).isConverter;
+      const roleTag = rec ? classifyEngineRole(gd, rec) : null;
+      const isConv = !!roleTag?.isConverter;
       const isDupNonGolden = isConv && !gd.isGolden(p.id) && seenConvBases.has(base);
-      genericRigBonus += hyperEnginePieceBonus(gd, ps, p, info, bonds, m.round, { isDupNonGolden, bossPrepEndOnly: true });
+      const rank = roleTag?.isCopyPrepFin ? copyFinRank : 0;
+      genericRigBonus += hyperEnginePieceBonus(gd, ps, p, info, bonds, m.round, {
+        isDupNonGolden,
+        bossPrepEndOnly: true,
+        isFinalRound,
+        copyFinRank: rank,
+        copierPlan,
+      });
       if (isConv) seenConvBases.add(base);
+      if (roleTag?.isCopyPrepFin) copyFinRank++;
     }
   }
   // Avoid double-counting legacy hyperFarm rig points on top of generic hyperEnginePieceBonus.
@@ -2093,13 +2166,16 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         pushBoss(p);
       }
       if (convs.length) {
+        const copierLimit = isLastMatchRound(m, gd)
+          ? neededPrepEndCopiersOnFinalRound(m, ps, gd, bossPick).needed
+          : 2;
         const finCopies = seed
           .filter((p) => {
             const rec = gd.chess(p.id);
             return !!rec && classifyEngineRole(gd, rec).isCopyPrepFin;
           })
           .sort((a, b) => (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0) || a.uid - b.uid)
-          .slice(0, 2);
+          .slice(0, copierLimit);
         for (const p of finCopies) pushBoss(p);
 
         const bossConvBonds = new Set();
@@ -2118,14 +2194,14 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           const th0 = gd.bond(cb)?.thresholds?.[0] ?? 99;
           if (th0 > 3) continue;
           const haveBases = new Set(
-            bossPick.filter((p) => (gd.chess(p.id)?.bonds || []).includes(cb)).map((p) => gd.baseIdOf(p.id)),
+            bossPick.filter((p) => pieceBonds(gd, p, m.rules).includes(cb)).map((p) => gd.baseIdOf(p.id)),
           );
           const need = th0 - haveBases.size;
           if (need <= 0 || need > 2 || bossPick.length + need > cap) continue;
           const cands = [];
           const pickedBases = new Set(haveBases);
           const pool = seed
-            .filter((p) => !bossUids.has(p.uid) && (gd.chess(p.id)?.bonds || []).includes(cb))
+            .filter((p) => !bossUids.has(p.uid) && pieceBonds(gd, p, m.rules).includes(cb))
             .sort((a, b) => (standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0) || a.uid - b.uid);
           for (const p of pool) {
             const pb = gd.baseIdOf(p.id);
@@ -2187,6 +2263,64 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     }
     tryBossSeed(bossPick);
     if (bankedPick.length > bossPick.length) tryBossSeed(bankedPick);
+
+    if (isLastMatchRound(m, gd) && bankedBonds.length > 0) {
+      const pureBankedPick = [];
+      const pureUids = new Set();
+      const pushPure = (p) => {
+        if (!p || pureUids.has(p.uid) || pureBankedPick.length >= cap) return;
+        pureBankedPick.push(p);
+        pureUids.add(p.uid);
+      };
+      const seenPureConv = new Set();
+      for (const p of seed) {
+        const rec = gd.chess(p.id);
+        if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
+        const est = estimateConverterStacks(gd, ps, rec);
+        if (est <= 0) continue;
+        const hasRoom = converterTargetBonds(gd, rec).some(
+          (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
+        );
+        if (!hasRoom) continue;
+        const pb = gd.baseIdOf(p.id);
+        if (seenPureConv.has(pb) && !gd.isGolden(p.id)) continue;
+        seenPureConv.add(pb);
+        pushPure(p);
+      }
+      const bankedCovCount = (p) => {
+        const pBonds = pieceBonds(gd, p, m.rules);
+        let hits = 0;
+        for (const bId of bankedBonds) {
+          if (pBonds.includes(bId)) hits++;
+        }
+        return hits;
+      };
+      for (const bId of bankedBonds) {
+        const th0 = gd.bond(bId)?.thresholds?.[0] ?? 99;
+        const haveBases = new Set(
+          pureBankedPick.filter((p) => pieceBonds(gd, p, m.rules).includes(bId)).map((p) => gd.baseIdOf(p.id)),
+        );
+        if (haveBases.size >= th0) continue;
+        const pool = seed
+          .filter((p) => !pureUids.has(p.uid) && pieceBonds(gd, p, m.rules).includes(bId))
+          .sort((a, b) => (bankedCovCount(b) - bankedCovCount(a))
+            || ((standalone.get(b.uid) || 0) - (standalone.get(a.uid) || 0))
+            || a.uid - b.uid);
+        const missing = [];
+        const addBases = new Set(haveBases);
+        for (const p of pool) {
+          const base = gd.baseIdOf(p.id);
+          if (addBases.has(base)) continue;
+          addBases.add(base);
+          missing.push(p);
+          if (addBases.size >= th0) break;
+        }
+        if (addBases.size >= th0 && pureBankedPick.length + missing.length <= cap) {
+          for (const p of missing) pushPure(p);
+        }
+      }
+      if (pureBankedPick.length > 0) tryBossSeed(pureBankedPick);
+    }
   }
 
   for (const id of gd.bondIds) {
@@ -3081,10 +3215,12 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
     }
   }
   const focusActiveNow = !!focus && !!ps.bonds?.[focus]?.active;
+  const bankedKeep = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd).keepUids : null;
 
   for (const piece of candidates) {
     if (!piece || piece.kind !== 'chess') continue;
     if (chosenSet?.has(piece.uid) || investorKeep.has(piece.uid) || pagerKeep.has(piece.uid)) continue;
+    if (!allowPlanProtected && !allowBenchedGolden && bankedKeep?.has(piece.uid)) continue;
     if (isSaleLocked(m, ps, piece)) continue;
     // (PRTS split) the pieces this prep protects (planProtected: the round plan's keeps and the protected uids) are
     // never the weakest piece sold for room
@@ -3126,6 +3262,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
       + (isWantedConv ? 120 : 0)
       + (pieceTag.isCopyPrepFin ? 120 : 0)
       + (helpsConvBond ? 95 : 0)
+      + (bankedKeep?.has(piece.uid) ? 260 : 0)
       + (gd.isGolden(piece.id) ? 500 : 0);
     if (v < worstScore) {
       worstScore = v;
@@ -3380,6 +3517,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
 
   const junk = [];
   const sellList = Array.isArray(plan?.sell) ? plan.sell : [];
+  const bankedKeep = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd).keepUids : null;
 
   for (const p of bench) {
     if (!p || p.kind !== 'chess') continue;
@@ -3445,6 +3583,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
       || strongBenchKeep
       || paysHeld
       || activeBoardAndDeckDrop(gd, ps, p)
+      || !!bankedKeep?.has(p.uid)
     );
     if (useful) continue;
     const tierBonus = soldByPlan ? 0 : bankedSet.has(p.uid) ? -50 : 0;

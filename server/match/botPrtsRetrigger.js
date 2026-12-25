@@ -18,7 +18,14 @@ import { legalTiles, parseKey, placeClass, tileKey } from './board.js';
 import { frontOf } from '../sim/dir.js';
 import { emitPrtsTrace, gdOf, isHealerRec, prtsSecondList, prtsState, tryAction } from './botPrtsMacro.js';
 import { prtsDesignatedPolicy } from './botPrtsPolicy.js';
-import { hasUnlockedEngine, isBondBlockedSimple, isSaleLocked, prtsLpDanger } from './botPrtsRoles.js';
+import {
+  hasUnlockedEngine,
+  isBondBlockedSimple,
+  isLastMatchRound,
+  isSaleLocked,
+  prtsLpDanger,
+  r15BankedBondPlan,
+} from './botPrtsRoles.js';
 import { classifyEngineRole, converterTargetBonds, copyFrontOperators, grantedBases, hasUnitObtainTrait, retriggerTable, seatEngine, traitsOf } from './botPrtsTraits.js';
 
 const DIR_ORDER = Object.freeze(['UP', 'DOWN', 'RIGHT', 'LEFT']);
@@ -582,6 +589,7 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
   const boardBases = new Set([...ps.board.values()].filter((p) => p?.kind === 'chess').map((p) => gd.baseIdOf(p.id)));
   const fresh = [...(ps.hand || []), ...(ps.temp || [])]
     .filter((p) => p?.kind === 'chess' && !seen.includes(p.uid) && !gd.isGolden(p.id) && grants.has(gd.baseIdOf(p.id)));
+  const bankedPlan = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd) : null;
   for (const p of fresh) {
     const base = gd.baseIdOf(p.id);
     const others = ps.allChess().filter((q) => q.uid !== p.uid && !gd.isGolden(q.id) && gd.baseIdOf(q.id) === base).length;
@@ -589,6 +597,10 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
     const uses = boardBases.has(base) || bonds.some((b) => b === focus || seconds.includes(b) || ps.bonds?.[b]?.active);
     const inHand = (ps.hand || []).some((q) => q?.uid === p.uid);
     const room = inHand || (ps.hand || []).some((q) => q == null);
+    if (bankedPlan?.keepUids.has(p.uid) && room) {
+      out.kept.push(p.uid);
+      continue;
+    }
     if (!isHiddenRound && others >= 1 && uses && room && gd.goldenIdOf(base)) {
       out.kept.push(p.uid);
       continue;
@@ -622,7 +634,8 @@ export function prtsEngineFollowThrough(m, ps, { isProtected = () => false } = {
     const keepsDeckBond = bonds.some((b) => gd.bond(b)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[b]?.active);
     const isFocus = !!focus && bonds.includes(focus);
     const helpsConvBond = bonds.some((b) => uncappedInactiveConvBonds.has(b));
-    if (dupGolden || (tier <= 4 && !isFocus && !keepsDeckBond && !helpsConvBond)) {
+    const helpsBanked = !!bankedPlan?.keepUids.has(p.uid);
+    if (dupGolden || (tier <= 4 && !isFocus && !keepsDeckBond && !helpsConvBond && !helpsBanked)) {
       if (tryAction(() => ps.sell(p.uid))) out.sold.push(p.uid);
     }
   }

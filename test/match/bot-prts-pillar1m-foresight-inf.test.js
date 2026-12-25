@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { planProtected } from '../../server/match/aiEconomy.js';
-import { buildContext, investorMultiplier, makePrtsHandRoom, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsOfferPick, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
+import { buildContext, investorMultiplier, makePrtsHandRoom, neededPrepEndCopiersOnFinalRound, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsOfferPick, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
 import { buildPrtsRoundPlan, prtsHoldMerge } from '../../server/match/botPrtsMacro.js';
 import { buyInfiniteCycleItem, buyOneBossGearOrProjection, equipPrtsItemsFull, liquidateHiddenRoundDeadPieces, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
 import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
@@ -25,6 +25,7 @@ import {
   investorKeepUids,
   isHyperFarmingActive,
   MOUNTAIN_BASE,
+  r15BankedBondPlan,
   saleLockedUids,
   SARIA_BASE,
   SWIRE_ALTER_BASE,
@@ -2874,6 +2875,8 @@ test('Pillar 1-m v25: R15 hiddenRound arrangement keeps uncapped converter + 2x 
     ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 994 };
     ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 259 };
+    ps.round.gainedChess = 40;
+    ps.round.spent = 60;
 
     const gen = prtsHiddenCoreArrangeSteps(m, ps, { final: true, defer: true });
     let step = gen.next();
@@ -2992,6 +2995,134 @@ test('Pillar 1-m v27: R14 econPin fields Suzuran #2 by yielding duplicate 2nd 1-
     const uids = new Set(lineup.map((u) => u.uid));
     assert.ok(uids.has(ft.uid) && uids.has(suz1.uid) && uids.has(suz2.uid), 'R14 econPin must field *Flametail + BOTH Suzurans');
     assert.equal([s1, s2].filter((u) => uids.has(u.uid)).length, 1, 'duplicate 2nd 1-star Saria yields its slot to Suzuran #2 while 1st Saria stays');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v28: r15BankedBondPlan caps targets, favors multi-bond base, and protects activators in liquidate & hand-room sells', () => {
+  const { m, gd, ps } = makeHyper(172, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    const silver = give(m, ps, 'chess_char_5_14_a', 'hand'); // SilverAsh the Reignfrost (kjeragShip + investShip + swiftShip)
+    const degen = give(m, ps, 'chess_char_6_19_a', 'hand'); // Degenbrecher (kjeragShip + kazimierzShip + swiftShip)
+    const filler = give(m, ps, 'chess_char_2_01_a', 'hand');
+    // Inactive banked bonds: swiftShip 738L (ready: 2/2!), kjeragShip 358L (missing 1), kazimierzShip 300L (missing 2), siracusaShip 200L (missing 3)
+    ps.recompute();
+    ps.layers.investShip = 111;
+    ps.bonds.investShip = { count: 3, active: true, tier: 1, layers: 111 };
+    ps.layers.swiftShip = 738;
+    ps.bonds.swiftShip = { count: 0, active: false, tier: 0, layers: 738 };
+    ps.layers.kjeragShip = 358;
+    ps.bonds.kjeragShip = { count: 0, active: false, tier: 0, layers: 358 };
+    ps.layers.kazimierzShip = 300;
+    ps.bonds.kazimierzShip = { count: 0, active: false, tier: 0, layers: 300 };
+    ps.layers.siracusaShip = 200;
+    ps.bonds.siracusaShip = { count: 0, active: false, tier: 0, layers: 200 };
+
+    const plan = r15BankedBondPlan(m, ps, gd);
+    assert.ok(plan.targets.has('swiftShip'), 'ready 738L swiftShip must be targeted');
+    assert.ok(plan.targets.has('kjeragShip'), '1-missing 358L kjeragShip must be targeted');
+    assert.ok(!plan.targets.has('siracusaShip'), '3-missing lower bond must be excluded by bounded missing sum');
+    assert.ok(plan.keepUids.has(silver.uid) && plan.keepUids.has(degen.uid), 'both multi-bond activators must be protected');
+    assert.ok(!plan.keepUids.has(filler.uid), 'unrelated filler must not be protected');
+
+    liquidateHiddenRoundDeadPieces(m, ps);
+    assert.ok(ps.find(silver.uid) && ps.find(degen.uid), 'liquidateHiddenRoundDeadPieces must keep banked-bond activators');
+
+    // Fill remaining hand slots with weak fodder; makePrtsHandRoom must sell fodder instead of banked activators.
+    const fodder = [];
+    while (freeSlot(ps.hand) >= 0) {
+      fodder.push(give(m, ps, 'chess_char_1_03_a', 'hand'));
+    }
+    const freed = makePrtsHandRoom(m, ps);
+    assert.equal(freed, true);
+    assert.ok(ps.find(silver.uid) && ps.find(degen.uid), 'makePrtsHandRoom must preserve banked-bond activators under tight hand');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v28: Damazti refuses low-layer inactive emblem when banked bond exists and R15 emblem buy uses morph bridge capacity', () => {
+  const { m, ps } = makeHyper(173, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    const swire = give(m, ps, SWIRE_ALTER_BASE, 'board', legalTileFor(m, ps, SWIRE_ALTER_BASE));
+    const emb = giveItem(m, ps, 'chess_item_3_09_e_a', 'hand'); // Durable Victorian Hammer (victoriaShip)
+    ps.equip(emb.uid, swire.uid);
+    const morph = giveItem(m, ps, 'chess_item_6_09_e_a', 'hand'); // Damazti Isomorph
+    ps.recompute();
+    ps.layers.victoriaShip = 15;
+    ps.bonds.victoriaShip = { count: 0, active: false, tier: 0, layers: 15 };
+    ps.layers.swiftShip = 738;
+    ps.bonds.swiftShip = { count: 0, active: false, tier: 0, layers: 738 };
+
+    equipPrtsItemsFull(m, ps);
+    assert.equal(
+      (swire.items || []).some((it) => it.uid === morph.uid),
+      false,
+      'Damazti must stay held instead of burning onto 15L inactive victoriaShip emblem',
+    );
+  } finally {
+    m.dispose();
+  }
+
+  // R15 emblem buying allows 3-piece banked bond with 1 native unit + 2 morph slots.
+  const b = makeHyper(174, { round: 15, lp: 15, funds: 16, level: 6 });
+  try {
+    const c1 = give(b.m, b.ps, 'chess_char_5_14_a', 'board', legalTileFor(b.m, b.ps, 'chess_char_5_14_a')); // kjeragShip
+    const c2 = give(b.m, b.ps, DUSK_BASE, 'board', legalTileFor(b.m, b.ps, DUSK_BASE));
+    const c3 = give(b.m, b.ps, SWIRE_ALTER_BASE, 'board', legalTileFor(b.m, b.ps, SWIRE_ALTER_BASE));
+    assert.ok(c1 && c2 && c3);
+    giveItem(b.m, b.ps, 'chess_item_6_09_e_a', 'hand');
+    giveItem(b.m, b.ps, 'chess_item_6_09_e_a', 'hand');
+    b.ps.recompute();
+    b.ps.layers.kjeragShip = 358;
+    b.ps.bonds.kjeragShip = { count: 1, active: false, tier: 0, layers: 358 };
+    b.ps.shop.slots = [{ kind: 'item', id: 'chess_item_5_02_e_a', price: 3, basePrice: 3, sold: false }]; // Kjeragi Nevermeltice
+    assert.equal(buyOneBossGearOrProjection(b.m, b.ps), true, 'R15 must buy banked Kjerag emblem when 1 native + 2 morphs reach threshold 3');
+  } finally {
+    b.m.dispose();
+  }
+});
+
+test('Pillar 1-m v28: neededPrepEndCopiersOnFinalRound caps copiers by remaining converter room', () => {
+  const { m, gd, ps } = makeHyper(175, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    const ast = give(m, ps, gd.goldenIdOf(ASTGENNE_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(ASTGENNE_BASE)));
+    ps.recompute();
+    ps.round.gainedChess = 100;
+    ps.round.spent = 120;
+    ps.layers.arcaneShip = 999;
+    ps.layers.skillfulShip = 850;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 999 };
+    ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 850 };
+
+    const tight = neededPrepEndCopiersOnFinalRound(m, ps, gd, [ast], ps.bonds);
+    assert.equal(tight.needed, 0, 'when golden converter alone caps remaining 149L room, 0 copiers are needed');
+
+    ps.layers.skillfulShip = 100;
+    ps.bonds.skillfulShip.layers = 100;
+    ps.round.gainedChess = 40;
+    ps.round.spent = 60;
+    const wide = neededPrepEndCopiersOnFinalRound(m, ps, gd, [ast], ps.bonds);
+    assert.equal(wide.needed, 2, 'when remaining room is huge, 2 copiers add meaningful marginal stacks');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v28: naturalInfiniteSteps with allowLevelUp=false stays at Shop L5', () => {
+  const { m, ps } = makeHyper(176, { round: 13, lp: 15, funds: 40, level: 5 });
+  try {
+    setInvest(m, ps, 161);
+    ps.shop.upgradePrice = 9;
+    ps.shop.slots = [];
+    ps.shop.freeRefreshes = 0;
+    ps.recompute();
+    const gen = naturalInfiniteSteps(m, ps, { maxActions: 10, reserve: 0, allowLevelUp: false });
+    let steps = 0;
+    while (steps < 12 && !gen.next().done) steps++;
+    assert.equal(ps.shop.level, 5, 'allowLevelUp=false must prevent auto-leveling L5->L6 on shop 0');
   } finally {
     m.dispose();
   }

@@ -4,6 +4,7 @@
 // Pure ESM (browser Worker safe): no imports from other botPrts* modules, no Math.random, no Node built-ins.
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
+import { pieceBonds } from './bondsMeta.js';
 
 /**
  * True when no later round of the match can follow the current round (Hidden Core, or a Final Assault
@@ -1051,4 +1052,140 @@ export function saleLockedUids(m, ps) {
 /** True when `piece` is one of the seat's saleLockedUids. */
 export function isSaleLocked(m, ps, piece) {
   return !!piece && saleLockedUids(m, ps).has(piece.uid);
+}
+
+/**
+ * Shared bounded R15 banked-bond activation plan (read by both buyers and sellers so they never fight).
+ * Active only on the match's final round (isLastMatchRound).
+ */
+export function r15BankedBondPlan(m, ps, gd) {
+  const empty = {
+    targets: new Set(),
+    missingTargets: new Set(),
+    keepUids: new Set(),
+    ownedByBond: new Map(),
+    targetList: [],
+  };
+  if (!isLastMatchRound(m, gd) || !ps || !gd) return empty;
+
+  const owned = ps.allChess().filter((p) => p?.kind === 'chess');
+  const pieceBondCache = new Map();
+  for (const p of owned) {
+    pieceBondCache.set(p.uid, pieceBonds(gd, p, m.rules));
+  }
+
+  const candidates = [];
+  const ownedByBond = new Map();
+  for (const bId of gd.bondIds || []) {
+    if (isBondBlockedSimple(m, gd, bId)) continue;
+    const bond = gd.bond(bId);
+    if (!bond || bond.countMode === 'BOARD_AND_DECK') continue;
+    if (ps.bonds?.[bId]?.active) continue;
+    const layers = ps.layers?.[bId] || 0;
+    if (layers < 100) continue;
+    const th0 = bond.thresholds?.[0] ?? 99;
+    if (th0 > 3) continue;
+
+    const ownedBases = new Set();
+    for (const p of owned) {
+      if (pieceBondCache.get(p.uid).includes(bId)) {
+        ownedBases.add(gd.baseIdOf(p.id));
+      }
+    }
+    const ownedCount = ownedBases.size;
+    const missing = Math.max(0, th0 - ownedCount);
+    ownedByBond.set(bId, ownedCount);
+    candidates.push({ bondId: bId, layers, th0, ownedCount, missing });
+  }
+
+  candidates.sort((a, b) => {
+    const aReady = a.missing === 0 ? 0 : (a.missing === 1 ? 1 : 2);
+    const bReady = b.missing === 0 ? 0 : (b.missing === 1 ? 1 : 2);
+    if (aReady !== bReady) return aReady - bReady;
+    if (aReady === 2) {
+      const aRatio = a.layers / Math.max(1, a.missing);
+      const bRatio = b.layers / Math.max(1, b.missing);
+      if (bRatio !== aRatio) return bRatio - aRatio;
+    }
+    if (b.layers !== a.layers) return b.layers - a.layers;
+    return a.bondId.localeCompare(b.bondId);
+  });
+
+  const targetList = [];
+  let incompleteBonds = 0;
+  let missingSum = 0;
+  for (const cand of candidates) {
+    if (cand.missing === 0) {
+      if (targetList.length < 3) targetList.push(cand);
+      continue;
+    }
+    if (incompleteBonds >= 2) continue;
+    if (missingSum + cand.missing > 3) continue;
+    targetList.push(cand);
+    incompleteBonds++;
+    missingSum += cand.missing;
+  }
+
+  const targets = new Set(targetList.map((t) => t.bondId));
+  const missingTargets = new Set(targetList.filter((t) => t.missing > 0).map((t) => t.bondId));
+  const keepUids = new Set();
+  if (!targets.size) {
+    return { targets, missingTargets, keepUids, ownedByBond, targetList };
+  }
+
+  const baseCoverage = new Map();
+  for (const p of owned) {
+    const base = gd.baseIdOf(p.id);
+    if (baseCoverage.has(base)) continue;
+    let hits = 0;
+    const pBonds = pieceBondCache.get(p.uid);
+    for (const bId of targets) {
+      if (pBonds.includes(bId)) hits++;
+    }
+    baseCoverage.set(base, hits);
+  }
+
+  for (const t of targetList) {
+    const byBase = new Map();
+    for (const p of owned) {
+      if (!pieceBondCache.get(p.uid).includes(t.bondId)) continue;
+      const base = gd.baseIdOf(p.id);
+      if (!byBase.has(base)) byBase.set(base, []);
+      byBase.get(base).push(p);
+    }
+    const baseEntries = [];
+    for (const [base, pieces] of byBase.entries()) {
+      pieces.sort((a, b) => {
+        const aGold = gd.isGolden(a.id) ? 1 : 0;
+        const bGold = gd.isGolden(b.id) ? 1 : 0;
+        if (bGold !== aGold) return bGold - aGold;
+        const aBoard = ps.find?.(a.uid)?.area === 'board' ? 1 : 0;
+        const bBoard = ps.find?.(b.uid)?.area === 'board' ? 1 : 0;
+        if (bBoard !== aBoard) return bBoard - aBoard;
+        const aTier = gd.tierOf(a.id) || 1;
+        const bTier = gd.tierOf(b.id) || 1;
+        if (bTier !== aTier) return bTier - aTier;
+        return a.uid - b.uid;
+      });
+      baseEntries.push({ base, cov: baseCoverage.get(base) || 0, best: pieces[0] });
+    }
+    baseEntries.sort((a, b) => {
+      if (b.cov !== a.cov) return b.cov - a.cov;
+      const aGold = gd.isGolden(a.best.id) ? 1 : 0;
+      const bGold = gd.isGolden(b.best.id) ? 1 : 0;
+      if (bGold !== aGold) return bGold - aGold;
+      const aBoard = ps.find?.(a.best.uid)?.area === 'board' ? 1 : 0;
+      const bBoard = ps.find?.(b.best.uid)?.area === 'board' ? 1 : 0;
+      if (bBoard !== aBoard) return bBoard - aBoard;
+      const aTier = gd.tierOf(a.best.id) || 1;
+      const bTier = gd.tierOf(b.best.id) || 1;
+      if (bTier !== aTier) return bTier - aTier;
+      return a.best.uid - b.best.uid;
+    });
+    for (const entry of baseEntries.slice(0, t.th0)) {
+      keepUids.add(entry.best.uid);
+    }
+  }
+
+  return { targets, missingTargets, keepUids, ownedByBond, targetList };
 }

@@ -44,6 +44,7 @@ import {
   isLastMatchRound,
   MIRA_BOND,
   MOUNTAIN_BASE,
+  r15BankedBondPlan,
   saleLockedUids,
   SANTALLA_BASE,
   SARIA_BASE,
@@ -803,6 +804,7 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
   const desigPolicy = prtsDesignatedPolicy(m, ps);
   const aggressiveResell = !profitOnly && desigPolicy.resellsCycleFodderAggressively(m, ps);
   const cheapPairMode = !profitOnly && desigPolicy.holdsCheapCyclePairs(m, ps, gd);
+  const bankedKeep = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd).keepUids : null;
   const pieces = ps.allChess().slice();
   if (cheapPairMode && countFree(ps.hand) <= 3) {
     // Sell cheap singletons before breaking 2-copy pairs so merges stay live when hand space tightens.
@@ -815,7 +817,7 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
     });
   }
   for (const q of pieces) {
-    if (keepUids.has(q.uid) || saleLocked.has(q.uid)) continue;
+    if (keepUids.has(q.uid) || saleLocked.has(q.uid) || bankedKeep?.has(q.uid)) continue;
     const isGolden = gd.isGolden(q.id);
     const rec = gd.chess(q.id);
     if (isGolden) {
@@ -924,6 +926,7 @@ export function* naturalInfiniteSteps(m, ps, {
   floor = 0,
   mayRefresh = null,
   buyCycleItem = null,
+  allowLevelUp = true,
 } = {}) {
   const gd = gdOf(m, ps);
   const keepUids = new Set(ps.allChess().map((q) => q.uid));
@@ -1033,9 +1036,11 @@ export function* naturalInfiniteSteps(m, ps, {
       const boughtId = ps.shop.slots[cashIdx]?.id;
       const retainUnitTarget = !!boughtId && isMultiRetriggerUnitTarget(boughtId);
       if (tryAction(() => ps.buy(cashIdx))) {
-        if (retainUnitTarget) {
+        const postBanked = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd).keepUids : null;
+        if (retainUnitTarget || postBanked?.size) {
           for (const q of ps.allChess()) {
-            if (!beforeUids.has(q.uid) && isMultiRetriggerUnitTarget(q.id)) {
+            if (beforeUids.has(q.uid)) continue;
+            if ((retainUnitTarget && isMultiRetriggerUnitTarget(q.id)) || postBanked?.has(q.uid)) {
               keepUids.add(q.uid);
             }
           }
@@ -1154,6 +1159,7 @@ export function* naturalInfiniteSteps(m, ps, {
         }
       }
       const isFinalRound = m.round >= (gd.hiddenRound ?? gd.bossRound);
+      const bankedPlan = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd) : null;
       const hasMultiRetrigger = retriggerSources(m, ps, { gd }).length >= 2;
       const visiActive = !!ps.bonds?.visiShip?.active;
       const invLNow = ps.layers?.investShip || 0;
@@ -1256,10 +1262,21 @@ export function* naturalInfiniteSteps(m, ps, {
             else if (unlockedNow && th0 === 3 && cur >= 1 && cur < th0) advancesConvBond = true;
           }
         }
+        let completesBankedBond = false;
+        let advancesBankedBond = false;
+        if (bankedPlan && bankedPlan.missingTargets.size > 0 && !ownedBases.has(base)) {
+          for (const cb of rec.bonds || []) {
+            if (!bankedPlan.missingTargets.has(cb)) continue;
+            const th0 = gd.bond(cb)?.thresholds?.[0] ?? 2;
+            const cur = bankedPlan.ownedByBond.get(cb) || 0;
+            if (cur + 1 >= th0) completesBankedBond = true;
+            else advancesBankedBond = true;
+          }
+        }
         const freeHandNow = countFree(ps.hand);
         const hotSpin = invMul >= 3 || visiHot || miraHot;
-        if (!merges && !isPrinter && !fillsBridge && !completesConvBond && !advancesConvBond) return;
-        if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsUnitTarget && !completesConvBond && !advancesConvBond
+        if (!merges && !isPrinter && !fillsBridge && !completesConvBond && !advancesConvBond && !completesBankedBond && !advancesBankedBond) return;
+        if (hotSpin && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsUnitTarget && !completesConvBond && !advancesConvBond && !completesBankedBond && !advancesBankedBond
           && (freeHandNow < 5 || ps.funds - price < reserve + 8)) return;
         const convMinFunds = (wantsConverter && (unlockedNow || isBossRound))
           || wantsSaria || wantsCopyEnd || wantsUnitTarget
@@ -1267,12 +1284,15 @@ export function* naturalInfiniteSteps(m, ps, {
           : (reserve + 2);
         if ((wantsConverter || wantsSaria || wantsCopyEnd || wantsUnitTarget || completesConvBond) && !merges && !completesBridge
           && (freeHandNow < 1 || ps.funds - price < convMinFunds)) return;
-        if (advancesConvBond && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsCopyEnd && !wantsUnitTarget && !completesConvBond
+        if ((completesBankedBond || advancesBankedBond) && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsCopyEnd && !wantsUnitTarget && !completesConvBond
           && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
-        if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsUnitTarget && !wantsCopyStart && !wantsCopyEnd && !completesConvBond && !advancesConvBond
+        if (advancesConvBond && !merges && !completesBridge && !wantsConverter && !wantsSaria && !wantsCopyEnd && !wantsUnitTarget && !completesConvBond && !completesBankedBond && !advancesBankedBond
+          && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
+        if (!hotSpin && !merges && !completesBridge && !wantsEx501 && !wantsMtn && !wantsConverter && !wantsSaria && !wantsRetrigger && !wantsUnitTarget && !wantsCopyStart && !wantsCopyEnd && !completesConvBond && !advancesConvBond && !completesBankedBond && !advancesBankedBond
           && (freeHandNow < 2 || ps.funds - price < reserve + 2)) return;
         const sc = (merges ? 200 : 0) + (completesBridge ? 170 : 0) + (wantsMtn ? 165 : 0) + (wantsUnitTarget ? 162 : 0) + (wantsEx501 ? 155 : 0)
           + (completesConvBond ? 156 : 0) + (advancesConvBond ? 136 : 0)
+          + (completesBankedBond ? 154 : 0) + (advancesBankedBond ? 132 : 0)
           + (wantsRetrigger ? 158 : 0) + (wantsCopyStart ? 148 : 0) + ((wantsCopyEnd || wantsSaria) ? 148 : 0)
           + (wantsSwire ? 145 : 0) + (base === ASTGENNE_BASE && wantAstgenne ? 150 : 0)
           + (base === DUSK_BASE && wantDusk ? 142 : 0)
@@ -1281,7 +1301,7 @@ export function* naturalInfiniteSteps(m, ps, {
         if (sc > engineScore) {
           engineScore = sc;
           engineIdx = idx;
-          engineLockBuy = merges || isPrinter || fillsBridge || completesConvBond || advancesConvBond;
+          engineLockBuy = merges || isPrinter || fillsBridge || completesConvBond || advancesConvBond || completesBankedBond || advancesBankedBond;
         }
       });
       if (engineIdx >= 0) {
@@ -1337,7 +1357,7 @@ export function* naturalInfiniteSteps(m, ps, {
     const midL6Spare = visiOnlyNoInv
       ? (upPrice <= 4 ? 6 : 18)
       : ((m.round <= 11 && investActive && (ps.layers?.investShip || 0) < 100) ? 16 : 6);
-    if (!profitOnly && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
+    if (!profitOnly && allowLevelUp && ps.shop?.level === 5 && m.round >= 9 && m.round < gd.bossRound
       && (!needInvestFill || m.round >= 12)
       && (visiL >= 150 || invMul >= 3)
       && (!visiOnlyNoInv || upPrice === 0)

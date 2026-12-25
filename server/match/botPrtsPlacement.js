@@ -54,6 +54,7 @@ import {
   deckCountingBonds,
   hasUnlockedEngine,
   HYPER_WARM_MIN_LP,
+  isLastMatchRound,
   isSaleLocked,
   MOUNTAIN_BASE,
   prtsLpDanger,
@@ -65,6 +66,7 @@ import {
   hitsFlyRec,
   isBlockerRec,
   makePrtsHandRoom,
+  neededPrepEndCopiersOnFinalRound,
   prtsChooseLineup,
   prtsLineupScore,
 } from './botPrtsEconomy.js';
@@ -3535,7 +3537,7 @@ function buildHiddenCoreDpsLineups(m, ps, chosen, model, { keepUids = null } = {
       layers: ps.layers,
       bondCountBonus: ps.bondCountBonus,
     });
-    const bondDropPenalty = activeCoreBondSum(baseBonds, nextBonds, gd);
+    const bondDropPenalty = activeCoreBondSum(baseBonds, nextBonds, gd, ps.layers);
     const bringsInDiy = ins.some((p) => !!gd.chess(p.id)?.diyFor);
     if (bringsInDiy && bondDropPenalty > 0) continue;
     rankedAlts.push({
@@ -3895,9 +3897,12 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         }
       }
       if (hasUncappedConvInChosen) {
+        const maxCopiers = isLastMatchRound(m, gd)
+          ? neededPrepEndCopiersOnFinalRound(m, ps, gd, chosen).needed
+          : 2;
         let keptCopiers = 0;
         for (const p of chosen) {
-          if (keptCopiers >= 2) break;
+          if (keptCopiers >= maxCopiers) break;
           if (!p || p.kind !== 'chess') continue;
           const rec = gd.chess(p.id);
           if (rec && classifyEngineRole(gd, rec).isCopyPrepFin) {
@@ -4568,14 +4573,21 @@ export function infectionTilesOf(m, ps) {
   return tiles;
 }
 
-function activeCoreBondSum(baseBonds, nextBonds, gd) {
+function activeCoreBondSum(baseBonds, nextBonds, gd, layers = null) {
   let dropPenalty = 0;
   for (const id of gd.bondIds || []) {
     const b = gd.bond(id);
-    if (!b?.isCore) continue;
+    if (!b) continue;
     const prevTier = baseBonds?.[id]?.active ? (baseBonds[id].tier || 1) : 0;
     const nextTier = nextBonds?.[id]?.active ? (nextBonds[id].tier || 1) : 0;
-    if (nextTier < prevTier) dropPenalty += 500 * (prevTier - nextTier);
+    if (b.isCore) {
+      if (nextTier < prevTier) dropPenalty += 500 * (prevTier - nextTier);
+      continue;
+    }
+    if (b.countMode !== 'BOARD_AND_DECK' && prevTier > 0 && nextTier === 0) {
+      const l = layers?.[id] ?? baseBonds?.[id]?.layers ?? 0;
+      if (l >= 100) dropPenalty += Math.min(900, Math.round(l * 1.1));
+    }
   }
   return dropPenalty;
 }
