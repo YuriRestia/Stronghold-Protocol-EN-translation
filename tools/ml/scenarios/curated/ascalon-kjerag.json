@@ -1,0 +1,34 @@
+{
+  "id": "ascalon-kjerag",
+  "diy": [
+    {
+      "tier": 5,
+      "index": 0,
+      "charId": "char_4132_ascln",
+      "skillIndex": 1,
+      "uniEquipId": "uniequip_002_ascln"
+    }
+  ],
+  "gifts": [
+    {
+      "round": 7,
+      "chess": "chess_char_3_14_a"
+    },
+    {
+      "round": 7,
+      "chess": "chess_char_4_22_a"
+    },
+    {
+      "round": 7,
+      "diy": 0
+    },
+    {
+      "round": 7,
+      "item": "chess_item_5_02_e_a"
+    },
+    {
+      "round": 7,
+      "item": "chess_item_6_09_e_a"
+    }
+  ]
+}

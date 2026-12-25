@@ -484,9 +484,15 @@ export class MatchBoss {
    * @param {boolean} perfect the player's own field was perfect and the team won (`_finishFinal`)
    */
   _settleBossBounties(ps, pp, perfect) {
-    let coins = Math.max(0, Math.trunc(Number(pp.coins) || 0));
+    const battleCoins = Math.max(0, Math.trunc(Number(pp.coins) || 0));
+    let coins = battleCoins;
     if (perfect) for (const b of ps.bounties) if (b.card.payout === 'perfect') coins += b.card.coin;
-    if (coins > 0) { ps.pendingFunds += coins; ps.stats.fundsGained += coins; }
+    if (coins > 0) {
+      // in two parts, labelled for the match record's detail mode (records.js); the sum is unchanged
+      if (battleCoins !== 0) ps.addPendingFunds(battleCoins, { reason: 'battle' });
+      if (coins !== battleCoins) ps.addPendingFunds(coins - battleCoins, { reason: 'bounty:perfect' });
+      ps.stats.fundsGained += coins;
+    }
     if (!ps.bounties.length) return;
     for (const b of ps.bounties) b.roundsLeft--;
     ps.bounties = ps.bounties.filter((b) => b.roundsLeft > 0);

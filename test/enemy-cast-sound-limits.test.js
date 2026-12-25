@@ -173,5 +173,5 @@ test('the view reports rate 0 while the sandbox holds the battle (setFrozen)', (
   const src = readFileSync(new URL('../public/js/render/app.js', import.meta.url), 'utf8');
   assert.match(src, /timeScale\(\) \{ return frozen \? 0 : ctx\.timeScale\(\); \}/);
   const sb = readFileSync(new URL('../public/dev/sandbox.js', import.meta.url), 'utf8');
-  assert.match(sb, /audio\.setBattleView\?\.\(\{ rate: \(\) => sb\.view\?\.timeScale\?\.\(\) \?\? 1 \}\)/, 'the sandbox feeds the view rate to audio');
+  assert.match(sb, /audio\.setBattleView\?\.\(\{[\s\S]*?rate:\s*\(\)\s*=>\s*sb\.view\?\.timeScale\?\.\(\)\s*\?\?\s*1[\s\S]*?\}\)/, 'the sandbox feeds the view rate to audio');
 });

@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseStage, buildTileQuads, splitQuadGroups, sortQuadOrder, rowDepthKey, boxDepthKey, ROW_KEY } from '../../public/js/render/tiles.js';
-import { unitDepthKey, PLANE_DEPTH, skinPlaneDepth, groundZ, placeOnGround } from '../../public/js/render/units.js';
+import { unitDepthKey, unitPlaneNdcZ, PLANE_DEPTH, skinPlaneDepth, groundZ, placeOnGround } from '../../public/js/render/units.js';
+import { boardViewProj } from '../../public/js/render/vfx/system.js';
 import { windUpPlan, MAX_WIND_SPEEDUP } from '../../public/js/render/spine.js';
 import { presetCamera } from '../../public/js/render/projection.js';
 import { SnapshotBuffer } from '../../public/js/render/interp.js';
@@ -103,6 +104,31 @@ describe('depth keys', () => {
     // dragged piece at row 10 never ties with (nor passes) a ground unit one row in front
     assert.ok(unitDepthKey(cam, 4, 10, 1) < unitDepthKey(cam, 4, 9, 0) - 1);
     assert.ok(unitDepthKey(cam, 4, 10, 1) < unitDepthKey(cam, 4, 8.9, 0));
+  });
+
+  test('unitPlaneNdcZ matches boardViewProj Z and occludes pen enemies behind row-13 pipe', () => {
+    const vp = boardViewProj(cam, 1920, 1080, 0.5, cam.dist + 60);
+    const projectNdcZ = (x, y, z) => {
+      const cz = vp[2] * x + vp[6] * y + vp[10] * z + vp[14];
+      const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+      return cz / cw;
+    };
+    const penEnemyZ = unitPlaneNdcZ(cam, 8, 14, 0, PLANE_DEPTH.enemy, 0.5, cam.dist + 60);
+    const row13PipeZ = projectNdcZ(8, 13.2, 0.55);
+    assert.ok(penEnemyZ > row13PipeZ, `pen enemy ndcZ (${penEnemyZ}) should sit behind row-13 pipe (${row13PipeZ})`);
+
+    const allyOnTileZ = unitPlaneNdcZ(cam, 4, 10, 0.3, PLANE_DEPTH.ally, 0.5, cam.dist + 60);
+    const floorAtFeetZ = projectNdcZ(4, 10, 0.3);
+    assert.ok(allyOnTileZ < floorAtFeetZ, `ally ndcZ (${allyOnTileZ}) should sit slightly in front of its own tile center (${floorAtFeetZ})`);
+    assert.ok(Math.abs(unitPlaneNdcZ(cam, 4, 10, 0, 0, 0.5, cam.dist + 60) - projectNdcZ(4, 10, 0)) < 1e-6);
+  });
+
+  test('3D board depth test is scoped strictly to pen enemies (inPen) so bench/board props never clip units', () => {
+    const unitsSrc = readFileSync(path.join(ROOT, 'public/js/render/units.js'), 'utf8');
+    const appSrc = readFileSync(path.join(ROOT, 'public/js/render/app.js'), 'utf8');
+    assert.match(unitsSrc, /this\.ctx\.unitDepthZ\s*&&\s*this\.info\?\.inPen\s*&&\s*this\.lift\s*<=\s*0/);
+    assert.match(appSrc, /function setPenList[\s\S]*?inPen:\s*true/);
+    assert.doesNotMatch(appSrc, /function setLeader[\s\S]*?inPen:\s*true/);
   });
 });
 

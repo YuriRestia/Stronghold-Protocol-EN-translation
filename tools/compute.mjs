@@ -131,6 +131,14 @@ export function nextChunk(job, running = new Set(), exists = fs.existsSync) {
 }
 /** A job is ready when everything it waits for is finished. */
 export const ready = (job, all, exists) => (job.after ?? []).every((id) => { const o = all.find((j) => j.id === id); return o && isDone(o, exists); });
+/** Whether `job` is throttled by `maxConcurrent`, `minIntervalMs`, or `maxCpuShare`. */
+export function jobThrottled(job, { runningCount = 0, now = Date.now(), lastLaunch = 0, jobWallMs = 0, totalWallMs = 0, hasUnboundedOther = false } = {}) {
+  if (job.maxConcurrent != null && runningCount >= job.maxConcurrent) return true;
+  if (job.minIntervalMs != null && lastLaunch > 0 && now - lastLaunch < job.minIntervalMs) return true;
+  if (job.maxCpuShare != null && hasUnboundedOther && totalWallMs > 1000 && (jobWallMs / totalWallMs) > job.maxCpuShare) return true;
+  return false;
+}
+
 /** Whether the run loop is finished ('done'), has at least one ready job ('runnable'), or cannot make progress ('stuck'). */
 export function loopState(jobs, all, exists = fs.existsSync) {
   if (jobs.every((j) => isDone(j, exists))) return 'done';
@@ -138,22 +146,29 @@ export function loopState(jobs, all, exists = fs.existsSync) {
   return 'stuck';
 }
 
-export function loadJobs() {
-  const jobs = [];
-  for (const d of JOB_DIRS) {
+export function loadJobs(dirs = JOB_DIRS) {
+  const byId = new Map();
+  for (const d of dirs) {
     if (!fs.existsSync(d)) continue;
     for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.json')).sort()) {
       try {
         const j = JSON.parse(fs.readFileSync(path.join(d, f), 'utf8'));
-        if (j.disabled) continue;
-        const seeded = Number.isInteger(j.seed) && j.size > 0;
-        if (j.id == null || !Array.isArray(j.argv) || !(seeded || j.items?.dir)) {
-          console.error(`compute: skipping ${f}: needs id, argv, and either an integer seed and a size, or items.dir`);
-          continue;
-        }
-        jobs.push({ threads: 1, size: 1, ...j, file: f });
+        if (j.id == null) { console.error(`compute: skipping ${f}: needs id`); continue; }
+        const prev = byId.get(j.id);
+        const merged = prev ? { ...prev, ...j, file: f } : { threads: 1, size: 1, ...j, file: f };
+        byId.set(j.id, merged);
       } catch (e) { console.error(`compute: skipping ${f}: ${e.message}`); }
     }
+  }
+  const jobs = [];
+  for (const j of byId.values()) {
+    if (j.disabled) continue;
+    const seeded = Number.isInteger(j.seed) && j.size > 0;
+    if (!Array.isArray(j.argv) || !(seeded || j.items?.dir)) {
+      console.error(`compute: skipping ${j.file}: needs argv, and either an integer seed and a size, or items.dir`);
+      continue;
+    }
+    jobs.push(j);
   }
   for (const j of jobs) for (const id of j.after ?? []) {
     const o = jobs.find((x) => x.id === id);
@@ -230,9 +245,21 @@ async function run(opts) {
   process.on('SIGINT', stopNow); process.on('SIGTERM', stopNow);
 
   const running = new Map(); // key -> { child, started, job }
-  const lim = { cpu: opts.cpu, mem: opts.mem };
+  const jobStats = new Map(); // id -> { failed, lastLaunch, wallMs }
+  const statsFor = (id) => {
+    let s = jobStats.get(id);
+    if (!s) { s = { failed: 0, lastLaunch: 0, wallMs: 0 }; jobStats.set(id, s); }
+    return s;
+  };
+  const boostCpu = opts.boostCpu > 0 ? opts.boostCpu : 0;
+  const boostHours = opts.boostHours > 0 ? opts.boostHours : 0;
+  let boostUntil = boostCpu && boostHours ? Date.now() + boostHours * 3600 * 1000 : 0;
+  const lim = { cpu: boostUntil ? boostCpu : opts.cpu, mem: opts.mem };
   let target = 1, rr = 0, drain = null;
   console.log(`compute: ${jobs.length} job(s), limits cpu ${lim.cpu}% mem ${lim.mem}%, at most ${opts.max} at once. Ctrl+C or \`node tools/compute.mjs stop\` ends it.`);
+  if (boostUntil) {
+    console.log(`compute: cpu boost active: ${boostCpu}% for ${boostHours}h (until ${new Date(boostUntil).toISOString()}), then reverting to ${opts.cpu}%.`);
+  }
 
   const launch = (job) => {
     const i = nextChunk(job, new Set(running.keys()));
@@ -246,8 +273,13 @@ async function run(opts) {
     const fd = job.capture ? fs.openSync(tmp, 'w') : null;
     const env = { ...process.env };
     for (const [k, v] of Object.entries(job.env ?? {})) env[k] = fill(v, info.vars);
-    const child = spawn(process.execPath, chunkArgv(job, i, tmp), { cwd, env, stdio: ['ignore', fd ?? 'ignore', 'ignore'], windowsHide: true });
-    const rec = { child, started: Date.now(), job };
+    const child = spawn(process.execPath, chunkArgv(job, i, tmp), { cwd, env, stdio: ['ignore', fd ?? 'ignore', 'pipe'], windowsHide: true });
+    let errBuf = '';
+    child.stderr?.on('data', (d) => { if (errBuf.length < 4096) errBuf += d.toString(); });
+    const st = statsFor(job.id);
+    const started = Date.now();
+    st.lastLaunch = started;
+    const rec = { child, started, job };
     running.set(key, rec);
     const timer = setTimeout(() => { console.error(`compute: ${key} hit the 10 minute cap, killed`); child.kill(); }, HARD_CAP_MS);
     let settled = false;
@@ -256,14 +288,46 @@ async function run(opts) {
       settled = true;
       clearTimeout(timer); running.delete(key);
       if (fd != null) try { fs.closeSync(fd); } catch { /* already closed */ }
-      const secs = Math.round((Date.now() - rec.started) / 1000);
-      if (!err && code === 0 && fs.existsSync(tmp)) { fs.renameSync(tmp, info.file); job.failed = 0; console.log(`compute: ${key} done in ${secs}s`); }
-      else if (!err && job.capture && job.keepOnFail && code != null && fs.existsSync(tmp)) {
-        fs.appendFileSync(tmp, `\nexit ${code}\n`); fs.renameSync(tmp, info.file); job.failed = 0;
-        console.log(`compute: ${key} finished with exit ${code} (kept) in ${secs}s`);
+      const ms = Math.max(0, Date.now() - rec.started);
+      st.wallMs += ms;
+      const secs = Math.round(ms / 1000);
+      if (!err && code === 0 && fs.existsSync(tmp)) {
+        try {
+          fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
+          console.log(`compute: ${key} done in ${secs}s`);
+        } catch (renErr) {
+          if (renErr?.code === 'ENOENT' && fs.existsSync(info.file)) {
+            job.failed = 0; st.failed = 0;
+            console.log(`compute: ${key} done in ${secs}s (output already present)`);
+          } else {
+            fs.rmSync(tmp, { force: true });
+            st.failed += 1; job.failed = st.failed;
+            console.error(`compute: ${key} rename failed (${renErr.message}), ${st.failed} in a row`);
+          }
+        }
+      } else if (!err && job.capture && job.keepOnFail && code != null && fs.existsSync(tmp)) {
+        try {
+          fs.appendFileSync(tmp, `\nexit ${code}\n`); fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
+          console.log(`compute: ${key} finished with exit ${code} (kept) in ${secs}s`);
+        } catch (renErr) {
+          if (renErr?.code === 'ENOENT' && fs.existsSync(info.file)) {
+            job.failed = 0; st.failed = 0;
+            console.log(`compute: ${key} finished with exit ${code} (kept, output already present) in ${secs}s`);
+          } else {
+            fs.rmSync(tmp, { force: true });
+            st.failed += 1; job.failed = st.failed;
+            console.error(`compute: ${key} rename failed (${renErr.message}), ${st.failed} in a row`);
+          }
+        }
       } else {
-        fs.rmSync(tmp, { force: true }); job.failed = (job.failed || 0) + 1;
-        console.error(`compute: ${key} failed (${err ? err.message : `exit ${code}`}), ${job.failed} in a row for this job`);
+        fs.rmSync(tmp, { force: true });
+        st.failed += 1;
+        job.failed = st.failed;
+        if (errBuf) {
+          try { fs.writeFileSync(path.join(OUT, job.id, '.last-error.log'), errBuf); } catch { /* best-effort */ }
+        }
+        const firstLine = errBuf.split(/\r?\n/).find((l) => l.trim()) || '';
+        console.error(`compute: ${key} failed (${err ? err.message : `exit ${code}`}), ${st.failed} in a row${firstLine ? `: ${firstLine.slice(0, 120)}` : ''}`);
       }
     };
     child.on('error', (err) => finish(null, err));
@@ -274,18 +338,37 @@ async function run(opts) {
   while (true) {
     if (fs.existsSync(STOP)) stopping = true;
     if (!stopping) {
+      // Live-reload job definitions so human edits (disabled flag, new model sizes) apply without restarting.
+      const freshAll = loadJobs();
+      for (const j of freshAll) j.failed = statsFor(j.id).failed;
+      const freshJobs = freshAll.filter((j) => !isDone(j));
+      if (boostUntil && Date.now() >= boostUntil) {
+        lim.cpu = opts.cpu;
+        boostUntil = 0;
+        console.log(`compute: cpu boost ended, reverting cpu limit to ${opts.cpu}%.`);
+      }
       target = retarget(target, sampleLoad(), lim, opts.max);
       if (drain && (drain.disabled || (drain.failed || 0) >= 3 || isDone(drain))) drain = null;
       const runKeys = () => new Set(running.keys());
-      const state = loopState(jobs, all);
+      const state = loopState(freshJobs, freshAll);
       if (state === 'done' && !running.size) { console.log('compute: every job is finished.'); break; }
       if (state === 'stuck' && !running.size && !drain) {
         console.error('\n!!!!!!!! compute: no runnable job left (failing, disabled, or blocked on "after"), exiting !!!!!!!!\n');
         process.exitCode = 2;
         break;
       }
-      const live = jobs.filter((j) => !j.disabled && (j.failed || 0) < 3 && !isDone(j) && ready(j, all));
-      const open = live.filter((j) => nextChunk(j, runKeys()) !== -1);
+      const live = freshJobs.filter((j) => !j.disabled && (j.failed || 0) < 3 && !isDone(j) && ready(j, freshAll));
+      const openAll = live.filter((j) => nextChunk(j, runKeys()) !== -1);
+      const now = Date.now();
+      let totalWallMs = 0;
+      for (const s of jobStats.values()) totalWallMs += s.wallMs;
+      for (const r of running.values()) totalWallMs += Math.max(0, now - r.started);
+      const hasUnboundedOther = openAll.some((j) => j.maxCpuShare == null);
+      const open = openAll.filter((j) => {
+        const runningCount = [...running.values()].filter((r) => r.job.id === j.id).length;
+        const st = statsFor(j.id);
+        return !jobThrottled(j, { runningCount, now, lastLaunch: st.lastLaunch, jobWallMs: st.wallMs, totalWallMs, hasUnboundedOther });
+      });
       const exclusiveOn = [...running.values()].some((r) => r.job.exclusive);
       if (drain) { if (!running.size) { launch(drain); drain = null; } }
       else if (!exclusiveOn) {
@@ -297,7 +380,7 @@ async function run(opts) {
           if (j.exclusive) break;
         }
       }
-      if (!running.size && !drain && loopState(jobs, all) === 'stuck') {
+      if (!running.size && !drain && loopState(freshJobs, freshAll) === 'stuck') {
         console.error('\n!!!!!!!! compute: no runnable job left (failing, disabled, or blocked on "after"), exiting !!!!!!!!\n');
         process.exitCode = 2;
         break;
@@ -326,7 +409,13 @@ function main() {
     child.unref();
     console.log(`compute: started in the background (pid ${child.pid}), log compute/run.log. \`node tools/compute.mjs stop\` ends it.`); return;
   }
-  run({ cpu: val('--cpu', 80), mem: val('--mem', 80), max: val('--max', Math.max(1, os.cpus().length - 1)) });
+  run({
+    cpu: val('--cpu', 80),
+    mem: val('--mem', 80),
+    max: val('--max', Math.max(1, os.cpus().length - 1)),
+    boostCpu: val('--boost-cpu', 0),
+    boostHours: val('--boost-hours', 0),
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

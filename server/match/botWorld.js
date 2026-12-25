@@ -6,6 +6,8 @@
 //
 // Runs in Node and in a browser Worker: no Node APIs.
 
+import { LEAK_SIGNAL_FIELD, validLeakSignal } from './botPrtsLeakSignal.js';
+
 /** Seat fields rebuilt on the other side: back references and caches (`_botRangeRecs` is 110 KB late in a match). */
 const NEVER_SEAT = new Set(['m', 'gd', '_deployMap', '_botRangeRecs']);
 
@@ -17,7 +19,9 @@ export const MATCH_FIELDS = Object.freeze(['roomCode', 'mode', 'difficulty', 'mo
   'clientCombat', 'aiPicksLast', 'offers', 'hostId', 'deadline', 'startedAt', 'roomScale', 'oneForAll',
   // (Fish Edition) the room's lobby rules (shared/rules.js): the prep reads them (deploy cap, funds, prices, the risk tags),
   // and the SPA-CC Patriot card's state (MatchSpDraft), which the risk bounties read
-  'lobbyRules', 'ccPatriotOffered', 'ccPatriotTaken']);
+  'lobbyRules', 'ccPatriotOffered', 'ccPatriotTaken',
+  // (fork) the PRTS measurement switch of sweeps (MatchCore.js, botPrtsJudge.js prtsHyperJudge): absent in live rooms
+  'prtsHyperJudge']);
 
 /** A value that cannot cross as data (a function, a class instance the codec does not know). */
 export class BotWorldError extends Error {}
@@ -91,6 +95,27 @@ export function encodeMemo(ps) {
 export function applyMemo(ps, memo) {
   if (!memo || typeof memo !== 'object') return;
   for (const k of Object.keys(memo)) if (isMemoField(k)) ps[k] = decode(memo[k]);
+}
+
+/**
+ * (fork, PRTS playbook RH5) The memo a plan batch carries: the seat's leak forecast of this round
+ * (botPrtsLeakSignal.js), when it published one in its plan stage; null otherwise (the batch carries no memo).
+ * @param {any} ps @param {number} round
+ */
+export function encodePlanMemo(ps, round) {
+  const signal = validLeakSignal(ps?.[LEAK_SIGNAL_FIELD]);
+  return signal && signal.round === round ? { [LEAK_SIGNAL_FIELD]: signal } : null;
+}
+
+/**
+ * Store a plan batch's memo on the real seat: only a well-formed leak forecast of this round, nothing else (the rest of
+ * the memo comes with the final batch). The seats after it read it in their snapshots.
+ * @param {any} ps @param {any} memo @param {number} round
+ */
+export function applyPlanMemo(ps, memo, round) {
+  if (!memo || typeof memo !== 'object') return;
+  const signal = validLeakSignal(memo[LEAK_SIGNAL_FIELD]);
+  if (signal && signal.round === round) ps[LEAK_SIGNAL_FIELD] = signal;
 }
 
 /**

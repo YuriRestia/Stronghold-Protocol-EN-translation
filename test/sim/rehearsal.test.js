@@ -6,7 +6,7 @@
 // hands one such run to a browser is test/match/rehearsal-delegate.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RehearsalRun, FA_LEAK_SECONDS } from '../../server/sim/rehearsal.js';
+import { RehearsalRun, FA_LEAK_SECONDS, outcomeKeys } from '../../server/sim/rehearsal.js';
 
 test('the shared comparison scores leaks, then kills, then the earlier candidate', () => {
   const res = (n, killed) => ({ perPlayer: { p: { killed, total: 9, leaked: Array.from({ length: n }, () => ({ enemyKey: 'e', counted: true })) } } });
@@ -114,4 +114,31 @@ test('a candidate the slice never steps cannot run the whole list past the calle
   assert.equal(unbuilt.run(() => false), true);
   assert.deepEqual(errors, [1]);
   assert.equal(unbuilt.score.index, 2);
+});
+
+test('a run\'s `record` (the theater\'s layout record) keeps each outcome and each early stop, and changes no pick', () => {
+  const res = (n, killed) => ({ reason: 'cleared', time: 30, perPlayer: { p: { killed, total: 9, leaked: Array.from({ length: n }, () => ({ enemyKey: 'e', counted: true })) } } });
+  const done = (r) => () => ({ finished: true, result: () => r, forceEnd() {}, step() {} });
+  // never finishes on its own: 2 counted leaks already, so the 64-tick check stops it behind a 0-leak candidate
+  const leaking = () => {
+    const b = { finished: false, time: 0, result: () => res(2, 1), forceEnd() {}, step() { b.time += 1 / 30; } };
+    return b;
+  };
+  const list = () => [done(res(0, 3)), leaking, done(res(1, 9)), done(res(0, 5))];
+  const plain = new RehearsalRun(list(), 'p', 300, { order: 'losses' });
+  plain.run();
+  const record = [];
+  const kept = new RehearsalRun(list(), 'p', 300, { order: 'losses', record });
+  kept.run();
+  assert.equal(kept.score.index, plain.score.index, 'the same pick with and without the record');
+  assert.equal(kept.score.index, 3, 'more kills on equal leaks');
+  assert.equal(record.length, 4);
+  assert.equal(record[1].stopped, true, 'the early stop is recorded');
+  assert.equal(record[1].leaks, 2);
+  assert.ok(record[1].at > 2 && record[1].at < 2.2, `stopped at the 64-tick check (${record[1].at})`);
+  const k = outcomeKeys(record[3], 'p');
+  assert.deepEqual({ leaks: k.leaks, kills: k.kills, lost: k.lost, time: k.time }, { leaks: 0, kills: 5, lost: 0, time: 30 });
+  assert.equal(outcomeKeys(record[2], 'p').leaks, 1);
+  assert.equal(outcomeKeys(record[0], 'nobody'), null, 'no result for that player');
+  assert.throws(() => new RehearsalRun([], 'p', 10, { record: {} }), RangeError);
 });

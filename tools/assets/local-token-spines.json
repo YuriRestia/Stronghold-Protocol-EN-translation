@@ -1921,6 +1921,102 @@
         ]
       }
     },
+    "token_10040_siege2_vlion": {
+      "skel": "token_10040_siege2_vlion.skel",
+      "atlas": "token_10040_siege2_vlion.atlas",
+      "textures": [
+        "token_10040_siege2_vlion.png"
+      ],
+      "pma": false,
+      "anims": {
+        "idle": "Idle",
+        "deploy": "Start",
+        "attack": {
+          "begin": null,
+          "loop": "Attack",
+          "end": null
+        },
+        "attackDown": null,
+        "skill": {
+          "begin": null,
+          "loop": "Attack",
+          "end": null,
+          "via": "attack",
+          "index": 0,
+          "idle": null
+        },
+        "die": "Die_1",
+        "move": null,
+        "stun": {
+          "begin": null,
+          "loop": "Stun",
+          "end": null
+        }
+      },
+      "animations": {
+        "Attack": 1.267,
+        "Default": 0,
+        "Die_1": 1,
+        "Die_2": 1,
+        "Idle": 1.333,
+        "Start": 0.5,
+        "Stun": 0.833
+      },
+      "events": [
+        "OnAttack",
+        "OnStart"
+      ],
+      "hits": {
+        "Attack": [
+          0.5
+        ]
+      },
+      "bounds": null,
+      "extents": {
+        "Attack": [
+          -357,
+          -360,
+          271,
+          28
+        ],
+        "Default": [
+          -285,
+          -325,
+          220,
+          3
+        ],
+        "Die_1": [
+          -327,
+          -344,
+          243,
+          45
+        ],
+        "Die_2": [
+          -321,
+          -364,
+          224,
+          26
+        ],
+        "Idle": [
+          -296,
+          -326,
+          221,
+          13
+        ],
+        "Start": [
+          -285,
+          -325,
+          223,
+          35
+        ],
+        "Stun": [
+          -326,
+          -339,
+          230,
+          22
+        ]
+      }
+    },
     "token_10041_cathy_catsld": {
       "skel": "token_10041_cathy_catsld.skel",
       "atlas": "token_10041_cathy_catsld.atlas",

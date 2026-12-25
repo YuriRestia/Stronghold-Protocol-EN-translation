@@ -1,0 +1,22 @@
+{
+  "id": "precision-999-passenger",
+  "gifts": [
+    {
+      "round": 9,
+      "layers": "preciShip",
+      "count": 999
+    },
+    {
+      "round": 9,
+      "chess": "chess_char_6_05_a"
+    },
+    {
+      "round": 9,
+      "item": "chess_item_3_02_e_a"
+    },
+    {
+      "round": 9,
+      "item": "chess_item_6_09_e_a"
+    }
+  ]
+}

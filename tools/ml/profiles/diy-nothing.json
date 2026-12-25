@@ -1,0 +1,7 @@
+{
+  "id": "diy-nothing",
+  "tactics": [
+    { "tactic": "sell-singles", "params": { "fromRound": 9, "maxTier": 2 } },
+    { "tactic": "plan-items", "params": { "set": "both", "fromRound": 5, "reserve": 9 } }
+  ]
+}

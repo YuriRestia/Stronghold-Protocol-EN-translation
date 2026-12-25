@@ -10,6 +10,7 @@ import { DATA, makeMatch } from './harness.js';
 import { createFakeBotHost, nodeBotEnv } from './fakeBotHost.js';
 import { createBattleFromSpec, resultDigest } from '../../server/sim/spec.js';
 import { hasGeneratedData } from '../../server/sim/simdata.js';
+import { installRecorder } from '../../server/match/records.js';
 
 const REAL = { skip: !hasGeneratedData() };
 // ids in the platform's formats (net.js 'p_' + 10 hex, lobby.js 'ai_' + 8 hex), names a record must never carry
@@ -19,8 +20,9 @@ const SEATS = [
   { seat: 2, playerId: 'ai_cafef00d', name: 'AI-Three', isBot: true, connected: true },
 ];
 
-function play(record) {
+function play(record, { detail = false } = {}) {
   const h = makeMatch({ mode: 'coop', difficulty: 'FUNNY', seats: SEATS.map((s) => ({ ...s })), seed: 11, record, clientCombat: true, captureFrames: false });
+  if (detail) installRecorder(h.m, { detail: true });
   h.autoHumans();
   h.m.start();
   h.run(() => h.ended != null, { maxSteps: 5e7 });
@@ -30,6 +32,22 @@ function play(record) {
 
 let on = null;
 const recorded = () => (on ??= play(true));
+let detailed = null;
+const recordedDetail = () => (detailed ??= play(undefined, { detail: true }));
+
+/** The detail mode's fields (records.js header), taken out of a copy of a detail record. */
+function withoutDetail(record) {
+  const r = structuredClone(record);
+  delete r.detail;
+  for (const row of r.rounds) {
+    for (const s of Object.values(row.seats)) for (const k of ['fundsIn', 'bench', 'benchItems', 'role']) delete s[k];
+  }
+  for (const b of r.battles) {
+    for (const k of ['time', 'end', 'boss', 'uniteLeaks', 'paid']) delete b[k];
+    for (const o of Object.values(b.out || {})) delete o.bounties;
+  }
+  return r;
+}
 
 test('off by default: nothing is installed and the summary has no record', REAL, () => {
   const h = makeMatch({ mode: 'solo', seed: 3 });
@@ -90,7 +108,14 @@ test('the record: seats, outcome, actions, shop rolls, round rows and battle spe
 });
 
 test('anonymous: no playerId, name, room code, IP or time of day anywhere in the record', REAL, () => {
-  const { record: r } = recorded().ended;
+  assertAnonymous(recorded().ended.record);
+});
+
+test('anonymous in detail mode too', REAL, () => {
+  assertAnonymous(recordedDetail().ended.record);
+});
+
+function assertAnonymous(r) {
   const json = JSON.stringify(r);
   for (const s of [...SEATS.flatMap((x) => [x.playerId, x.name]), 'TEST']) assert.equal(json.includes(s), false, `'${s}' in the record`);
   assert.equal(/\b\d{1,3}(\.\d{1,3}){3}\b/.test(json), false, 'an IPv4 address');
@@ -107,6 +132,102 @@ test('anonymous: no playerId, name, room code, IP or time of day anywhere in the
     else if (typeof v === 'number') assert.ok(!(v > 1e12 && v < 1e13), `a timestamp ${v} at ${where}`);
   };
   walk(r, 'record');
+}
+
+test('detail off: none of the detail fields, and the detail fields are all detail mode adds', REAL, () => {
+  const { record: off } = recorded().ended;
+  assert.equal('detail' in off, false);
+  for (const row of off.rounds) for (const s of Object.values(row.seats)) for (const k of ['fundsIn', 'bench', 'benchItems', 'role']) assert.equal(k in s, false, k);
+  for (const b of off.battles) {
+    for (const k of ['time', 'end', 'boss', 'uniteLeaks', 'paid']) assert.equal(k in b, false, k);
+    for (const o of Object.values(b.out || {})) assert.equal('bounties' in o, false);
+  }
+  const { record: on, ...rest } = recordedDetail().ended;
+  const { record: _r, ...restOff } = recorded().ended;
+  assert.deepEqual(rest, restOff, 'detail mode only observes: the same seed plays the same match');
+  assert.deepEqual(withoutDetail(on), off, 'without its fields a detail record is the plain record');
+});
+
+test('detail on: funds by source, bench, battle ends, boss outcome and joint defence', REAL, () => {
+  const { record: r } = recordedDetail().ended;
+  assert.equal(r.detail, 1);
+  const reasons = new Set();
+  for (const row of r.rounds) {
+    for (const s of Object.values(row.seats)) {
+      assert.equal(typeof s.fundsIn, 'object');
+      for (const [k, v] of Object.entries(s.fundsIn)) {
+        reasons.add(k);
+        assert.ok(Number.isInteger(v) && v > 0, `fundsIn.${k} = ${v}`);
+      }
+      assert.ok(Array.isArray(s.bench) && Array.isArray(s.benchItems));
+      assert.deepEqual(s.bench, [...s.bench].sort());
+      assert.ok(!('role' in s), 'no PRTS seat in this match: no role');
+    }
+  }
+  assert.ok(reasons.has('income'), `round income (${[...reasons]})`);
+  assert.ok(reasons.has('sell') || reasons.has('battle'), `sell or battle coins (${[...reasons]})`);
+  assert.equal(reasons.has('pending'), false, 'pending Funds keep the reasons they were earned with');
+  for (const b of r.battles) {
+    if (b.out == null && !b.boss) continue; // a field without a result the match used
+    assert.equal(typeof b.time, 'number', `R${b.r} ${b.field} time`);
+    assert.ok(['cleared', 'timeout', 'forced'].includes(b.end), `R${b.r} ${b.field} end ${b.end}`);
+  }
+  for (const b of r.battles.filter((x) => x.kind === 'boss' || x.kind === 'hidden')) {
+    assert.ok(b.boss, `R${b.r} ${b.field} boss outcome`);
+    assert.ok(b.boss.max > 0 && b.boss.hp >= 0 && b.boss.hp <= b.boss.max);
+    assert.equal(typeof b.boss.won, 'boolean');
+    for (const [seat, d] of Object.entries(b.boss.dmg)) assert.ok(/^s[0-2]$/.test(seat) && d >= 0);
+  }
+  const unite = r.battles.filter((b) => b.kind === 'unite');
+  assert.ok(unite.length > 0, 'a joint defence');
+  for (const b of unite) {
+    assert.ok(Array.isArray(b.uniteLeaks) && b.uniteLeaks.length > 0);
+    for (const l of b.uniteLeaks) {
+      assert.match(l.from, /^s[0-2]$/);
+      assert.ok(Number.isInteger(l.n) && l.n > 0 && l.killed >= 0 && l.killed <= l.n);
+    }
+    for (const seat of Object.keys(b.paid)) assert.match(seat, /^s[0-2]$/);
+  }
+  for (const b of r.battles.filter((x) => x.kind === 'normal')) {
+    for (const o of Object.values(b.out)) if (o.bounties) assert.ok(o.bounties.killed <= o.bounties.total && o.bounties.total > 0);
+  }
+});
+
+test('detail on: an effect\'s Funds carry its key, the runs 投资人 adds the bond\'s, paid at the next round start', REAL, () => {
+  const h = makeMatch({ mode: 'solo', seats: [{ ...SEATS[0] }], seed: 21 });
+  installRecorder(h.m, { detail: true });
+  h.m.start();
+  h.toPrep(1);
+  const ps = h.m.players.get(SEATS[0].playerId);
+  ps.bondCountBonus.investShip = 3;
+  ps.recompute();
+  assert.equal(h.m.dispatcher.investRepeat(ps), 2);
+  // 获得时 (SERVER_GAIN): SERVER_ONCE_GOLD (garrison_26_a) puts its Funds on the next round start
+  assert.ok(ps.acquireChess('chess_char_3_01_a', { source: 'test' }));
+  const pending = ps.pendingFunds;
+  assert.ok(pending > 0 && pending % 2 === 0);
+  h.toPrep(3);
+  const row = h.m._record.rounds.find((x) => x.r === 2);
+  const funds = row.seats[ps.playerId].fundsIn; // seat ids come at finishRecord
+  assert.equal(funds['garrison:SERVER_ONCE_GOLD'], pending / 2, JSON.stringify(funds));
+  assert.equal(funds['bond:investShip'], pending / 2, JSON.stringify(funds));
+  assert.ok(funds.income > 0);
+  h.m.dispose();
+});
+
+test('detail on: a PRTS seat\'s stored roles in its round rows', REAL, () => {
+  const h = makeMatch({ mode: 'solo', seats: [{ seat: 0, playerId: 'ai_0badf00d', name: 'AI', isBot: true, connected: true }], seed: 5, botStrategy: 'prts', clientCombat: true, captureFrames: false });
+  installRecorder(h.m, { detail: true });
+  h.m.start();
+  h.run(() => h.ended != null || h.m.round > 3, { maxSteps: 2e7 });
+  const rows = h.m._record.rounds.filter((row) => row.r >= 1);
+  assert.ok(rows.length >= 2);
+  for (const row of rows) {
+    const s = Object.values(row.seats)[0];
+    assert.ok(s.role, `R${row.r} role`);
+    assert.ok(['anchor', 'hyper', 'support'].includes(s.role.designated) && ['anchor', 'hyper', 'support'].includes(s.role.effective));
+  }
+  h.m.dispose();
 });
 
 test('replay: each recorded normal battle runs from its spec to the recorded result digest', REAL, () => {

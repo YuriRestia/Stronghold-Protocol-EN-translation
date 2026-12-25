@@ -1,0 +1,260 @@
+{
+  "count": 51,
+  "scenarios": [
+    {
+      "id": "yan-investor",
+      "file": "yan-investor.json",
+      "hasDiy": false
+    },
+    {
+      "id": "siracusa-marvel",
+      "file": "siracusa-marvel.json",
+      "hasDiy": false
+    },
+    {
+      "id": "laterano-executor2",
+      "file": "laterano-executor2.json",
+      "hasDiy": false
+    },
+    {
+      "id": "ascalon-kjerag",
+      "file": "ascalon-kjerag.json",
+      "hasDiy": true
+    },
+    {
+      "id": "degenbrecher-raid",
+      "file": "degenbrecher-raid.json",
+      "hasDiy": false
+    },
+    {
+      "id": "clementia-aegir",
+      "file": "clementia-aegir.json",
+      "hasDiy": true
+    },
+    {
+      "id": "chen3-yan",
+      "file": "chen3-yan.json",
+      "hasDiy": true
+    },
+    {
+      "id": "angelina2-siracusa",
+      "file": "angelina2-siracusa.json",
+      "hasDiy": true
+    },
+    {
+      "id": "morpheus-victoria",
+      "file": "morpheus-victoria.json",
+      "hasDiy": true
+    },
+    {
+      "id": "muelsyse-comm",
+      "file": "muelsyse-comm.json",
+      "hasDiy": false
+    },
+    {
+      "id": "muelsyse-dispatch",
+      "file": "muelsyse-dispatch.json",
+      "hasDiy": false
+    },
+    {
+      "id": "muelsyse-mimic",
+      "file": "muelsyse-mimic.json",
+      "hasDiy": false
+    },
+    {
+      "id": "muelsyse-packaging",
+      "file": "muelsyse-packaging.json",
+      "hasDiy": false
+    },
+    {
+      "id": "arcane-999-pramanix2",
+      "file": "arcane-999-pramanix2.json",
+      "hasDiy": false
+    },
+    {
+      "id": "precision-999-passenger",
+      "file": "precision-999-passenger.json",
+      "hasDiy": false
+    },
+    {
+      "id": "xover-sakiko-yanShip",
+      "file": "xover-sakiko-yanShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-sakiko-sargonShip",
+      "file": "xover-sakiko-sargonShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-sakiko-victoriaShip",
+      "file": "xover-sakiko-victoriaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-sakiko-kjeragShip",
+      "file": "xover-sakiko-kjeragShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-sakiko-lateranoShip",
+      "file": "xover-sakiko-lateranoShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-sakiko-egirShip",
+      "file": "xover-sakiko-egirShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-sakiko-siracusaShip",
+      "file": "xover-sakiko-siracusaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-sakiko-kazimierzShip",
+      "file": "xover-sakiko-kazimierzShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-chen-sargonShip",
+      "file": "xover-chen-sargonShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-chen-victoriaShip",
+      "file": "xover-chen-victoriaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-chen-kjeragShip",
+      "file": "xover-chen-kjeragShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-chen-lateranoShip",
+      "file": "xover-chen-lateranoShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-chen-egirShip",
+      "file": "xover-chen-egirShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-chen-siracusaShip",
+      "file": "xover-chen-siracusaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-chen-kazimierzShip",
+      "file": "xover-chen-kazimierzShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-clementia-yanShip",
+      "file": "xover-clementia-yanShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-clementia-sargonShip",
+      "file": "xover-clementia-sargonShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-clementia-victoriaShip",
+      "file": "xover-clementia-victoriaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-clementia-kjeragShip",
+      "file": "xover-clementia-kjeragShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-clementia-lateranoShip",
+      "file": "xover-clementia-lateranoShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-clementia-siracusaShip",
+      "file": "xover-clementia-siracusaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-clementia-kazimierzShip",
+      "file": "xover-clementia-kazimierzShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-angelina2-yanShip",
+      "file": "xover-angelina2-yanShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-angelina2-sargonShip",
+      "file": "xover-angelina2-sargonShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-angelina2-victoriaShip",
+      "file": "xover-angelina2-victoriaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-angelina2-kjeragShip",
+      "file": "xover-angelina2-kjeragShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-angelina2-lateranoShip",
+      "file": "xover-angelina2-lateranoShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-angelina2-egirShip",
+      "file": "xover-angelina2-egirShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-angelina2-kazimierzShip",
+      "file": "xover-angelina2-kazimierzShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-morpheus-yanShip",
+      "file": "xover-morpheus-yanShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-morpheus-sargonShip",
+      "file": "xover-morpheus-sargonShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-morpheus-kjeragShip",
+      "file": "xover-morpheus-kjeragShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-morpheus-lateranoShip",
+      "file": "xover-morpheus-lateranoShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-morpheus-egirShip",
+      "file": "xover-morpheus-egirShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-morpheus-siracusaShip",
+      "file": "xover-morpheus-siracusaShip.json",
+      "hasDiy": true
+    },
+    {
+      "id": "xover-morpheus-kazimierzShip",
+      "file": "xover-morpheus-kazimierzShip.json",
+      "hasDiy": true
+    }
+  ]
+}

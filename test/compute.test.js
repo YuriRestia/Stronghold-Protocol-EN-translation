@@ -1,7 +1,10 @@
 // (Fish Edition) tools/compute.mjs: chunk seeds and argv templates, the next unfinished chunk, and the load rule.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chunkSeed, chunkArgv, chunkInfo, chunkFile, countDone, nextChunk, totalChunks, ready, loopState, retarget } from '../tools/compute.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chunkSeed, chunkArgv, chunkInfo, chunkFile, countDone, nextChunk, totalChunks, ready, loopState, retarget, jobThrottled, loadJobs } from '../tools/compute.mjs';
 
 const job = { id: 'j', argv: ['b.mjs', '--seed', '{seed}', '--seeds', '{size}', '--json', '{out}'], seed: 100, size: 4, count: 3 };
 
@@ -84,4 +87,31 @@ test('loopState distinguishes done, runnable, and stuck (failing, blocked after,
   const c1 = { id: 'c1', after: ['c2'], argv: [], seed: 1, size: 1, count: 1 };
   const c2 = { id: 'c2', after: ['c1'], argv: [], seed: 1, size: 1, count: 1 };
   assert.equal(loopState([c1, c2], [c1, c2], exists(new Set())), 'stuck', 'circular after dependencies are stuck');
+});
+
+test('jobThrottled enforces maxConcurrent, minIntervalMs, and maxCpuShare', () => {
+  assert.equal(jobThrottled({ maxConcurrent: 2 }, { runningCount: 2 }), true);
+  assert.equal(jobThrottled({ maxConcurrent: 2 }, { runningCount: 1 }), false);
+  assert.equal(jobThrottled({ minIntervalMs: 5000 }, { now: 10000, lastLaunch: 8000 }), true);
+  assert.equal(jobThrottled({ minIntervalMs: 5000 }, { now: 10000, lastLaunch: 4000 }), false);
+  assert.equal(jobThrottled({ maxCpuShare: 0.15 }, { jobWallMs: 3000, totalWallMs: 10000, hasUnboundedOther: true }), true);
+  assert.equal(jobThrottled({ maxCpuShare: 0.15 }, { jobWallMs: 1000, totalWallMs: 10000, hasUnboundedOther: true }), false);
+  // If no other unbounded job exists, allow bounded job to use spare capacity
+  assert.equal(jobThrottled({ maxCpuShare: 0.15 }, { jobWallMs: 3000, totalWallMs: 10000, hasUnboundedOther: false }), false);
+});
+
+test('loadJobs merges by id so later dirs can override/disable earlier jobs', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-compute-'));
+  try {
+    const d1 = path.join(tmp, 'jobs');
+    const d2 = path.join(tmp, 'local');
+    fs.mkdirSync(d1); fs.mkdirSync(d2);
+    fs.writeFileSync(path.join(d1, 'a.json'), JSON.stringify({ id: 'a', argv: ['x'], seed: 1, size: 1 }));
+    fs.writeFileSync(path.join(d1, 'b.json'), JSON.stringify({ id: 'b', argv: ['x'], seed: 1, size: 1 }));
+    fs.writeFileSync(path.join(d2, 'disable-a.json'), JSON.stringify({ id: 'a', disabled: true }));
+    const loaded = loadJobs([d1, d2]);
+    assert.deepEqual(loaded.map((j) => j.id), ['b']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

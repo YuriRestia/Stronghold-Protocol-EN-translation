@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "goals": [
+    {
+      "id": "kjerag_anchor",
+      "coreBond": "kjeragShip",
+      "supportBonds": ["steadShip", "preciShip"],
+      "engineOps": ["chess_char_3_04_a", "chess_char_4_08_a", "chess_char_5_06_a", "chess_char_5_14_a"],
+      "preferredBands": ["band_jesica", "band_sciurus"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 6 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    },
+    {
+      "id": "sargon_mid",
+      "coreBond": "sargonShip",
+      "supportBonds": ["raidShip", "indomShip"],
+      "engineOps": ["chess_char_5_02_a", "chess_char_4_10_a"],
+      "preferredBands": ["band_pepe", "band_narant"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 6 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    },
+    {
+      "id": "yan_9",
+      "coreBond": "yanShip",
+      "supportBonds": ["arcaneShip", "investShip"],
+      "engineOps": ["chess_char_5_12_a", "chess_char_2_04_a"],
+      "preferredBands": ["band_duyaoy", "band_yu", "band_dusk"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 5 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    },
+    {
+      "id": "laterano_300",
+      "coreBond": "lateranoShip",
+      "supportBonds": ["visiShip", "preciShip"],
+      "engineOps": ["chess_char_6_05_a", "chess_char_5_09_a"],
+      "preferredBands": ["band_paganini"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 6 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    },
+    {
+      "id": "victoria_500",
+      "coreBond": "victoriaShip",
+      "supportBonds": ["steadShip", "indomShip"],
+      "engineOps": [],
+      "preferredBands": ["band_harold"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 6 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    },
+    {
+      "id": "kazimierz_500",
+      "coreBond": "kazimierzShip",
+      "supportBonds": ["swiftShip", "preciShip"],
+      "engineOps": ["chess_char_4_19_a", "chess_char_2_18_a"],
+      "preferredBands": ["band_mlynar"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 6 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    },
+    {
+      "id": "aegir_500",
+      "coreBond": "egirShip",
+      "supportBonds": ["arcaneShip"],
+      "engineOps": ["chess_char_5_10_a"],
+      "preferredBands": ["band_clementia"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 6 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    },
+    {
+      "id": "siracusa_500",
+      "coreBond": "siracusaShip",
+      "supportBonds": ["miraShip", "swiftShip"],
+      "engineOps": [],
+      "preferredBands": ["band_chiave"],
+      "commitThreshold": { "minRound": 2, "maxRound": 6, "minScore": 6 },
+      "pivotThreshold": { "maxRound": 8, "abandonIfMembersBelow": 2 }
+    }
+  ]
+}

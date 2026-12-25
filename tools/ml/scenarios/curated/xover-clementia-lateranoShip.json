@@ -1,0 +1,51 @@
+{
+  "id": "xover-clementia-lateranoShip",
+  "diy": [
+    {
+      "tier": 5,
+      "index": 0,
+      "charId": "char_4231_clemnt",
+      "skillIndex": 1,
+      "uniEquipId": null
+    }
+  ],
+  "gifts": [
+    {
+      "round": 8,
+      "diy": 0
+    },
+    {
+      "round": 8,
+      "item": "chess_item_6_09_e_a"
+    },
+    {
+      "round": 8,
+      "item": "chess_item_4_08_e_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_1_01_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_2_01_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_01_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_21_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_4_01_a"
+    },
+    {
+      "round": 8,
+      "layers": "lateranoShip",
+      "count": 200
+    }
+  ]
+}

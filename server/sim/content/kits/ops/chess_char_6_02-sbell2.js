@@ -9,6 +9,19 @@ import { hypot } from '../../../detmath.js';
 // ------------------------------------------------------------------------------------------------------------------
 // 圣聆初雪 chess_char_6_02 (阵法术师) — S3 群山俯首; 无垠的雪景; 圣山的祝福; module 千分之一的心
 
+/**
+ * Whether snow may lie on tile (r, c): low ground that ground units can walk (a crate's tile too), never a 射击台 /
+ * mound tile. The client's snow takes only low walkable tiles [src: official char_1046_sbell2.ab SnowAccumulation
+ * AttachListenerToTileAbility `_tileOptions` checkHeightType 1, heightType 0 (LOWLAND), passableMask 1], and a 射击台
+ * rewrites its tile to high ground [src: official pkgrps/btl_pfb_tokens_4.ab trap_1106_achplat TokenMode
+ * `_rewriteTileHeightType` 1, `_tileOptions.heightType` 1], while a crate keeps it low [src: same bundle,
+ * trap_1105_accrate TokenMode `_rewriteTileHeightType` 0]. The stage's own platforms are `battle._elevated`
+ * (summons.js _spawnStageDevices).
+ */
+function snowable(battle, r, c) {
+  return battle.grid.inRect(r, c) && battle.grid.groundPassable(r, c, true) && !battle._elevated?.has(r * COLS + c);
+}
+
 function sbell2(bb, chess, def) {
   const t0 = tbb(def, 0), t1 = tbb(def, 1), mod = moduleBb(chess);
   const skillGrid = def?.skill?.rangeGrid?.length ? def.skill.rangeGrid : null;
@@ -24,7 +37,7 @@ function sbell2(bb, chess, def) {
     const snow = unit.mem.snow;
     if (!snow) return false;
     const r = (k / COLS) | 0, c = k % COLS;
-    if (!battle.grid.inRect(r, c) || !battle.grid.groundPassable(r, c, true)) return false;
+    if (!snowable(battle, r, c)) return false;
     // PRTS 备注 "存在自身的该召唤物的地块不会积雪"
     if (battle.allyUnits.some((t) => isTok(t, iceId, unit) && t.alive && t.tileR === r && t.tileC === c)) return false;
     const S2 = unit.mem.sbellS2;
@@ -37,7 +50,7 @@ function sbell2(bb, chess, def) {
       let best = null, bl = Infinity;
       for (const [dr, dc] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) {
         const nr = r + dr, nc = c + dc;
-        if (!battle.grid.inRect(nr, nc) || !battle.grid.groundPassable(nr, nc, true)) continue;
+        if (!snowable(battle, nr, nc)) continue;
         const L = snow.get(nr * COLS + nc) ?? 0;
         if (L < maxL && L < bl) { bl = L; best = nr * COLS + nc; }
       }
@@ -74,6 +87,9 @@ function sbell2(bb, chess, def) {
       const slow = num(t0.move_speed), scale = num(t0.talent_magic_scale);
       const snow = new Map();
       unit.mem.snow = snow;
+      // (fork) display only: the layers of each snowed tile for b.snap `tiles` (snapshot.js tileStackView), where the
+      // client plays the official ground effect the layer count picks (render/vfx/tilefx.js)
+      unit.tileStacks = () => snow;
       const last = new WeakMap();
       let acc = 0, dotAcc = 0;
       const lay = () => {
@@ -101,7 +117,15 @@ function sbell2(bb, chess, def) {
             last.set(e, k);
             const hadSnow = prev !== undefined && !e.isFlying && snow.has(prev);
             if (hadSnow) snow.delete(prev); // first enemy leaving clears it
-            if (!e.isFlying && snow.has(k) && scale > 0) battle.dealDamage(unit, e, { amount: unit.s.atk * scale, type: 'arts', tags: ['talent', 'snow'] });
+            if (!e.isFlying && snow.has(k) && scale > 0) {
+              battle.dealDamage(unit, e, {
+                amount: unit.s.atk * scale,
+                type: 'arts',
+                tags: ['talent', 'snow'],
+                hitFx: 'sbell2_t1[enemy_enter]',
+              });
+              battle.tickFx(unit, e, 'sbell2:snow');
+            }
             if (S2 && hadSnow && !snow.has(k) && e.alive && S2.cold > 0) battle.applyStatus(e, 'cold', { duration: S2.cold, source: unit });
           }
           const L = snow.get(k);
@@ -112,7 +136,16 @@ function sbell2(bb, chess, def) {
         if (dotAcc + 1e-9 < 1) return;
         dotAcc -= 1;
         for (const e of battle.enemies) {
-          if (e.alive && !e.hidden && !e.isFlying && bodyInKeys(e, snow)) battle.dealDamage(unit, e, { amount: unit.s.atk * S2.dot, type: 'arts', isSkill: true, tags: ['skill', 'snow'] });
+          if (e.alive && !e.hidden && !e.isFlying && bodyInKeys(e, snow)) {
+            battle.dealDamage(unit, e, {
+              amount: unit.s.atk * S2.dot,
+              type: 'arts',
+              isSkill: true,
+              tags: ['skill', 'snow'],
+              hitFx: 'sbell2_t1[s2_dot]',
+            });
+            battle.tickFx(unit, e, 'sbell2:s2');
+          }
         }
       }, { owner: unit });
     } },
@@ -201,7 +234,10 @@ function sbell2(bb, chess, def) {
         for (const e of enemiesIn(battle, unit)) {
           if (e.isFlying || e.isBoss || !e.alive) continue;
           const goal = lureGoal(battle, unit, e);
-          if (goal && battle.applyStatus(e, 'attract', { duration: dur, source: unit, point: goal })) n++;
+          if (goal && battle.applyStatus(e, 'attract', { duration: dur, source: unit, point: goal })) {
+            n++;
+            battle.fxState(e, 'sbell2_s3[attract_effect]', true, { src: unit, dur });
+          }
         }
         battle.fx('lure', { x: unit.x, y: unit.y, id: unit.id, n });
       },

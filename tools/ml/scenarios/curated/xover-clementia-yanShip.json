@@ -1,0 +1,51 @@
+{
+  "id": "xover-clementia-yanShip",
+  "diy": [
+    {
+      "tier": 5,
+      "index": 0,
+      "charId": "char_4231_clemnt",
+      "skillIndex": 1,
+      "uniEquipId": null
+    }
+  ],
+  "gifts": [
+    {
+      "round": 8,
+      "diy": 0
+    },
+    {
+      "round": 8,
+      "item": "chess_item_6_09_e_a"
+    },
+    {
+      "round": 8,
+      "item": "chess_item_3_04_e_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_1_03_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_2_04_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_03_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_04_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_4_17_a"
+    },
+    {
+      "round": 8,
+      "layers": "yanShip",
+      "count": 200
+    }
+  ]
+}
