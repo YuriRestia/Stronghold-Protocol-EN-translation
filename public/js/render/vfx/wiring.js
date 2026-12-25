@@ -99,6 +99,42 @@ export const CAST_LOOP_S = 0.6;
  */
 export const UNWOUND_LEAD = 2;
 /** Battle seconds a melee blow waits for its damage. */
+/**
+ * (fork) The Steam Knight slice's Armor of the Empire look (render/units.js steamKnightEmpire): enemy_10027_vtsk is a
+ * reskin of him with a twin of each of his weapon effects (the same pieces, its own textures and delays) [src: official
+ * index.json units.enemy_10027_vtsk modes / skills.multicombat, units.enemy_1533_stmkgt modes / skills.zantetsuken].
+ */
+const EMPIRE_SKIN = 'enemy_10027_vtsk';
+export const EMPIRE_FX = Object.freeze({
+  stmkgt_attack_weapon_01: 'enemy_vtsk_attack_weapon_01', stmkgt_attack_start_01: 'enemy_vtsk_attack_start_01',
+  stmkgt_attack_hit_01: 'enemy_vtsk_attack_hit_01',
+  // (the pile's glows start_02 / start_03 stay his own in the look: the twin glow is the same art — every material,
+  // colour, texture and node of enemy_vtsk_skill_02_start_02 matches stmkgt_skill_01_start_02 — timed for the reskin's
+  // 4.97 s Skill_2, so on his 7.5 s stance and thrust it lit late and short; the user, 2026-11-28: "it sucks compared to
+  // the normal one ... the timing is just off")
+  stmkgt_skill_01_start_01: 'enemy_vtsk_skill_02_start_01', stmkgt_skill_01_hit_01: 'enemy_vtsk_skill_02_hit_01',
+});
+
+/**
+ * The twins' start delays differ from his where its skill clip is timed otherwise (its Skill_2 4.97 s against his
+ * stance + thrust): played on his clips they wait his delay — the glow root FxDelay 0.45 s against his 1.8 s, the
+ * strike's 3 s against his 0 s [src: official prefabs enemy_vtsk_skill_02_start_02 / _03, stmkgt_skill_01_start_02 / _03
+ * FxDelay._delayTime]. Seconds added to the twin's (negative: taken off).
+ */
+// (none left: the glows whose delays differed are his own in the look now, EMPIRE_FX)
+const EMPIRE_DELAY = Object.freeze({});
+/**
+ * The twins drawn at his effects' size (the user, 2026-11-27: the look's normal attack "should have the same size as
+ * his normal look"; the reskin's are authored smaller): the swing's flash 34.457 / 26.5, the hit's nodes 1 / 0.75; the
+ * laser blade (a built-in 1 x 1 quad, so it spans its x position ± half its x scale) reaches as far as his — his tip
+ * 1.256 + 0.5 = 1.756, the reskin's held blade 1.127 + 0.75 / 2 = 1.502 (the user, 2026-11-27: "The laser blade reached
+ * nowhere as far") [src: official prefabs stmkgt_attack_start_01 / enemy_vtsk_attack_start_01 node andi scale,
+ * *_attack_hit_01 node scales, *_attack_weapon_01 sword_01 position / localScale.x and their clip curves].
+ */
+const EMPIRE_SCALE = Object.freeze({
+  enemy_vtsk_attack_start_01: 34.457 / 26.5, enemy_vtsk_attack_hit_01: 1 / 0.75, enemy_vtsk_attack_weapon_01: 1.756 / 1.502,
+});
+
 const MELEE_WINDOW = 0.4;
 /** (fork) A splash victim's hint ('@attack') takes the blow whose damage it shares, within a melee blow's window. */
 const HIT_HINT_WINDOW = MELEE_WINDOW;
@@ -786,7 +822,7 @@ export class FxWiring {
 
   /**
    * Spawn an effect key on a view (o: { toward (view|point), flipFrom (view), track, follow, stick, strike, loop,
-   * important, skip, data }): at its FollowMountPoint's point when it has one — the client keeps it there from its first
+   * important, skip, data, clientDelay }): at its FollowMountPoint's point when it has one — the client keeps it there from its first
    * frame, with the point's rotation unless `_keepOriginRotation` (a weapon effect rides its bone: 安洁莉娜's staff glow,
    * 灰毫's muzzle flash; a 驭械术士's floating unit its Special point) —, else at its spawn location (MUZZLE_POINT and the
    * Special points with the point's rotation; DESIGN §33.11). `follow`: a held effect (a status, an aura, a skill's or
@@ -808,13 +844,22 @@ export class FxWiring {
     // (fork) the outfit's twin of the effect: by the unit it comes from (o.by, else the side it is turned from — the
     // attacker of a hit —, else the unit it plays on)
     k = this.skinKey(k, o.by || o.flipFrom || v);
+    // (fork) the Steam Knight slice's Armor of the Empire look (view `skLook`): his effect's twin of that enemy, placed
+    // by its skin's points (its SpecialPoint0 / 1 are Sword_A / Weapon_Hc, his own the other way round)
+    // (a hit plays on its target: the twin follows the attacker, `o.by` / `o.flipFrom`, as the outfit twin above; only an
+    // effect on him takes the skin's points)
+    const twinOk = (o.by || o.flipFrom || v)?.skLook === 'empire' && EMPIRE_FX[k] && this.ofx.lib.has(EMPIRE_FX[k]);
+    if (twinOk) k = EMPIRE_FX[k];
+    const empire = twinOk && v?.skLook === 'empire' ? this.idx?.skins?.[EMPIRE_SKIN] || null : null;
     let def = this.ofx.lib.def(k);
     if (def && def.switchable) {
       const alt = lc(this._variant(def.switchable, v, this.pose(v)));
       if (alt === 'common_empty') return null;
       if (alt && alt !== k && this.ofx.lib.has(alt)) { k = alt; def = this.ofx.lib.def(k); }
     }
-    let skin = this.skinOfView(v);
+    // (`o.skin`: another index skin's points — the Steam Knight's ported Empire artillery leaves from the reskin's points;
+    // else the drawn model's own, its outfit's points first: skinOfView)
+    let skin = empire || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOfView(v);
     const pose = this.pose(v);
     pose.strike = !!o.strike;
     let P = this._placing(def, def ? null : this.idx?.prefabs?.[k] || null, o);
@@ -851,6 +896,10 @@ export class FxWiring {
       lead: o.lead > 0 ? o.lead : 0,
       speed: o.speed > 0 ? o.speed : 1,
       owner: v,
+      onBody: !!o.onBody,
+      ...(o.clientDelay !== undefined ? { clientDelay: o.clientDelay } : {}),
+      ...(o.rootScale > 0 || (twinOk && EMPIRE_SCALE[k]) ? { rootScale: (o.rootScale > 0 ? o.rootScale : 1) * (twinOk && EMPIRE_SCALE[k] || 1) } : {}),
+      ...(twinOk && EMPIRE_DELAY[k] ? { delayShift: EMPIRE_DELAY[k] } : {}),
       meta,
     };
     // the owner each frame: FollowMountPoint keeps the effect on the unit's point (and its rotation), a held effect
@@ -864,8 +913,8 @@ export class FxWiring {
       opts.track = (fx) => {
         if (!v || v.destroyed) return;
         // (fork) an effect started before the index had loaded had no skin: its point stayed the fallback over the feet,
-        // unturned, for its whole life (an effect spawned in a battle's first moments)
-        if (!skin) skin = this.skinOfView(v);
+        // unturned, for its whole life (the Steam Knight's charge glow, 1.4 s into a battle)
+        if (!skin) skin = (twinOk && v?.skLook === 'empire' && this.idx?.skins?.[EMPIRE_SKIN]) || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOfView(v);
         if (!d) {
           d = this.ofx.lib.def(k);
           if (d) {
@@ -1106,7 +1155,9 @@ export class FxWiring {
   _attackSet(u, m, src, tgt, kind, nth, only = null) {
     if (!m) return null;
     let a = m.attack || null;
-    if (m.combat && (!a || (kind === 'none' && ((src.flags | 0) & UF.BLOCKED)))) a = m.combat;
+    // (fork) `opts.alwaysCombat(src)`: a unit whose every blow is its combat (the Steam Knight slice: his `attack` has no
+    // rows, and he also strikes enemies his neighbours block while he blocks nobody — no laser then)
+    if (m.combat && (!a || this.opts?.alwaysCombat?.(src) || (kind === 'none' && ((src.flags | 0) & UF.BLOCKED)))) a = m.combat;
     if (!a) return null;
     const heal = !!tgt && !tgt.isEnemy && !src.isEnemy;
     const id = src.id ?? src.info?.id;

@@ -101,7 +101,6 @@ test('a held effect stopped before its delay starts no particles', () => {
   fx.update(0.5);
   assert.equal(fx.sys[2].playing, false);
 });
-
 function sys(defs) {
   const m = new Map(defs.map((d) => [d.key, d]));
   const lib = { available: true, defs: m, has: (k) => m.has(k), def: (k) => m.get(k) || null, load: async (k) => m.get(k) || null };

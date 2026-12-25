@@ -124,7 +124,11 @@ export function compileEffect(desc, lib = {}) {
         // This standing background follows its owner's depth, immediately before Spine. The global ground pass
         // also precedes the 2D board's raised tiles, which would cover the bottom of this order-zero mesh.
         // [ASSUMED] Scoped painter-order mapping, not a reconstruction of Unity's full transparent sorting.
-        unitBack: def.key === 'cetsyr_skill_03_buff_01' && nd.name === 'beijing_01' };
+        unitBack: def.key === 'cetsyr_skill_03_buff_01' && nd.name === 'beijing_01',
+        // (fork) `depthAt` [x, y] (the effect root's frame): a standing piece of an effect built in code
+        // (render/steamKnightLanding.js) drawn in the units' own painter order, as a unit standing at that point of
+        // the floor would be — in front of the units behind it, behind those in front (system.js depthSorted)
+        depthAt: Array.isArray(r.depthAt) && r.depthAt.length >= 2 ? [num(r.depthAt[0], 0), num(r.depthAt[1], 0)] : null };
     }
     // (fork, 2026-12-13) a SpriteRenderer: its sprite's quad (fx.py Exporter.sprite: the FullRect mesh, the sprite's
     // texture bound to _MainTex in its material copies) drawn as a mesh — 流星's arrow, 普罗旺斯's bolt
@@ -377,6 +381,7 @@ export class Effect {
     this.state = 'play'; this.lateWake = false;      // 'play' | 'stopping' | 'linger' | 'done'
     this.delayLead = 0;                              // (fork) s its FxDelay nodes already waited (a cast begun earlier)
     this.psWait = 0; this.psGo = false;              // (fork) holdParticles: `time` its main system starts at / started
+    this.rootScale = 1;
     this.onGo = null;                                  // (fork) holdParticles: called once as the delay ends (DoPlay)
     this.timers = null;                                // (fork) after(): [{ at (age), fn }] — a behaviour's coroutine wait
     this.clockAge = null;                              // (fork) the age after() counts from while not null
@@ -387,7 +392,8 @@ export class Effect {
     this.pausedBy = false;                             // PauseAnotherEffect of another effect on its owner (system.js)
     this.owner = null;                                 // the unit it plays on (FxWiring.playOn; system.js pauses by it)
     this.tint = def.colorMod || null;
-    this.speed = 1;                                    // playback speed (1 = the battle clock; setPlayback)
+    this.nodeTint = null;                              // (fork) Map node → colour its player sets (_tint)
+    this.speed = 1;                                  // playback speed (1 = the battle clock; setPlayback)
     this.age = 0;                                      // battle s since it was started (`time` runs at `speed`)
     this.ttl = Infinity;                               // battle s after which a still-playing effect is stopped (a cap)
     this.onFinish = null;                              // callback (chained effects)
@@ -443,7 +449,7 @@ export class Effect {
     this.time = 0;
     this.delay = def.delayToPlay + (def.randomDelay > 0 ? Math.random() * def.randomDelay : 0);
     this.state = 'play'; this.linger = 0; this.started = false; this.track = null; this.hidden = false; this.pausedBy = false; this.owner = null;
-    this.tint = def.colorMod || null; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
+    this.tint = def.colorMod || null; this.nodeTint = null; this.rootScale = 1; this.speed = 1; this.age = 0; this.ttl = Infinity; this.onFinish = null; this.data = null;
     this.id = ++seq;
     this.handle = null; this.fade = 1; this.stopT = 0; this.lateWake = false; this.delayLead = 0; this.psWait = 0; this.psGo = false; this.onGo = null; this.timers = null;
     this.mutedNodes.clear();
@@ -489,6 +495,22 @@ export class Effect {
     if (!this.want || node < 0 || node >= this.def.n) return;
     this.want[node] = on ? 1 : 0;
     if (!this.def.fxDelay.has(node) && !this.forcedOff[node]) this.act[node] = on ? 1 : 0;
+  }
+
+  /**
+   * (fork) Hold the nodes whose name `match`es off (`off` true; their children go with them), or let them play again —
+   * a looping effect's parts switched by the game's state (the Steam Knight's Boost: its steam only in the reward zone,
+   * render/steamKnightFx.js). A node switched back on returns to its own active flag.
+   * @param {(name: string) => boolean} match
+   * @param {boolean} off
+   */
+  setNodesOff(match, off) {
+    const nodes = this.def.nodes;
+    for (let i = 0; i < this.def.n; i++) {
+      if (!match(String(nodes[i]?.name || ''))) continue;
+      this.forcedOff[i] = off ? 1 : 0;
+      this.act[i] = off ? 0 : this.def.activeBase[i];
+    }
   }
 
   /** (fork) Illustration mode: the Animator on `node` plays clip index `clip` of def.clips from now (a trigger). */
@@ -879,6 +901,8 @@ export class Effect {
       // the root takes its mount point's world rotation: the client sets the effect's transform.rotation to it (the
       // unit's Graphic tilt, its facing turn and a BoneFollower's bone angle — weapon effects are authored along it)
       if (i === 0 && this.mountRot) { const r = this.mountRot; _q[0] = r[0]; _q[1] = r[1]; _q[2] = r[2]; _q[3] = r[3]; }
+      // (fork) a uniform root scale the player gives it (system.js FxHandle `rootScale`, default 1)
+      if (i === 0 && this.rootScale > 0 && this.rootScale !== 1) { _s3[0] *= this.rootScale; _s3[1] *= this.rootScale; _s3[2] *= this.rootScale; }
       // (fork) `bodyScale` on the root: the whole effect about its anchor (a Local-mode system's own scale: _frame)
       if (i === 0 && this.bodyScale !== 1) { _s3[0] *= this.bodyScale; _s3[1] *= this.bodyScale; _s3[2] *= this.bodyScale; }
       mat4Trs(_p3, _q, _s3, _m);
@@ -898,6 +922,12 @@ export class Effect {
     }
   }
 
+  /** (fork) Placed again after update() (system.js refollow): the matrices, and the local-space systems' frames. */
+  reframe() {
+    this._matrices();
+    for (let i = 0; i < this.def.n; i++) { const s = this.sys[i]; if (s && s.playing && s.def.space !== 1) s.setFrame(this._frame(i)); }
+  }
+
   /** The render frame of system node i: world rotation / position with the scale of its scaling mode. */
   _frame(i) {
     const s = this.sys[i], w = this.world[i];
@@ -910,8 +940,9 @@ export class Effect {
     // cross product, turned by the mirror), as Unity's Local mode takes the world rotation without the parents' scale —
     // an empty column made the frame singular and a world-space system's limit-velocity round trip blew up.
     const o = i * 10, L = this.loc;
-    // (fork) Local mode ignores the parents' scale, so the effect's `bodyScale` (on the root) is applied here too
-    const bk = mode === 1 ? this.bodyScale || 1 : 1;
+    // (fork) Local mode ignores the parents' scale, so `bodyScale` and the player's `rootScale` apply here too
+    const rs = this.rootScale > 0 ? this.rootScale : 1;
+    const bk = mode === 1 ? (this.bodyScale || 1) * rs : 1;
     const sx = mode === 1 ? L[o + 7] * bk : 1, sy = mode === 1 ? L[o + 8] * bk : 1, sz = mode === 1 ? L[o + 9] * bk : 1;
     const B = this.__basis || (this.__basis = new Float64Array(9));
     basisOf(w, this.mirror ? -1 : 1, B);
@@ -1041,13 +1072,15 @@ export class Effect {
         if (md && md.submeshes) {
           // (fork) upstream's owner pass (unitBack) wins over our nested-depth rule (mr.back): that rule would send
           // Civilight Eterna's S3 background to the ground pass, under raised tiles (upstream #919 / #924)
-          const flat = !mr.unitBack && (behindUnits(mr.layer, mr.order, def.back || mr.back) || (flatSortsWithUnits(mr.layer, mr.order) && isFlatMesh(md, w) && nearGround));
+          const flat = !mr.unitBack && !mr.depthAt && (behindUnits(mr.layer, mr.order, def.back || mr.back) || (flatSortsWithUnits(mr.layer, mr.order) && isFlatMesh(md, w) && nearGround));
           for (let k = 0; k < mr.mats.length; k++) {
             if (mr.mats[k] == null || !md.submeshes[k]) continue;
             const mat = def.material(mr.mats[k], lite);
             if (mat) {
               const draw = entry('mesh', i, k, mat, ov, mr.order, mr.layer, dist, flat, this, mr.mesh);
               draw.unitBack = !!mr.unitBack;
+              // (fork) its point of the floor, through the root's placement (its position, scale and mirror)
+              if (mr.depthAt) { const W0 = this.world[def.root || 0], a = mr.depthAt[0], b = mr.depthAt[1]; draw.depthAt = [W0[0] * a + W0[4] * b + W0[12], W0[1] * a + W0[5] * b + W0[13]]; }
               sink(draw);
             }
           }
@@ -1137,18 +1170,20 @@ export class Effect {
     });
   }
 
-  /** The colour multiplier of this frame: ColorModifier × the stop fade × inspectAlpha (and node spotlight). */
+  /** The colour multiplier of this frame: ColorModifier × the stop fade × inspectAlpha (and node spotlight) × nodeTint. */
   _tint(nodeIdx = -1) {
     const f = this.fade ?? 1;
     let ia = this.inspectAlpha < 1 ? Math.max(0, this.inspectAlpha) : 1;
     if (nodeIdx >= 0 && this.inspectSpotlightNode != null && !this._isNodeSpotlighted(nodeIdx)) {
       ia *= Math.max(0.04, Math.min(1, this.inspectDimAlpha ?? 0.22));
     }
-    const a = f * ia;
-    if (a >= 1) return this.tint;
+    const a = Math.min(1, f) * ia;
+    const nt = nodeIdx >= 0 && this.nodeTint ? this.nodeTint.get(nodeIdx) : null;
+    if (a >= 1 && !nt) return this.tint;
     const t = this.__t4 || (this.__t4 = [1, 1, 1, 1]);
     const b = this.tint || [1, 1, 1, 1];
     t[0] = b[0]; t[1] = b[1]; t[2] = b[2]; t[3] = b[3] * a;
+    if (nt) { t[0] *= nt[0]; t[1] *= nt[1]; t[2] *= nt[2]; t[3] *= nt[3]; }
     return t;
   }
 
@@ -1166,7 +1201,7 @@ export class Effect {
     }
     if (k < 2) return null;
     const P = tr.params, wm = this.rendOv.get(i)?.width ?? P.width;
-    const tint = this._tint();
+    const tint = this._tint(i);
     return buildRibbon(buf, k, (j, u) => evalCurve(P.widthCurve, u) * wm / 2, (j, u, out) => {
       P.color.at(u, out);
       if (tint) { out[0] *= tint[0]; out[1] *= tint[1]; out[2] *= tint[2]; out[3] *= tint[3]; }
