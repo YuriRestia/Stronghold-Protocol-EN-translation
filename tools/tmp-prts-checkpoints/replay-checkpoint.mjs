@@ -626,7 +626,7 @@ function runCheckpoint(cfg) {
   const overflowByRound = new Map();
   const origAddLayers = tps.addLayers.bind(tps);
   tps.addLayers = (bondId, n, opts) => {
-    const canAdd = gd.bond(bondId) && Number.isFinite(n) && n > 0 && (!opts?.requireActive || tps.bonds?.[bondId]?.active);
+    const canAdd = m.gd.bond(bondId) && Number.isFinite(n) && n > 0 && (!opts?.requireActive || tps.bonds?.[bondId]?.active);
     const want = canAdd ? Math.floor(n) : 0;
     const added = origAddLayers(bondId, n, opts);
     if (want > added) {
@@ -690,9 +690,9 @@ function runCheckpoint(cfg) {
     const countAffordable = (funds) => {
       let count = 0;
       for (const id of curSlots) {
-        if (!id || !gd.chess(id)) continue;
-        const base = gd.baseIdOf(id);
-        const price = gd.chessPrice(base);
+        if (!id || !m.gd.chess(id)) continue;
+        const base = m.gd.baseIdOf(id);
+        const price = m.gd.chessPrice(base);
         if (Number.isFinite(price) && price <= funds) count++;
       }
       return count;
@@ -767,7 +767,7 @@ function runCheckpoint(cfg) {
     const activeLayers = sumActiveLayers(tps.bonds, tps.layers);
     const totalLayers = sumLayers(tps.layers);
     const looseItemIds = preEnd ? preEnd.looseItems : heldItems;
-    const keepsLeftover = Array.isArray(gd.leftoverKeptBands) && gd.leftoverKeptBands.includes(tps.bandId);
+    const keepsLeftover = Array.isArray(m.gd.leftoverKeptBands) && m.gd.leftoverKeptBands.includes(tps.bandId);
     const inv1UnspentFunds = preEnd && preEnd.funds > 0 && !keepsLeftover ? preEnd.funds : 0;
     const inv2WindowShop = computeWindowShop(r);
     const row = {
