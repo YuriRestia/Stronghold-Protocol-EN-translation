@@ -519,15 +519,20 @@ function pickSellRecruitCarrier(m, ps, rec) {
       ? 1
       : 0;
     const hasOpenBond = (c.bonds || []).some((b) => {
-      if (isBondBlocked(m, gd, b)) return false;
+      if (!isBondActivatable(m, gd, ps, b)) return false;
       const curL = ps.layers?.[b] || 0;
-      return curL < 850 && (!!ps.bonds?.[b]?.active || curL >= 60);
+      return curL < BOND_LAYER_CAP && (!!ps.bonds?.[b]?.active || curL >= 60);
     }) ? 1 : 0;
     const isObtainUnit = hasUnitObtainTrait(gd, p.id) ? 1 : 0;
-    const activeBonds = (c.bonds || []).filter((b) => !!ps.bonds?.[b]?.active && (ps.layers?.[b] || 0) < BOND_LAYER_CAP).length;
+    const roomScore = (c.bonds || []).reduce((acc, b) => {
+      if (!isBondActivatable(m, gd, ps, b)) return acc;
+      const curL = ps.layers?.[b] || 0;
+      if (!ps.bonds?.[b]?.active && curL < 60) return acc;
+      return acc + Math.max(0, BOND_LAYER_CAP - curL);
+    }, 0);
     const gold = gd.isGolden(p.id) ? 1 : 0;
     const tier = gd.tierOf(p.id) || 1;
-    cands.push({ p, score: uncappedConv * 100 + hasOpenBond * 45 + isObtainUnit * 25 + onBoard * 30 + gold * 15 + activeBonds * 8 + tier * 2 });
+    cands.push({ p, score: uncappedConv * 100 + hasOpenBond * 45 + Math.min(90, roomScore / 15) + isObtainUnit * 25 + onBoard * 30 + gold * 15 + tier * 2 });
   }
   cands.sort((a, b) => b.score - a.score || a.p.uid - b.p.uid);
   return cands[0]?.p || null;
@@ -615,9 +620,6 @@ function boardFreeEquipSlots(m, ps, gd) {
 
 function hasPendingBankedBridge(m, ps, gd) {
   if (m.round < gd.bossRound) return false;
-  const hasLooseMorph = [...ps.hand, ...(ps.temp || [])]
-    .some((it) => it?.kind === 'item' && gd.item(it.id)?.canGiveBond);
-  if (hasLooseMorph) return true;
   return (gd.bondIds || []).some((bId) => {
     if (!isBondActivatable(m, gd, ps, bId)) return false;
     const bond = gd.bond(bId);
@@ -723,15 +725,19 @@ function countEquippedItemCopies(gd, ps, baseId) {
 function findBankedOrConvEmblemCarrier(m, ps, gd, rec, { allowPartialBanked = true } = {}) {
   const bondId = rec?.giveBondId;
   if (!bondId || rec.canGiveBond) return null;
-  if (!isBondActivatable(m, gd, ps, bondId) || ps.bonds?.[bondId]?.active) return null;
+  if (!isBondActivatable(m, gd, ps, bondId)) return null;
+  const isFinal = isLastMatchRound(m, gd);
+  const heldMorphs = [...ps.hand, ...(ps.temp || [])].filter((it) => it?.kind === 'item' && gd.item(it.id)?.canGiveBond);
+  const isActive = !!ps.bonds?.[bondId]?.active;
   const layers = ps.layers?.[bondId] || 0;
-  const banked = layers >= 100 && layers <= BOND_LAYER_CAP;
+  if (isActive && !(isFinal && heldMorphs.length > 0 && layers >= 100)) return null;
+  const banked = (layers >= 100 || (isFinal && layers >= 60)) && layers <= BOND_LAYER_CAP;
   const owned = ps.allChess();
   const isConvTarget = layers < BOND_LAYER_CAP && owned.some((p) => {
     const r = p?.kind === 'chess' ? gd.chess(p.id) : null;
     return !!r && classifyEngineRole(gd, r).isConverter && converterTargetBonds(gd, r).includes(bondId);
   });
-  if (!banked && !isConvTarget) return null;
+  if (!banked && !isConvTarget && !isActive) return null;
   const th0 = gd.bond(bondId)?.thresholds?.[0] ?? 99;
   const curCount = ps.bonds?.[bondId]?.count ?? 0;
   const ownedBases = new Set();
@@ -739,10 +745,9 @@ function findBankedOrConvEmblemCarrier(m, ps, gd, rec, { allowPartialBanked = tr
     if (p?.kind !== 'chess') continue;
     if (pieceBonds(gd, p, m.rules).includes(bondId)) ownedBases.add(gd.baseIdOf(p.id));
   }
-  const heldMorphs = [...ps.hand, ...(ps.temp || [])].filter((it) => it?.kind === 'item' && gd.item(it.id)?.canGiveBond);
   const forbidsDiy = itemForbidsDiy(rec);
   const equipCap = gd.equipPerChess || 2;
-  if (isLastMatchRound(m, gd)) {
+  if (isFinal && !isActive) {
     let morphOnBoardCount = 0;
     let twoFreeSlotCarriers = 0;
     for (const p of owned) {
@@ -760,7 +765,7 @@ function findBankedOrConvEmblemCarrier(m, ps, gd, rec, { allowPartialBanked = tr
     const morphBridgeCap = Math.min(morphOnBoardCount + heldMorphs.length, morphOnBoardCount + twoFreeSlotCarriers);
     const inMissingTargets = allowPartialBanked && r15BankedBondPlan(m, ps, gd).missingTargets.has(bondId);
     if (!inMissingTargets && Math.max(curCount, ownedBases.size) + Math.max(1, morphBridgeCap) < th0) return null;
-  } else if (Math.max(curCount, ownedBases.size) + 1 < th0) {
+  } else if (!isActive && Math.max(curCount, ownedBases.size) + 1 < th0) {
     return null;
   }
   const candidates = owned.filter((p) => {
@@ -1877,7 +1882,7 @@ function bestOffFactionDiyCarry(m, ps, gd, focus) {
   return cands[0] || null;
 }
 
-function equipDamaztiBridges(m, ps) {
+export function equipDamaztiBridges(m, ps) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;

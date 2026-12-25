@@ -73,6 +73,11 @@ import {
   prtsEffectivePolicy,
 } from './botPrtsPolicy.js';
 import {
+  finishPrtsLastPrepBoardAndItems,
+  runPrtsLastPrepCycleSteps,
+} from './botPrtsLastPrep.js';
+import { isLastPrep } from './botPrtsValue.js';
+import {
   deckCountingBonds,
   designatedPrtsRole,
   effectivePrtsRole,
@@ -542,7 +547,14 @@ export const PRTS_ECONOMY = defineTactic({
         protectPrtsBenchDiy(m, ps);
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
+          const isHyperLastPrep = isLastPrep(m, gd)
+            && prtsEffectivePolicy(m, ps, { rawRole: roleOf(ctx) }).plannerIsHyperBattery;
+          if (isHyperLastPrep && ps.funds >= 1) {
+            const lpGen = runPrtsLastPrepCycleSteps(m, ps, { useForesight: ctx.params?.foresight !== false });
+            while (!lpGen.next().done) {
+              // Drain synchronous last-prep maximizer before final gear polish.
+            }
+          } else if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
             const infGen = naturalInfinitePass(m, ps, {
               role: roleOf(ctx),
               reserve: 0,
@@ -616,6 +628,13 @@ function* prtsMainPassSteps(ctx, opts) {
   }
 
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+    const isHyperLastPrep = isLastPrep(m, gd)
+      && prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery;
+    if (isHyperLastPrep) {
+      yield* runPrtsLastPrepCycleSteps(m, ps, { useForesight });
+      traceWhy(ctx, 'lastPrepMaximizer');
+      return undefined;
+    }
     liquidateHiddenRoundDeadPieces(m, ps);
     if (shouldRunNaturalInfinite(m, ps)) {
       useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
@@ -756,6 +775,10 @@ export const PRTS_PLACEMENT = defineTactic({
         protectInvestorMembers(m, ps);
         protectPrtsBenchDiy(m, ps);
         prtsLeftoverSpend(m, ps);
+        const gd = gdOf(m, ps);
+        if (isLastPrep(m, gd) && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery) {
+          finishPrtsLastPrepBoardAndItems(m, ps);
+        }
         if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
         if (freeSlot(ps.hand) < 0) prtsFreeHandSlot(m, ps, { isProtected: prtsKeeps });
         // the seen list: what the seat owns as its prep ends (botPrtsPrepEnd.js keepFresh reads it next prep)

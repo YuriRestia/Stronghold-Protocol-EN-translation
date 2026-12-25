@@ -1118,6 +1118,17 @@ export function r15BankedBondPlan(m, ps, gd) {
     pieceBondCache.set(p.uid, pieceBonds(gd, p, m.rules));
   }
 
+  const looseMorphs = [...(ps.hand || []), ...(ps.temp || [])]
+    .filter((it) => it?.kind === 'item' && gd.item(it.id)?.canGiveBond).length;
+  let unpairedBoardMorphs = 0;
+  for (const p of owned) {
+    const items = p.items || [];
+    const hasMorph = items.some((it) => gd.item(it.id)?.canGiveBond);
+    const hasEmblem = items.some((it) => gd.item(it.id)?.giveBondId && !gd.item(it.id)?.canGiveBond);
+    if (hasMorph && !hasEmblem) unpairedBoardMorphs++;
+  }
+  const morphCap = looseMorphs + unpairedBoardMorphs;
+
   const candidates = [];
   const ownedByBond = new Map();
   for (const bId of gd.bondIds || []) {
@@ -1126,7 +1137,7 @@ export function r15BankedBondPlan(m, ps, gd) {
     if (!bond || bond.countMode === 'BOARD_AND_DECK') continue;
     if (ps.bonds?.[bId]?.active) continue;
     const layers = ps.layers?.[bId] || 0;
-    if (layers < 100) continue;
+    if (layers < 60) continue;
     const th0 = bond.thresholds?.[0] ?? 99;
     if (th0 > 3) continue;
 
@@ -1138,22 +1149,25 @@ export function r15BankedBondPlan(m, ps, gd) {
     }
     const ownedCount = ownedBases.size;
     const missing = Math.max(0, th0 - ownedCount);
+    if (layers < 100 && missing > 1) continue;
+
+    let emblemsOwned = 0;
+    for (const it of [...(ps.hand || []), ...(ps.temp || [])]) {
+      if (it?.kind === 'item' && gd.item(it.id)?.giveBondId === bId && !gd.item(it.id)?.canGiveBond) emblemsOwned++;
+    }
+    const bridgeCredit = Math.min(emblemsOwned, morphCap);
+    const effectiveMissing = Math.max(0, missing - bridgeCredit);
+    const payoff = layers / (1 + effectiveMissing * 0.45);
     ownedByBond.set(bId, ownedCount);
-    candidates.push({ bondId: bId, layers, th0, ownedCount, missing });
+    candidates.push({ bondId: bId, layers, th0, ownedCount, missing, effectiveMissing, payoff });
   }
 
-  candidates.sort((a, b) => {
-    const aReady = a.missing === 0 ? 0 : (a.missing === 1 ? 1 : 2);
-    const bReady = b.missing === 0 ? 0 : (b.missing === 1 ? 1 : 2);
-    if (aReady !== bReady) return aReady - bReady;
-    if (aReady === 2) {
-      const aRatio = a.layers / Math.max(1, a.missing);
-      const bRatio = b.layers / Math.max(1, b.missing);
-      if (bRatio !== aRatio) return bRatio - aRatio;
-    }
-    if (b.layers !== a.layers) return b.layers - a.layers;
-    return a.bondId.localeCompare(b.bondId);
-  });
+  candidates.sort((a, b) => (
+    (b.payoff - a.payoff)
+    || (a.effectiveMissing - b.effectiveMissing)
+    || (b.layers - a.layers)
+    || a.bondId.localeCompare(b.bondId)
+  ));
 
   const targetList = [];
   let incompleteBonds = 0;
