@@ -10,7 +10,7 @@ Kind: player
 
 News:
 
-- point: Added a live public lobbies browser on the home screen so you can see and join open co-op lobbies directly
+- point: Matchmaking too mysterious? Now you can view public lobbies directly, and join the one you want.
   zh: 大厅主页新增公开房间实时预览与浏览器，可直接查看并加入开放中的同盟房间
   ja: ロビー画面に公開ロビーのライブ表示と一覧ブラウザを追加し、直接参加できるようになりました
   ko: 로비 홈 화면에 공개 로비 실시간 미리보기와 전체 브라우저가 추가되어 바로 참가할 수 있습니다
