@@ -402,6 +402,58 @@ const recCounts = {
   human: countFiles('logs/records', '.json.gz'),
 };
 
+function summarizeBenchDir(dir) {
+  if (!fs.existsSync(dir)) return null;
+  let n = 0;
+  let wins = 0;
+  let hidden = 0;
+  let rp = 0;
+  let prepMs = 0;
+  let prepN = 0;
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    const rows = readJson(path.join(dir, f));
+    for (const r of Array.isArray(rows) ? rows : []) {
+      n++;
+      if (r.victory) wins++;
+      if (r.hidden) hidden++;
+      rp += r.roundsPassed || 0;
+      for (const p of r.preps || []) { prepMs += p.ms || 0; prepN++; }
+    }
+  }
+  if (!n) return null;
+  return {
+    n,
+    wins,
+    wr: ((100 * wins) / n).toFixed(1),
+    hwr: ((100 * hidden) / n).toFixed(1),
+    avgR: (rp / n).toFixed(2),
+    prepMs: prepN ? Math.round(prepMs / prepN) : 0,
+  };
+}
+
+const cycle1BenchSpecs = [
+  ['solo:ABYSS prts (baseline)', 'compute/out/ml-baseline-prts-solo/prts'],
+  ['solo:ABYSS evobot (baseline)', 'compute/out/ml-baseline-prts-solo/evobot'],
+  ['solo:ABYSS legacy (baseline)', 'compute/out/ml-baseline-prts-solo/legacy'],
+  ['solo:ABYSS vstate-gbdt', 'compute/out/ml-eval-vstate'],
+  ['solo:ABYSS evo-best (confirm)', 'compute/out/ml-evo-confirm'],
+  ['coop4:ABYSS prts (baseline)', 'compute/out/ml-baseline-prts-coop/prts'],
+  ['coop4:ABYSS evobot (baseline)', 'compute/out/ml-baseline-prts-coop/evobot'],
+];
+const cycle1Rows = cycle1BenchSpecs.map(([label, dir]) => {
+  const s = summarizeBenchDir(dir);
+  if (!s) return `<tr><td>${esc(label)}</td><td colspan="5" class="muted">pending</td></tr>`;
+  return `<tr><td><b>${esc(label)}</b></td><td>${s.n}</td><td>${s.wins} (${s.wr}%)</td><td>${s.hwr}%</td><td>${s.avgR}</td><td>${s.prepMs} ms</td></tr>`;
+}).join('');
+
+const evoArch = readJson('compute/out/ml-v2/evo-archive.json');
+const vstateBest = readJson('compute/out/ml-v2/vstate/best.json');
+const vstateLatest = readJson('compute/out/ml-v2/vstate/latest.json');
+const vstateHist = vstateLatest?.trainMeta?.history || [];
+const vstateLast = vstateHist.at(-1);
+const evoCellsFilled = evoArch?.cells ? Object.keys(evoArch.cells).length : 0;
+
 const html = `<!doctype html>
 <html><head><meta charset="utf-8"><title>rlbot Training Dashboard</title>
 <style>
@@ -444,6 +496,29 @@ const html = `<!doctype html>
       <table><tr><th>Job ID</th><th>Chunk</th><th>Duration</th></tr>${recentLogHtml || '<tr><td colspan="3">No recent chunks in run.log.</td></tr>'}</table>
     </div>
     ${logInfo.recentErrors.length ? `<div style="margin-top:8px;color:#991b1b;font-size:12px;"><b>Recent Errors:</b><br>${logInfo.recentErrors.map(esc).join('<br>')}</div>` : ''}
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card"><h3>Cycle 1: PRTS Baseline, Evo-Tactics &amp; GBDT V(state)</h3>
+    <table><tr><th>Bench</th><th>Games</th><th>Wins (%)</th><th>Hidden %</th><th>Avg RP</th><th>Avg Prep</th></tr>${cycle1Rows}</table>
+  </div>
+  <div class="card"><h3>Cycle 1 Pilots Status (Budget-Aware)</h3>
+    <table>
+      <tr><th>Pilot</th><th>Progress / Budget</th><th>Best Metric</th><th>Details</th></tr>
+      <tr>
+        <td><b>Pilot A: MAP-Elites Tactics v2</b></td>
+        <td>${evoArch ? `${evoArch.totalEvals || 0} evals · ${(evoArch.totalCpuHrs || 0).toFixed(2)}/${evoArch.maxCpuHrs || 40} CPU-hrs` : 'pending'}</td>
+        <td>${evoArch?.best ? `fit ${evoArch.best.fitness} (${evoArch.best.winrate}% WR, ${evoArch.best.avgRounds} RP)` : '-'}</td>
+        <td>${evoArch ? `cells=${evoCellsFilled}/16 · cell=${esc(evoArch.best?.cellKey ?? '-')}` : '-'}</td>
+      </tr>
+      <tr>
+        <td><b>Pilot B: GBDT V(state)</b></td>
+        <td>${vstateLatest ? `${vstateLatest.trainMeta?.trees || 0} trees (${vstateLast?.trainSamples || 0} train / ${vstateLast?.valSamples || 0} val)` : 'pending'}</td>
+        <td>${vstateBest?.trainMeta?.valRmse != null ? `RMSE ${vstateBest.trainMeta.valRmse} · AUC ${vstateBest.trainMeta.valWinAuc ?? '-'}` : '-'}</td>
+        <td>${vstateLast?.valBrier != null ? `Brier ${vstateLast.valBrier}` : '-'}</td>
+      </tr>
+    </table>
   </div>
 </div>
 
