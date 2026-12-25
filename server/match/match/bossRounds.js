@@ -377,10 +377,33 @@ export class MatchBoss {
         this._bossHandover(f, 'silent');
       }
     }
+    this._reconcileHeldBossResults();
     this._checkFinalEnd();
     this._broadcastPool(false);
     if (this.fields.some((f) => f.cc && !f.done)) this._bossClock = this.later(BOSS_CLOCK_MS, () => this._bossClockTick());
     else this._bossClockOn = false;
+  }
+
+  /**
+   * Reconcile held 'cleared' results against SPA-CC boss-pool locks/holds: a field still owning a United 2 hold
+   * cannot stay frozen and is handed over; once all locks/holds clear at the 1 HP floor, a held 'cleared' result that
+   * already covered the pool finishes the remaining point.
+   */
+  _reconcileHeldBossResults() {
+    const pool = this.bossPool;
+    if (!pool || this._finalEnding) return;
+    const blocked = !!(pool.risk && (pool.risk.inv || pool.risk.floor > 0));
+    let handed = false;
+    for (const f of this.fields) {
+      if (!f.cc || f.done || !f.heldResult) continue;
+      if (blocked && pool.risk.holds && pool.risk.holds.has(f.fieldId)) {
+        f.heldResult = null;
+        if (f.mode === 'client') { this._bossHandover(f, 'pool-held', { demote: true }); handed = true; }
+      } else if (!blocked && pool.hp > 0 && pool.hp < 1 + 1e-6) {
+        pool.damage(f.players[0] ?? null, pool.hp);
+      }
+    }
+    if (handed) this._broadcastPool(true);
   }
 
   /** Pool depleted → victory; team LP 0 → defeat: every boss field is ended. */

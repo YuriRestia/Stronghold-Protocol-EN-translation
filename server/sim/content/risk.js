@@ -307,6 +307,11 @@ function installBossPool(battle, rules) {
   if (!pool || typeof pool.riskView !== 'function') return;
   const hold = tagHas(rules, 'ccDelegation', 'united2');
   let held = false, acc = 0;
+  if (hold && typeof pool.setHold === 'function') {
+    battle.on('enemySpawn', ({ enemy }) => {
+      if (enemy && keyOf(enemy) === CC.delegation.degen && !held) { held = true; pool.setHold(battle.fieldId, true); }
+    });
+  }
   battle.on('tick', ({ dt }) => {
     acc += dt;
     if (acc < 0.1 - 1e-9) return;
