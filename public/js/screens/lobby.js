@@ -79,6 +79,7 @@ import { ROOM_PASSWORD_RE } from '../../../shared/largeRoom.js';
 import { RegionPing } from '../ui/regionPicker.js';
 import { contentSet, retryContentSet } from '../content.js';
 import { ChallengesPlate } from '../ui/challenges.js';
+import { ChallengeEditorPlate, ChallengeEditorModal } from '../ui/challengeEditor.js';
 import { DEFAULT_VERSION, lobbyVersion, offeredDifficulties, fallbackDifficulty, seasonOf, soloTimedOf, soloTimeMsgid, versionLabel } from '../versions.js';
 
 /** Official mode texts (activity_table act2autochess.modeDataDict), fallback when config.json is absent. */
@@ -824,6 +825,7 @@ export function LobbyScreen() {
   const [soloOpen, setSoloOpen] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);   // (fork) 选择模拟协议 for 单人匹配
   const [largeOpen, setLargeOpen] = useState(false);   // (fork) the Grand Alliance room browser (ui/largeRooms.js)
+  const [cedOpen, setCedOpen] = useState(false);
   const largeRooms = useStore((s) => s.largeRooms === true);
   const queue = useSoloQueue();
   const [code, setCode] = useState('');
@@ -1005,6 +1007,7 @@ export function LobbyScreen() {
         <${LoadoutButton} from="lobby" size="lg" class="hub-plate hub-plate--loadout lobby-loadout" label=${t('干员调配')} />
         <${AchievementPlate} onOpen=${() => setAchOpen(true)} />
         <${ChallengesPlate} />
+        <${ChallengeEditorPlate} onOpen=${() => setCedOpen(true)} />
       </aside>
       <div class="hub-entries-area">
         <${ModsPrefButton} class="hub-mods-pref" />
@@ -1040,5 +1043,6 @@ export function LobbyScreen() {
     <${OpenKindDialog} open=${grandAsk} hasRules=${false} onClose=${() => setGrandAsk(false)} onPick=${(kind) => { setGrandAsk(false); createGrand(kind); }} />
     ${sweep ? html`<${SweepReport} restore=${sweep.restore} onClose=${() => setSweep(null)} onReopen=${(restore) => setSweep({ restore })} />` : null}
     ${achOpen ? html`<${AchievementDialog} onClose=${() => setAchOpen(false)} />` : null}
+    ${cedOpen ? html`<${ChallengeEditorModal} open=${true} onClose=${() => setCedOpen(false)} />` : null}
   </div>`;
 }

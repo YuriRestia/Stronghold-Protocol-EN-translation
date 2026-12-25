@@ -197,6 +197,7 @@ export function buildResult(m, outcome) {
         refreshes: ps.stats.refreshes, merges: ps.stats.merges, itemsEquipped: ps.stats.itemsEquipped,
         bossDamage: Math.round(ps.stats.bossDamage), activatedLayers: ps.activatedLayers(), lpLost: ps.stats.lpLost,
         perfectRounds: ps.stats.perfectRounds,
+        manualRefreshes: ps.stats.manualRefreshes, operatorBuys: ps.stats.operatorBuys,
         // rlbot #197 I2: per-operator Final Assault / Hidden Core damage, only when a boss round was fought
         ...(ps.stats.faUnitStats.length ? { faUnitStats: ps.stats.faUnitStats } : {}),
       },
@@ -215,6 +216,7 @@ export function buildResult(m, outcome) {
     ...(altArtResult(m, hiddenReached, rows) ? { altArt: true } : {}),
     // (fork) One for All (match/oneForAll.js): the stats page keeps it as its own mode; absent otherwise
     ...(m.oneForAll ? { mode: 'oneForAll' } : {}),
+    ...(m.challengeResult ? { challengeResult: m.challengeResult } : {}),
     reason: outcome.reason,
     // the merged Final Assault pool (null before round 14); players[].lp are the alive players' shares of it
     teamLp: m.teamLp != null ? Math.max(0, Math.round(m.teamLp)) : null,

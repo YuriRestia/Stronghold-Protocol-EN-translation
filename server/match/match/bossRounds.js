@@ -47,7 +47,8 @@ export class MatchBoss {
     if (!alive.length) { this.finish({ victory: false, reason: 'eliminated' }); return; }
     this.phase = hidden ? PHASE.HIDDEN_CORE : PHASE.FINAL_ASSAULT;
     this.lastResults = new Map();
-    if (!hidden) this._openTeamLp();
+    if (!hidden || this.teamLp == null) this._openTeamLp();
+    if (hidden && !this.hiddenReached) this.hiddenReached = true;
     const bossId = hidden ? this.hiddenBossId : this.bossId;
     // BOSS_HIT tickers ("对敌方领袖造成的伤害超过20% / 50% / 80%"): the player's damage to THIS leader over its pool —
     // the pool's own per-player tally, one pool per boss round. stats.bossDamage (the result's 领袖伤害) adds up both
@@ -579,7 +580,9 @@ export class MatchBoss {
 
   _finalDone(runner, hidden) {
     // (fork, #192) how long the Final Assault fight ran, in game seconds (the Hidden Core's does not replace it): the result's `bossSeconds`
-    if (!hidden) this.finalAssaultSec = Math.round(runner.time * 10) / 10;
+    const sec = Math.round(runner.time * 10) / 10;
+    if (!hidden) this.finalAssaultSec = sec;
+    else this.hiddenCoreSec = sec;
     this._finishFinal(hidden, (f) => runner.resultOf(f));
   }
 
@@ -590,6 +593,12 @@ export class MatchBoss {
     // the end condition the server registered first decides (client-side combat: _endFinal — pool 0 → victory, team LP 0
     // → defeat); a boss field's final result may never turn a defeat into a victory (user playtest #6 item 5)
     const victory = this._finalEnding ? this._finalEnding === 'cleared' : this.bossPool.hp <= 0;
+    if (!hidden && victory) this._challengeBossCleared = true;
+    if (this.customChallenge && this.fields.length) {
+      const sec = Math.round(this._fieldElapsed(this.fields[0]) * 10) / 10;
+      if (!hidden && this.finalAssaultSec == null) this.finalAssaultSec = sec;
+      if (hidden && this.hiddenCoreSec == null) this.hiddenCoreSec = sec;
+    }
     for (const f of this.fields) {
       const res = resultOf(f);
       this._collectSimErrors(f, res);
@@ -625,7 +634,9 @@ export class MatchBoss {
     this._syncTeamLp();
     this.deadline = 0;
     this.overtimeAt = 0;
-    const eligible = !hidden && victory && !!this.hiddenBossId && hiddenEligible(this.gd, { layerSum: this.hiddenLayerSum, teamLp: this.teamLp, scale: this.roomScale });
+    const endAt = this.customChallenge?.endAt;
+    const stopAfterBoss = !hidden && endAt?.kind === 'battle' && endAt.round <= this.gd.bossRound;
+    const eligible = !hidden && !stopAfterBoss && victory && !!this.hiddenBossId && hiddenEligible(this.gd, { layerSum: this.hiddenLayerSum, teamLp: this.teamLp, scale: this.roomScale });
     // (fork) no Hidden Core next: RESULT follows this pause — m.public `ending` (views.js)
     if (!eligible) this.ending = endingView(this);
     this.markPublic();

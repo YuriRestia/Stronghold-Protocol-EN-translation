@@ -273,6 +273,7 @@ import { MatchBoss } from './match/bossRounds.js';
 import { MatchSettle } from './match/settle.js';
 import { installTestTrace } from './testTrace.js';
 import { installRecorder } from './records.js';
+import { enforceChallengeDiy, enforceChallengeLoadout, installCustomChallenge } from './customChallenge.js';
 import { MatchTestCommands } from './match/testCommands.js';
 import { MatchOffers } from './match/offers.js';
 import { MatchLargeRoom } from './match/largeRoom.js';
@@ -555,14 +556,27 @@ export class Match {
     this._initLargeRoom(opts);
     this._initOneForAll(opts);
 
+    this.customChallenge = opts.customChallenge ?? null;
+    this.challengeResult = null;
+    this.finalAssaultSec = null;
+    this.hiddenCoreSec = null;
+
     // per-match setup (DESIGN §6.5)
-    const setup = setupMatchWaves(this.gd, this.rngSetup, { stageId: this.lobbyRules.stage });
+    const chStart = this.customChallenge?.start;
+    const setup = setupMatchWaves(this.gd, this.rngSetup, {
+      stageId: chStart?.stageId ?? this.lobbyRules.stage,
+      bossId: chStart?.bossId ?? null,
+      hiddenBossId: chStart?.hiddenBossId ?? null,
+    });
     this.stageId = setup.stageId;
     this.stage = this.stageId ? this.gd.stage(this.stageId) : null;
     this.factions = setup.factions;
     this.bossId = setup.bossId;
     this.hiddenBossId = setup.hiddenBossId;
-    const bans = drawDisabledBonds(this.gd, this.rngSetup, { picks: this.lobbyRules.bans });
+    const bans = drawDisabledBonds(this.gd, this.rngSetup, {
+      picks: chStart?.bannedAlliances?.length ? chStart.bannedAlliances : this.lobbyRules.bans,
+      exclude: chStart?.unbannedAlliances,
+    });
     this.disabledBonds = bans.drawn;
     this.staticInactiveBonds = bans.staticOff;
     this.bannedChess = bans.banned;
@@ -573,6 +587,10 @@ export class Match {
     for (const ps of this.order) {
       const picks = ps.isBot ? profileOf(this.botFor(ps))?.diyPicks : null;
       if (picks) ps.setDiy(picks, { bot: true, ...(this.diyKitted ? { kitted: this.diyKitted } : {}) });
+      if (!ps.isBot && this.customChallenge) {
+        enforceChallengeDiy(ps, this.customChallenge, this.data, this.diyKitted);
+        enforceChallengeLoadout(ps, this.customChallenge);
+      }
     }
     // 自选编队 (0.2.0): each human's slotted DIY pieces get their own stock — none for one whose bonds are all off this
     // match (player/diy.js initDiyStock); no randomness is drawn here
@@ -650,6 +668,7 @@ export class Match {
     // so one callback cannot run to HARD_CAP_SECONDS. Virtual time stays unbounded (the defaults
     // above). The input journal records the steps that callback took; replay stops there.
     this.externalAI = createExternalAI(this, opts);
+    if (this.customChallenge) installCustomChallenge(this, this.customChallenge);
     if (this.test && opts.journal !== false) installTestTrace(this, opts);
     if (opts.record === true) installRecorder(this);
   }

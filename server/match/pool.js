@@ -36,9 +36,10 @@ import { scaleCount } from '../../shared/largeRoom.js';
  * @param {Function} rng seeded rng (createRng)
  * @returns {{ drawn: string[], staticOff: string[], banned: string[] }}
  */
-export function drawDisabledBonds(gd, rng, { picks = [] } = {}) {
+export function drawDisabledBonds(gd, rng, { picks = [], exclude = [] } = {}) {
   const { core: nCore, addon: nAddon } = gd.bans(gd.difficulty);
   const staticOff = [...gd.modeInactiveBonds].filter((b) => gd.bond(b)).sort();
+  const excluded = new Set(Array.isArray(exclude) ? exclude : []);
   const eligible = gd.bondIds.filter((b) => {
     const bond = gd.bond(b);
     return bond && Number(bond.weight) > 0 && !gd.modeInactiveBonds.has(b);
@@ -46,13 +47,15 @@ export function drawDisabledBonds(gd, rng, { picks = [] } = {}) {
   const core = eligible.filter((b) => gd.bond(b).isCore);
   const addon = eligible.filter((b) => !gd.bond(b).isCore);
   // chosen bans (Custom Lobby Modifications `bans`, shared/rules.js): the eligible ones, up to the difficulty's count of
-  // each kind (in id order); the rest is drawn as usual from the alliances not chosen
+  // each kind (in id order); the rest is drawn as usual from the alliances not chosen (and not required unbanned)
   const chosen = new Set(Array.isArray(picks) ? picks : []);
-  const pickCore = core.filter((b) => chosen.has(b)).sort().slice(0, nCore);
-  const pickAddon = addon.filter((b) => chosen.has(b)).sort().slice(0, nAddon);
-  const drawn = chosen.size
-    ? [...pickCore, ...sample(core.filter((b) => !chosen.has(b)), nCore - pickCore.length, rng),
-      ...pickAddon, ...sample(addon.filter((b) => !chosen.has(b)), nAddon - pickAddon.length, rng)].sort()
+  const pickCore = core.filter((b) => chosen.has(b) && !excluded.has(b)).sort().slice(0, nCore);
+  const pickAddon = addon.filter((b) => chosen.has(b) && !excluded.has(b)).sort().slice(0, nAddon);
+  const corePool = core.filter((b) => !chosen.has(b) && !excluded.has(b));
+  const addonPool = addon.filter((b) => !chosen.has(b) && !excluded.has(b));
+  const drawn = chosen.size || excluded.size
+    ? [...pickCore, ...sample(corePool.length >= nCore - pickCore.length ? corePool : core.filter((b) => !chosen.has(b)), nCore - pickCore.length, rng),
+      ...pickAddon, ...sample(addonPool.length >= nAddon - pickAddon.length ? addonPool : addon.filter((b) => !chosen.has(b)), nAddon - pickAddon.length, rng)].sort()
     : [...sample(core, nCore, rng), ...sample(addon, nAddon, rng)].sort();
   const off = new Set([...drawn, ...staticOff]);
   const banned = [];
