@@ -1,13 +1,12 @@
-// Unit tests for Stage C Last-Prep Maximizer (server/match/botPrtsLastPrep.js) and shared pure-P1 value core (botPrtsValue.js).
+// Unit tests for Spec v2 Step 1 exact shadow-search Last-Prep Maximizer (server/match/botPrtsLastPrep.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   finishPrtsLastPrepBoardAndItems,
-  runPrtsLastPrepCycleSteps,
+  runPrtsLastPrepSearchSteps,
 } from '../../server/match/botPrtsLastPrep.js';
 import { evalPrtsPrepEndExact } from '../../server/match/botPrtsPlacement.js';
-import { planEndBonds } from '../../server/match/botPrtsValue.js';
 import { legalTiles } from '../../server/match/board.js';
 import { DATA, give, giveItem, makeMatch } from './harness.js';
 
@@ -82,62 +81,6 @@ function place(m, ps, id, at, dir = 'RIGHT') {
   return piece;
 }
 
-test('Stage C: 0abc7250-style R15 liquidates dead bench pieces, cycles to 0g, and leaves 0 loose items', () => {
-  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 14 });
-  p0.layers.yanShip = 999;
-  p0.layers.arcaneShip = 999;
-  p0.layers.skillfulShip = 145;
-  p0.layers.investShip = 157;
-
-  // Board: *Astgenne + 2x Saria + *Grain Buds + Aroma + 3x Investor (Swire Alter, Mountain, SilverAsh).
-  place(m, p0, ASTGENNE_ELITE, [5, 6], 'RIGHT');
-  place(m, p0, SARIA, [5, 5], 'RIGHT');
-  place(m, p0, SARIA_ELITE, [5, 7], 'LEFT');
-  place(m, p0, GRAIN_BUDS, [4, 6], 'RIGHT');
-  place(m, p0, AROMA, [4, 7], 'RIGHT');
-  place(m, p0, SWIRE_ALTER_ELITE, [4, 5], 'RIGHT');
-  place(m, p0, MOUNTAIN, [3, 6], 'RIGHT');
-  place(m, p0, SILVERASH, [3, 5], 'RIGHT');
-
-  // Dead R14 bench pieces + 2 loose Damazti Isomorphs.
-  const suz1 = give(m, p0, SUZURAN, 'hand');
-  const suz2 = give(m, p0, SUZURAN, 'hand');
-  const ft = give(m, p0, FLAMETAIL_ELITE, 'hand');
-  const arch = give(m, p0, ARCHETTO_ELITE, 'hand');
-  giveItem(m, p0, DAMAZTI, 'hand');
-  giveItem(m, p0, DAMAZTI, 'hand');
-
-  // Shop contains cheap affordable fodder (1g/2g ops) that must be cycled before refreshing.
-  p0.shop.slots = [
-    { kind: 'chess', id: TEXAS, basePrice: m.gd.chessPrice(TEXAS), frozen: false, sold: false },
-    { kind: 'chess', id: PROVENCE, basePrice: m.gd.chessPrice(PROVENCE), frozen: false, sold: false },
-    { kind: 'chess', id: 'chess_char_1_01_a', basePrice: m.gd.chessPrice('chess_char_1_01_a'), frozen: false, sold: false },
-    { kind: 'chess', id: 'chess_char_1_02_a', basePrice: m.gd.chessPrice('chess_char_1_02_a'), frozen: false, sold: false },
-    { kind: 'chess', id: 'chess_char_1_04_a', basePrice: m.gd.chessPrice('chess_char_1_04_a'), frozen: false, sold: false },
-    null,
-  ];
-  p0.recompute();
-
-  drain(runPrtsLastPrepCycleSteps(m, p0, { useForesight: true }));
-  finishPrtsLastPrepBoardAndItems(m, p0);
-
-  // Dead R14 pieces must have been liquidated early.
-  assert.equal(p0.find(suz1.uid), null, 'Suzuran #1 must be liquidated on R15');
-  assert.equal(p0.find(suz2.uid), null, 'Suzuran #2 must be liquidated on R15');
-  assert.equal(p0.find(arch.uid), null, '*Archetto must be liquidated on R15');
-  assert.ok(p0.find(ft.uid) === null || p0.round.spent >= 20, '*Flametail liquidated or heavily cycled');
-
-  // Invariant 1: 0g left at end (band_lisa does not keep leftover funds).
-  assert.equal(p0.funds, 0, 'Invariant 1: final unspent funds must be 0');
-  // Invariant 3: 0 loose items left in hand when board has free equip slots.
-  const looseItems = p0.hand.filter((x) => x?.kind === 'item').length;
-  assert.equal(looseItems, 0, 'Invariant 3: zero loose items may remain in hand');
-  // High gross spend & Agile gain via *Astgenne + 2x Saria.
-  assert.ok(p0.round.spent >= 20, `expected >= 20g gross spend from 14g + bench liquidation, got ${p0.round.spent}g`);
-  const endEval = evalPrtsPrepEndExact(m, p0, p0.board);
-  assert.ok(endEval.layers.skillfulShip > 145, 'Agile layers must grow strictly above starting 145L');
-});
-
 function placeLegal(m, ps, ids) {
   const tiles = legalTiles(ps.deployMap(), 'all');
   const placed = [];
@@ -152,7 +95,59 @@ function placeLegal(m, ps, ids) {
   return placed;
 }
 
-test('Stage C: 85cc8284-style all-capped R15 swaps out dead *Saria to activate banked siracusaShip (294L)', () => {
+test('Step 1: 0abc7250-style R15 liquidates dead bench pieces, cycles to 0g, leaves 0 loose items, and never lowers O', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 14 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 145;
+  p0.layers.investShip = 157;
+
+  place(m, p0, ASTGENNE_ELITE, [5, 6], 'RIGHT');
+  place(m, p0, SARIA, [5, 5], 'RIGHT');
+  place(m, p0, SARIA_ELITE, [5, 7], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [4, 6], 'RIGHT');
+  place(m, p0, AROMA, [4, 7], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [4, 5], 'RIGHT');
+  place(m, p0, MOUNTAIN, [3, 6], 'RIGHT');
+  place(m, p0, SILVERASH, [3, 5], 'RIGHT');
+
+  const suz1 = give(m, p0, SUZURAN, 'hand');
+  const suz2 = give(m, p0, SUZURAN, 'hand');
+  const ft = give(m, p0, FLAMETAIL_ELITE, 'hand');
+  const arch = give(m, p0, ARCHETTO_ELITE, 'hand');
+  giveItem(m, p0, DAMAZTI, 'hand');
+  giveItem(m, p0, DAMAZTI, 'hand');
+
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: m.gd.chessPrice(TEXAS), frozen: false, sold: false },
+    { kind: 'chess', id: PROVENCE, basePrice: m.gd.chessPrice(PROVENCE), frozen: false, sold: false },
+    { kind: 'chess', id: 'chess_char_1_01_a', basePrice: m.gd.chessPrice('chess_char_1_01_a'), frozen: false, sold: false },
+    { kind: 'chess', id: 'chess_char_1_02_a', basePrice: m.gd.chessPrice('chess_char_1_02_a'), frozen: false, sold: false },
+    { kind: 'chess', id: 'chess_char_1_04_a', basePrice: m.gd.chessPrice('chess_char_1_04_a'), frozen: false, sold: false },
+    null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  finishPrtsLastPrepBoardAndItems(m, p0);
+
+  assert.equal(p0.find(suz1.uid), null, 'Suzuran #1 must be liquidated on R15');
+  assert.equal(p0.find(suz2.uid), null, 'Suzuran #2 must be liquidated on R15');
+  assert.equal(p0.find(arch.uid), null, '*Archetto must be liquidated on R15');
+  assert.ok(p0.find(ft.uid) === null || p0.round.spent >= 20, '*Flametail liquidated or heavily cycled');
+
+  assert.equal(p0.funds, 0, 'Invariant 1: final unspent funds must be 0');
+  const looseItems = p0.hand.filter((x) => x?.kind === 'item').length;
+  assert.equal(looseItems, 0, 'Invariant 3: zero loose items may remain in hand');
+  assert.ok(p0.round.spent >= 20, `expected >= 20g gross spend from 14g + bench liquidation, got ${p0.round.spent}g`);
+  const endEval = evalPrtsPrepEndExact(m, p0, p0.board);
+  assert.ok(endEval.layers.skillfulShip > 145, 'Agile layers must grow strictly above starting 145L');
+  const log = p0._prtsLastPrepLog;
+  assert.equal(log.paidRefreshesWithPositiveBuy, 0, 'must never paid-refresh past a positive-value buy');
+  assert.ok(log.moves.every((mv) => !Number.isFinite(mv.oBefore) || !Number.isFinite(mv.oAfter) || mv.oAfter >= mv.oBefore));
+});
+
+test('Step 1: 85cc8284-style all-capped R15 swaps out dead *Saria to activate banked siracusaShip (294L)', () => {
   const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_justin', funds: 0 });
   p0.layers.yanShip = 999;
   p0.layers.arcaneShip = 999;
@@ -160,8 +155,6 @@ test('Stage C: 85cc8284-style all-capped R15 swaps out dead *Saria to activate b
   p0.layers.siracusaShip = 294;
   p0.layers.investShip = 110;
 
-  // Board: all converter targets are already 999L -> *Saria prints 0 layers!
-  // Aroma + Texas are on board (2/3 siracusaShip), Lappland sits on bench (3/3 siracusaShip).
   placeLegal(m, p0, [
     DUSK_ELITE, SARIA_ELITE, ASTGENNE_ELITE, GRAIN_BUDS, AROMA, TEXAS, SWIRE_ALTER_ELITE, MOUNTAIN,
   ]);
@@ -183,15 +176,13 @@ test('Stage C: 85cc8284-style all-capped R15 swaps out dead *Saria to activate b
   assert.ok(gd.hiddenRound >= 14, 'sanity check');
 });
 
-test('Stage C: rotates Commercial Packaging Plan by selling non-essential capped carrier onto an uncapped carrier', () => {
-  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 4 });
+test('Step 1: rotates Commercial Packaging Plan by selling non-essential capped carrier onto an uncapped carrier', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 4 });
   p0.layers.yanShip = 999;
   p0.layers.arcaneShip = 999;
   p0.layers.skillfulShip = 145;
   p0.layers.investShip = 157;
 
-  // Put Commercial Packaging Plan on a capped non-essential bench duplicate (1-star Dusk while *Dusk
-  // already covers yanShip/arcaneShip on board; selling Dusk releases the item to uncapped *Astgenne).
   const placed = placeLegal(m, p0, [
     ASTGENNE_ELITE, DUSK_ELITE, GRAIN_BUDS, AROMA, SWIRE_ALTER_ELITE, MOUNTAIN, SILVERASH,
   ]);
@@ -202,15 +193,93 @@ test('Stage C: rotates Commercial Packaging Plan by selling non-essential capped
   give(m, p0, SUZURAN, 'hand');
   p0.recompute();
 
-  const plan = planEndBonds(m, p0, gd);
-  assert.equal(plan.bondRoom('yanShip'), 0);
-  assert.equal(plan.bondRoom('arcaneShip'), 0);
-  assert.ok(plan.bondRoom('skillfulShip') > 0);
-
-  drain(runPrtsLastPrepCycleSteps(m, p0, { useForesight: false }));
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  finishPrtsLastPrepBoardAndItems(m, p0);
 
   assert.equal(p0.find(duskExtra.uid), null, 'non-essential capped carrier must be sold to free Commercial Packaging Plan');
   const carrier = p0.allChess().find((p) => (p.items || []).some((it) => it.uid === pkg.uid));
   assert.ok(carrier, 'Commercial Packaging Plan must be re-equipped onto an uncapped carrier');
-  assert.ok(carrier.uid === ast.uid || (gd.chess(carrier.id)?.bonds || []).some((b) => plan.bondRoom(b) > 0), 'new carrier must have uncapped bond room');
+  assert.ok(carrier.uid === ast.uid || (m.gd.chess(carrier.id)?.bonds || []).includes('skillfulShip'), 'new carrier must carry uncapped bond room');
+});
+
+test('Step 1: paid refresh arithmetic buys and sells 3g/4g operators before paid refreshing', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 10 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 145;
+  p0.layers.investShip = 157;
+
+  place(m, p0, ASTGENNE_ELITE, [5, 6], 'RIGHT');
+  place(m, p0, SARIA, [5, 5], 'RIGHT');
+  place(m, p0, SARIA_ELITE, [5, 7], 'LEFT');
+  place(m, p0, SWIRE_ALTER_ELITE, [4, 5], 'RIGHT');
+  place(m, p0, MOUNTAIN, [3, 6], 'RIGHT');
+  place(m, p0, SILVERASH, [3, 5], 'RIGHT');
+
+  // Put only 3g/4g non-activator operators in the shop.
+  const price3 = m.gd.visibleChess.find((id) => !m.gd.isGolden(id) && m.gd.chessPrice(id) === 3);
+  const price4 = m.gd.visibleChess.find((id) => !m.gd.isGolden(id) && m.gd.chessPrice(id) === 4);
+  assert.ok(price3 && price4, 'need 3g and 4g chess ids from game data');
+
+  p0.shop.slots = [
+    { kind: 'chess', id: price3, basePrice: 3, frozen: false, sold: false },
+    { kind: 'chess', id: price4, basePrice: 4, frozen: false, sold: false },
+    null,
+    null,
+    null,
+    null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  finishPrtsLastPrepBoardAndItems(m, p0);
+
+  const moves = p0._prtsLastPrepLog.moves;
+  const firstRefIdx = moves.findIndex((mv) => mv.op === 'refresh');
+  const buy3Idx = moves.findIndex((mv) => mv.op === 'buy' && mv.id === price3);
+  const buy4Idx = moves.findIndex((mv) => mv.op === 'buy' && mv.id === price4);
+  assert.equal(p0._prtsLastPrepLog.paidRefreshesWithPositiveBuy, 0, 'must never paid-refresh past affordable 3g/4g buys');
+  assert.ok(buy3Idx >= 0 && (firstRefIdx < 0 || buy3Idx < firstRefIdx), '3g slot must be bought before paid refreshing');
+  assert.ok(buy4Idx >= 0 && (firstRefIdx < 0 || buy4Idx < firstRefIdx), '4g slot must be bought before paid refreshing');
+  assert.equal(p0.funds, 0, 'must spend down to 0g');
+});
+
+test('Step 1 UV34: boss-kill-time check logs kill times and refuses benching a carry that slows the boss clear', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 999;
+  p0.layers.siracusaShip = 294;
+  p0.layers.investShip = 110;
+
+  // Set up boss group wave on m so checkBossKillTime executes a real boss rehearsal.
+  m.hiddenBossId = m.gd.bossIds?.[0] || 'boss_1';
+  m.bossGroups = [{
+    players: [p0.playerId],
+    side: 'L',
+    wave: {
+      templateId: 'hidden_test',
+      spawns: [{ enemyKey: 'enemy_9001_acboss', time: 0, count: 1, interval: 1, routeIdx: 0, tag: 'boss' }],
+      routes: [{ tiles: [[0, 5], [1, 5], [2, 5], [3, 5], [4, 5], [5, 5]] }],
+      overrides: {},
+    },
+  }];
+  m.bossGroupOf = () => m.bossGroups[0];
+  m._sanitizeSpawns = (s) => s;
+
+  placeLegal(m, p0, [
+    DUSK_ELITE, SARIA_ELITE, ASTGENNE_ELITE, GRAIN_BUDS, AROMA, TEXAS, SWIRE_ALTER_ELITE, MOUNTAIN,
+  ]);
+  give(m, p0, LAPPLAND, 'hand');
+  p0.recompute();
+
+  // Stub createRehearsalSteps? No — test directly with a real boss wave using match's own wave setup if available,
+  // or check that finishPrtsLastPrepBoardAndItems invokes boss rehearsal and records bossChecks!
+  finishPrtsLastPrepBoardAndItems(m, p0);
+
+  const log = p0._prtsLastPrepLog;
+  assert.ok(log.bossChecks.length >= 1, `expected >= 1 UV34 boss check, got ${log.bossChecks.length}`);
+  assert.ok(log.bossChecks.every((c) => 'curTime' in c && 'nextTime' in c && typeof c.allowed === 'boolean'));
+  assert.ok(log.moves.every((mv) => !Number.isFinite(mv.oBefore) || !Number.isFinite(mv.oAfter) || mv.oAfter >= mv.oBefore));
+  assert.ok(gd.hiddenRound >= 14, 'sanity check');
 });

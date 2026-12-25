@@ -17,6 +17,8 @@ import { prtsEngineState } from '../../server/match/botPrtsRetrigger.js';
 import { prtsJudgeOrder } from '../../server/match/botPrtsJudge.js';
 import { prtsAnchorsQuiet } from '../../server/match/botPrtsLeakSignal.js';
 import { evalPrtsPrepEndExact } from '../../server/match/botPrtsPlacement.js';
+import { hasFreeEquipSlot } from '../../server/match/botPrtsItems.js';
+import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REC_DIR = path.join(HERE, 'records');
@@ -643,9 +645,23 @@ function runCheckpoint(cfg) {
     let shadow = null;
     const checkThis = r >= cfg.until && tps.alive && m.phase === 'PREP';
     if (checkThis) {
+      const looseItemsArr = (tps.hand || []).filter((p) => p?.kind === 'item');
+      let looseItemsWithLegalCarrier = 0;
+      for (const it of looseItemsArr) {
+        const iRec = m.gd.item(it.id);
+        if (!iRec) continue;
+        const forbidsDiy = itemForbidsDiy(iRec);
+        const hasCarrier = [...tps.board.values()].some((p) => (
+          p?.kind === 'chess'
+          && !(forbidsDiy && chessIsDiy(m.gd.chess(p.id)))
+          && hasFreeEquipSlot(m, tps, p, iRec)
+        ));
+        if (hasCarrier) looseItemsWithLegalCarrier++;
+      }
       preEndByRound.set(r, {
         funds: tps.funds,
-        looseItems: (tps.hand || []).filter((p) => p?.kind === 'item').map((p) => p.id),
+        looseItems: looseItemsArr.map((p) => p.id),
+        looseItemsWithLegalCarrier,
         boardCount: [...tps.board.values()].filter((p) => p?.kind === 'chess').length,
       });
       shadow = evalPrtsPrepEndExact(m, tps, tps.board);
@@ -877,6 +893,27 @@ function runCheckpoint(cfg) {
     rewardPicksTotal: actionLog.filter((e) => e.a === 'pickReward').length,
   };
 
+  const lastRoundRow = prtsRounds.at(-1) || null;
+  const lastPreEnd = lastRoundRow ? preEndByRound.get(lastRoundRow.round) : null;
+  const lastPrepLog = tps._prtsLastPrepLog ?? null;
+  const lastPrepMoves = Array.isArray(lastPrepLog?.moves) ? lastPrepLog.moves : [];
+  const movesLoweringO = lastPrepMoves.filter((mv) => Number.isFinite(mv.oBefore) && Number.isFinite(mv.oAfter) && mv.oAfter < mv.oBefore).length;
+  const step1Gate = {
+    inv1UnspentFunds: lastRoundRow?.invariants?.inv1UnspentFunds ?? null,
+    paidRefreshesWithBuyable: lastRoundRow?.invariants?.inv2WindowShop?.paidRefreshesWithBuyable ?? null,
+    paidRefreshesWithPositiveBuy: lastPrepLog?.paidRefreshesWithPositiveBuy ?? 0,
+    looseItemsWithLegalCarrier: lastPreEnd?.looseItemsWithLegalCarrier ?? 0,
+    movesLoweringO,
+    movesCount: lastPrepMoves.length,
+    bossChecksCount: Array.isArray(lastPrepLog?.bossChecks) ? lastPrepLog.bossChecks.length : 0,
+    bossChecks: lastPrepLog?.bossChecks ?? [],
+    prepEndMismatches,
+    lastPrepElapsedMs: lastPrepLog?.elapsedMs ?? 0,
+  };
+
+  console.log('\nStep 1 gate:');
+  console.log(`  unspent=${step1Gate.inv1UnspentFunds} paidRefBuy=${step1Gate.paidRefreshesWithBuyable} paidRefPosBuy=${step1Gate.paidRefreshesWithPositiveBuy} looseWithCarrier=${step1Gate.looseItemsWithLegalCarrier} movesLoweringO=${step1Gate.movesLoweringO}/${step1Gate.movesCount} bossChecks=${step1Gate.bossChecksCount} prepEndMismatches=${step1Gate.prepEndMismatches} lastPrepMs=${step1Gate.lastPrepElapsedMs}`);
+
   console.log('\nFINAL:');
   console.log(`  PRTS:  act=${finalActiveLayers} all=${finalLayers} | LP=${tps.lp} | lv=${tps.shop.level} | ${summary?.victory ? 'WIN' : 'LOSS'} ${summary?.roundsPassed ?? 0}R teamLp=${summary?.teamLp ?? 'n/a'} | ${elapsedSec}s`);
   if (recFinalRow) {
@@ -896,6 +933,8 @@ function runCheckpoint(cfg) {
     actions: actionLog,
     prepEndChecks,
     prepEndMismatches,
+    step1Gate,
+    lastPrepLog,
     invariantsSummary,
     final: {
       totalLayers: finalLayers,

@@ -74,7 +74,7 @@ import {
 import { prtsBossItemHunt, sustainNeedOf } from './botPrtsItems.js';
 import { prtsHyperJudge, prtsJudgeOrder, prtsRehearsalLimits } from './botPrtsJudge.js';
 import { prtsAnchorsQuiet, prtsMateMayLeak } from './botPrtsLeakSignal.js';
-import { cloneShadowForPlan } from './botPrtsPlanner.js';
+import { forkShadow } from './botPrtsPlanner.js';
 import { prtsProbeCharge } from './botPrtsProbe.js';
 import {
   enforceEngineLayout,
@@ -787,7 +787,7 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
   if (memo.posts.has(key)) return memo.posts.get(key);
   let post;
   try {
-    const { sm, sps } = cloneShadowForPlan(m, ps);
+    const { sm, sps } = forkShadow(m, ps);
     const want = new Set(placed.map(([, p]) => p.uid));
     for (const [, p] of [...sps.board]) {
       if (p.kind !== 'chess' || want.has(p.uid)) continue;
@@ -841,6 +841,24 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
 /** Exact shadow prep-end evaluator (no rig mutation, runs on normal, boss, and hidden rounds). */
 export function evalPrtsPrepEndExact(m, ps, board = ps?.board) {
   return prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
+}
+
+/**
+ * Exact shadow prep-end evaluator that also checks `applyRig: true` ONLY when a placed piece
+ * carries a positional `SERVER_PREP_FIN` garrison (avoids a duplicate shadow clone otherwise).
+ */
+export function evalPrtsPrepEndWithOptionalRig(m, ps, board = ps?.board) {
+  const plain = prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
+  if (!plain || !board) return { post: plain, usedRig: false };
+  const placed = [...board].filter(([, p]) => p && p.kind === 'chess');
+  if (!hasPositionalPrepEnd(gdOf(m, ps), placed)) {
+    return { post: plain, usedRig: false };
+  }
+  const rigged = prtsPrepEndState(m, ps, board, { applyRig: true, allowBoss: true });
+  if (rigged && rigged.activeLayers > plain.activeLayers) {
+    return { post: rigged, usedRig: true };
+  }
+  return { post: plain, usedRig: false };
 }
 
 /**
@@ -4561,6 +4579,7 @@ export function prtsFinishLayout(m, ps, { takeOffers = null } = {}) {
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
     const isHyperSeat = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).plannerIsHyperBattery(m, ps);
+    if (isLastMatchRound(m, gd) && isHyperSeat) return;
     const hasUncappedConv = isHyperSeat && ps.allChess().some((p) => {
       const r = p?.kind === 'chess' ? gd.chess(p.id) : null;
       return !!r && classifyEngineRole(gd, r).isConverter

@@ -73,9 +73,10 @@ import {
   prtsEffectivePolicy,
 } from './botPrtsPolicy.js';
 import {
+  equipLastPrepByExactO,
   finishPrtsLastPrepBoardAndItems,
-  prepareLastPrepLiquidation,
-  runPrtsLastPrepCycleSteps,
+  freeLastPrepHandSlotByExactO,
+  runPrtsLastPrepSearchSteps,
 } from './botPrtsLastPrep.js';
 import { isLastPrep } from './botPrtsValue.js';
 import {
@@ -502,7 +503,7 @@ export const PRTS_ECONOMY = defineTactic({
         const follow = prtsEngineFollowThrough(m, ps, { isProtected: prtsKeeps });
         prtsState(ps).engineFollow = { round: m.round, kept: follow.kept, sold: follow.sold };
         const gdPre = gdOf(m, ps);
-        if (m.round === gdPre.hiddenRound && m.round !== gdPre.bossRound) {
+        if (m.round === gdPre.hiddenRound && m.round !== gdPre.bossRound && !isHyperLastPrepCtx(ctx)) {
           liquidateHiddenRoundDeadPieces(m, ps);
         }
         traceFocus(m, ps);
@@ -518,11 +519,18 @@ export const PRTS_ECONOMY = defineTactic({
     },
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
+      if (isHyperLastPrepCtx(ctx)) {
+        return ownHook('sellJunk', ctx, 'lastPrep', () => {});
+      }
       return ownHook('sellJunk', ctx, 'bench', () => prtsSellBench(m, ps, { role: roleOf(ctx) }));
     },
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       const h = opts.fillOnly ? 'buyLoopSteps:fill' : 'buyLoopSteps:main';
+      if (isHyperLastPrepCtx(ctx)) {
+        const steps = opts.fillOnly ? noSteps() : runPrtsLastPrepSearchSteps(m, ps);
+        return yield* ownSteps(h, ctx, opts.fillOnly ? 'lastPrep:fill' : 'lastPrepSearch', steps);
+      }
       const steps = opts.fillOnly
         ? prtsFillBuySteps(m, ps, { reserve: fundsReserveOf(m, ps), foresight: ctx.params?.foresight !== false })
         : prtsMainPassSteps(ctx, opts);
@@ -548,29 +556,17 @@ export const PRTS_ECONOMY = defineTactic({
         protectPrtsBenchDiy(m, ps);
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-          const isHyperLastPrep = isLastPrep(m, gd)
-            && prtsEffectivePolicy(m, ps, { rawRole: roleOf(ctx) }).plannerIsHyperBattery(m, ps);
-          if (isHyperLastPrep && ps.funds >= 1) {
-            if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
-              const infGen = naturalInfinitePass(m, ps, {
-                role: roleOf(ctx),
-                reserve: 0,
-                useForesight: ctx.params?.foresight !== false,
-                maxActions: 240,
-                hold: null,
-              });
-              while (!infGen.next().done) {
-                // Drain synchronous infinite engine spin first.
+          if (isHyperLastPrepCtx(ctx)) {
+            if (ps.funds >= 1) {
+              const lpGen = runPrtsLastPrepSearchSteps(m, ps);
+              while (!lpGen.next().done) {
+                // Drain exact last-prep search to 0g.
               }
             }
-            const lpGen = runPrtsLastPrepCycleSteps(m, ps, {
-              useForesight: ctx.params?.foresight !== false,
-              skipLiquidation: true,
-            });
-            while (!lpGen.next().done) {
-              // Drain remaining funds cleanly via Stage C.1 maximizer.
-            }
-          } else if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
+            traceWhy(ctx, 'lastPrepSearch');
+            return;
+          }
+          if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
             const infGen = naturalInfinitePass(m, ps, {
               role: roleOf(ctx),
               reserve: 0,
@@ -609,6 +605,14 @@ export const PRTS_ECONOMY = defineTactic({
   },
 });
 
+/** True when the current seat is a Hyper battery on the match's final prep (Spec v2 Step 1). */
+function isHyperLastPrepCtx(ctx) {
+  const { match: m, player: ps } = ctx;
+  const gd = gdOf(m, ps);
+  return isLastPrep(m, gd)
+    && prtsEffectivePolicy(m, ps, { rawRole: roleOf(ctx) }).plannerIsHyperBattery(m, ps);
+}
+
 /** No steps (the planSpendSteps owner). */
 // eslint-disable-next-line require-yield
 function* noSteps() {
@@ -644,23 +648,9 @@ function* prtsMainPassSteps(ctx, opts) {
   }
 
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-    const isHyperLastPrep = isLastPrep(m, gd)
-      && prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery(m, ps);
-    if (isHyperLastPrep) {
-      prepareLastPrepLiquidation(m, ps);
-      if (shouldRunNaturalInfinite(m, ps)) {
-        useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
-        prtsTakeOffers(m, ps);
-        yield* naturalInfinitePass(m, ps, {
-          role,
-          reserve: 0,
-          useForesight,
-          maxActions: 520,
-          hold: null,
-        });
-      }
-      yield* runPrtsLastPrepCycleSteps(m, ps, { useForesight, skipLiquidation: true });
-      traceWhy(ctx, 'lastPrepMaximizer');
+    if (isHyperLastPrepCtx(ctx)) {
+      yield* runPrtsLastPrepSearchSteps(m, ps);
+      traceWhy(ctx, 'lastPrepSearch');
       return undefined;
     }
     liquidateHiddenRoundDeadPieces(m, ps);
@@ -704,6 +694,9 @@ export const PRTS_ITEMS = defineTactic({
   describe: 'PRTS item assignment: consumables, Damazti Isomorph bridges, Doctor Projection and every carrier',
   at: {
     equipItems(ctx) {
+      if (isHyperLastPrepCtx(ctx)) {
+        return ownHook('equipItems', ctx, 'lastPrep', () => equipLastPrepByExactO(ctx.match, ctx.player));
+      }
       return ownHook('equipItems', ctx, 'items', () => equipPrtsItemsFull(ctx.match, ctx.player));
     },
   },
@@ -789,6 +782,11 @@ export const PRTS_PLACEMENT = defineTactic({
     },
     freeHandSlot(ctx) {
       const { match: m, player: ps } = ctx;
+      if (isHyperLastPrepCtx(ctx)) {
+        return ownHook('freeHandSlot', ctx, 'lastPrep', () => {
+          freeLastPrepHandSlotByExactO(m, ps);
+        });
+      }
       return ownHook('freeHandSlot', ctx, 'hand', () => {
         prtsFreeHandSlot(m, ps, { isProtected: prtsKeeps });
       });
@@ -796,6 +794,16 @@ export const PRTS_PLACEMENT = defineTactic({
     finishLayout(ctx) {
       const { match: m, player: ps } = ctx;
       ownHook('finishLayout', ctx, 'finish', () => {
+        const gd = gdOf(m, ps);
+        const hyperLast = isLastPrep(m, gd)
+          && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery(m, ps);
+        if (hyperLast) {
+          finishPrtsLastPrepBoardAndItems(m, ps);
+          if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
+          if (freeSlot(ps.hand) < 0) freeLastPrepHandSlotByExactO(m, ps);
+          prtsState(ps).seen = ps.allChess().map((p) => p.uid);
+          return;
+        }
         prtsFinishLayout(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
         // playbook SP15: the funds the prep end would lose, spent once the layout stands (botPrtsEconomy.js
         // prtsLeftoverSpend); a merge it completes may put a reward in the temp row, which Ready refuses, so the temp
@@ -803,10 +811,6 @@ export const PRTS_PLACEMENT = defineTactic({
         protectInvestorMembers(m, ps);
         protectPrtsBenchDiy(m, ps);
         prtsLeftoverSpend(m, ps);
-        const gd = gdOf(m, ps);
-        if (isLastPrep(m, gd) && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery(m, ps)) {
-          finishPrtsLastPrepBoardAndItems(m, ps);
-        }
         if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
         if (freeSlot(ps.hand) < 0) prtsFreeHandSlot(m, ps, { isProtected: prtsKeeps });
         // the seen list: what the seat owns as its prep ends (botPrtsPrepEnd.js keepFresh reads it next prep)

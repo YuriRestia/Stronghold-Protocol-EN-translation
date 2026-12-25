@@ -12,8 +12,12 @@ import {
   runSteps,
 } from './bot.js';
 import { countFree, freeSlot, parseKey } from './board.js';
-import { encode, MATCH_FIELDS } from './botWorld.js';
+import { decode, encode, MATCH_FIELDS } from './botWorld.js';
 import { ShadowMatch } from './shadowMatch.js';
+import { EffectDispatcher } from './effectsMeta.js';
+import { PlayerState } from './PlayerState.js';
+import { SharedItemPool, SharedPool } from './pool.js';
+import { diyGameData, DiyStock } from './player/diy.js';
 import { QUICK_CLEAR, quickClear, rehearsalCap, rehearsalLeaks } from '../sim/rehearsal.js';
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { buildNormalWave } from './waves.js';
@@ -118,7 +122,7 @@ function drainGen(gen, maxYields = 200) {
   }
 }
 
-const PLAN_SKIP_SEAT_KEYS = new Set(['m', 'gd', '_deployMap', '_botRangeRecs']);
+const PLAN_SKIP_SEAT_KEYS = new Set(['m', 'gd', '_deployMap', '_botRangeRecs', '_prtsLastPrepLog']);
 
 function encodeSeatForPlan(ps) {
   const out = {};
@@ -197,6 +201,142 @@ function instantiateShadow(snapshot, m, ps, { isolateProbe = false } = {}) {
  */
 export function cloneShadowForPlan(m, ps) {
   return instantiateShadow(buildPlanSnapshot(m, ps), m, ps);
+}
+
+function fastCloneValue(v) {
+  if (v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) {
+    const out = new Array(v.length);
+    for (let i = 0; i < v.length; i++) out[i] = fastCloneValue(v[i]);
+    return out;
+  }
+  if (v instanceof Map) {
+    const out = new Map();
+    for (const [k, val] of v.entries()) out.set(fastCloneValue(k), fastCloneValue(val));
+    return out;
+  }
+  if (v instanceof Set) {
+    const out = new Set();
+    for (const val of v.values()) out.add(fastCloneValue(val));
+    return out;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null) {
+    const out = proto === null ? Object.create(null) : {};
+    for (const k of Object.keys(v)) out[k] = fastCloneValue(v[k]);
+    return out;
+  }
+  if (v instanceof DiyStock || v.entries instanceof Map) {
+    const stock = new DiyStock();
+    stock.entries = fastCloneValue(v.entries);
+    return stock;
+  }
+  return decode(encode(v, 'fork'), { stock: () => new DiyStock() });
+}
+
+function fastCloneSeat(ps, nm) {
+  const cps = Object.create(PlayerState.prototype);
+  for (const k of Object.keys(ps)) {
+    if (PLAN_SKIP_SEAT_KEYS.has(k)) continue;
+    const val = ps[k];
+    if (typeof val === 'function') continue;
+    cps[k] = fastCloneValue(val);
+  }
+  cps.m = nm;
+  cps.gd = cps._diyRecords?.size ? diyGameData(nm.gd, cps._diyRecords) : nm.gd;
+  cps._deployMap = null;
+  return cps;
+}
+
+const noopSilent = () => undefined;
+
+/**
+ * Fast bit-exact single-seat shadow fork (zero 4-seat encode/decode serialization).
+ * Clones only the active seat, SharedPool counts, SharedItemPool debt, and RNG streams.
+ * Teammate objects remain shared read-only references (never mutated).
+ */
+export function forkShadow(m, ps) {
+  const nm = Object.create(ShadowMatch.prototype);
+  if (m instanceof ShadowMatch) {
+    nm.world = m.world;
+    for (const k of MATCH_FIELDS) {
+      if (m[k] !== undefined && typeof m[k] !== 'function') nm[k] = m[k];
+    }
+    nm.opts = m.opts;
+    nm.strategies = m.strategies;
+    nm.strategyOf = m.strategyOf;
+    nm.botRehearsal = m.botRehearsal;
+    nm.sched = m.sched;
+    nm.log = m.log;
+    nm.stage = m.stage;
+  } else {
+    for (const k of MATCH_FIELDS) {
+      if (m[k] !== undefined && typeof m[k] !== 'function') nm[k] = m[k];
+    }
+    const stratMap = new Map();
+    const strategies = {};
+    for (const p of m.order) {
+      const bot = m.botFor(p);
+      if (bot?.id) {
+        strategies[p.seat] = bot.id;
+        stratMap.set(bot.id, bot);
+      }
+    }
+    nm.opts = { soloUnlimited: m.opts?.soloUnlimited === true };
+    nm.strategies = strategies;
+    nm.strategyOf = (id) => stratMap.get(id) ?? m.botFor(ps);
+    nm.botRehearsal = m.botRehearsal ?? 0;
+    const nowVal = m.sched?.now ? m.sched.now() : 0;
+    nm.sched = { now: () => nowVal, instant: false, virtual: true };
+    nm.log = {};
+    nm.stage = m.stage ?? (nm.stageId ? m.gd.stage(nm.stageId) : null);
+  }
+
+  nm.data = m.data;
+  nm.gd = m.gd;
+  nm.ds = m.ds;
+  nm.registry = m.registry;
+  nm.BattleClass = m.BattleClass;
+  nm.rngShop = m.rngShop.clone();
+  nm.rngMeta = m.rngMeta.clone();
+  nm.rngBots = m.rngBots.clone();
+  nm.uidSeq = m.uidSeq;
+  nm.botRehearsalDelegate = false;
+  nm.simPool = null;
+  nm.candidatePool = null;
+  nm.externalAI = null;
+  nm.fields = [];
+  nm.test = false;
+  nm.ended = false;
+  nm.disposed = false;
+  nm.errors = [];
+  nm.errorCount = 0;
+  nm.later = noopSilent;
+  nm._privDirty = new Set();
+  nm._botPrtsPlanning = true;
+  nm.dispatcher = new EffectDispatcher(nm, m.registry);
+
+  const pool = Object.create(SharedPool.prototype);
+  pool.gd = m.pool.gd;
+  pool.banned = m.pool.banned;
+  pool.entries = new Map();
+  for (const [id, e] of m.pool.entries) {
+    pool.entries.set(id, { cap: e.cap, left: e.left, tier: e.tier });
+  }
+  nm.pool = pool;
+
+  const ip = Object.create(SharedItemPool.prototype);
+  ip.gd = m.itemPool.gd;
+  ip.scale = m.itemPool.scale;
+  ip.players = () => nm.order;
+  ip.debt = new Map(m.itemPool.debt);
+  nm.itemPool = ip;
+
+  const sps = fastCloneSeat(ps, nm);
+  nm.order = m.order.map((p) => (p.seat === ps.seat ? sps : p));
+  nm.players = new Map(nm.order.map((p) => [p.playerId, p]));
+  inheritPrtsProbe(m, nm, { isolate: false });
+  return { sm: nm, sps };
 }
 
 function attachTapeRecorder(sps) {

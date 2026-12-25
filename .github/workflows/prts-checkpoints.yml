@@ -32,7 +32,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
       - name: Run exact-replay checkpoint ${{ matrix.id }}
-        run: node tools/tmp-prts-checkpoints/replay-checkpoint.mjs --id ${{ matrix.id }} --rehearsal 6 --out /tmp/ckpt-${{ matrix.id }}.json
+        run: node tools/tmp-prts-checkpoints/replay-checkpoint.mjs --id ${{ matrix.id }} --rehearsal 40 --out /tmp/ckpt-${{ matrix.id }}.json
       - name: Upload checkpoint report
         if: always()
         uses: actions/upload-artifact@v4

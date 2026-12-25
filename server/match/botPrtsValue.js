@@ -365,74 +365,12 @@ export function planEndBonds(m, ps, gd, { extraSpend = 0, extraObtains = 0 } = {
   };
 }
 
-/** Rising hand-slot price as free slots shrink (used by priced hand eviction). */
-export function handSlotPrice(ps) {
-  const free = (ps?.hand || []).filter((x) => !x).length;
-  if (free >= 4) return 0;
-  if (free === 3) return 6;
-  if (free === 2) return 18;
-  if (free === 1) return 45;
-  return 120;
-}
-
 /** Best-effort sell refund value of a chess piece (`gd.sellPrice` or fallback). */
 export function pieceSellRefund(gd, piece) {
   if (!piece || piece.kind !== 'chess') return 0;
   if (typeof gd?.sellPrice === 'function') return Math.max(0, gd.sellPrice(piece.id) || 0);
   const price = gd?.chessPrice?.(piece.id) || 1;
   return gd?.isGolden?.(piece.id) ? Math.max(1, price - 1) : Math.max(1, Math.min(price, 1));
-}
-
-/**
- * Single numeric keep value for a chess piece on the last prep (replaces boolean keep piles).
- * Returns `Infinity` only for hard locks (last unique base of an active BOARD_AND_DECK bond).
- */
-export function pieceMarginalKeepValue(m, ps, gd, piece, endPlan, rates, copyCounts = null) {
-  if (!piece || piece.kind !== 'chess') return 0;
-  const rec = gd.chess(piece.id);
-  if (!rec) return 0;
-  const refund = pieceSellRefund(gd, piece);
-  const pBonds = pieceBonds(gd, piece, m.rules);
-
-  // Hard lock: minimum unique bases keeping active BOARD_AND_DECK bonds alive (e.g. Investor 3x repeat).
-  if (endPlan.keepUids.has(piece.uid) && pBonds.some((b) => endPlan.activeDeckBonds.has(b))) {
-    return Infinity;
-  }
-
-  // Uncapped converters (high value proportional to marginal rate).
-  const convEntry = rates?.uncappedConverters?.find((e) => e.piece.uid === piece.uid);
-  if (convEntry) {
-    return 5000 + (convEntry.spendPerGold * 100) + (convEntry.obtainPerUnit * 50);
-  }
-
-  // Needed prep-end copiers (up to 2 when uncapped converters exist; 0 when all converters are capped!).
-  const tag = classifyEngineRole(gd, rec);
-  if (tag.isCopyPrepFin && (rates?.uncappedConverters?.length || 0) > 0) {
-    const idx = (rates.copierPieces || []).findIndex((c) => c.uid === piece.uid);
-    if (idx >= 0 && idx < 2) return 4500;
-  }
-
-  // Planned End-Bond members needed to light up or keep active bonds.
-  if (endPlan.keepUids.has(piece.uid)) {
-    let covered = 0;
-    for (const bId of pBonds) {
-      if (endPlan.plannedBonds.has(bId)) {
-        covered += endPlan.bondDetails.get(bId)?.projectedLayers || 0;
-      }
-    }
-    if (covered > 0) return 1000 + covered;
-  }
-
-  // Live 2-copy pair of an obtain-spawner, uncapped converter, or planned-bond unit.
-  const base = gd.baseIdOf(piece.id);
-  const copies = copyCounts ? (copyCounts.get(base) || 0) : 0;
-  if (!gd.isGolden(piece.id) && copies >= 2) {
-    const isObtainGrant = traitsOf(gd, rec).some((t) => t.event === 'obtain' && t.kind === 'unit');
-    const isUncappedConvType = tag.isConverter && converterTargetBonds(gd, rec).some((b) => endPlan.bondRoom(b) > 0);
-    if (isObtainGrant || isUncappedConvType) return 250;
-  }
-
-  return refund;
 }
 
 /**
