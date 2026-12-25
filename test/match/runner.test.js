@@ -766,3 +766,34 @@ test('(fork) 作战统计 has no setting (always on): no settings row or key, th
   const line = (s) => buildDiagnostics({ state, env: {}, settings: s }).split('\n').find((l) => l.startsWith('settings:'));
   assert.equal(line({ quality: 'high', damageNumbers: true, combatMetrics: true }), 'settings: quality high | damage numbers', 'an old stored key is not reported');
 });
+
+test('boss field with ccDelegation risk: b.progress forwards clamped degen and degenGate alongside bossArts/bossPhys/hold', async () => {
+  const h = makeMatch({
+    mode: 'solo', difficulty: 'FUNNY', humans: 1, seed: 3, captureFrames: false, clientCombat: true, clients: false,
+    lobbyRules: { ccDelegation: 3 },
+  });
+  h.autoHumans();
+  h.m.start();
+  h.toPrep(1);
+  h.ps('p_0').lp = 300;
+  h.drive(() => h.ended != null || h.m.phase === PHASE.FINAL_ASSAULT, { maxSteps: 8e6 });
+  assert.equal(h.m.phase, PHASE.FINAL_ASSAULT);
+  const start = h.lastTo('p_0', 'b.start');
+  h.m.dispose();
+  assert.ok(start?.spec?.boss?.risk?.degen, 'b.start carries Delegation risk view');
+  const r = rig();
+  r.net.emit('b.start', start);
+  await r.settle();
+  const e = r.runner._entries.get(start.battleId);
+  e.battle.sharedBoss.noteDegen(start.fieldId, 1e15, 2000);
+  r.advance(300);
+  const prog = r.net.sent.filter((x) => x.t === 'b.progress');
+  assert.ok(prog.length >= 1);
+  const last = prog[prog.length - 1];
+  assert.equal(typeof last.bossArts, 'number');
+  assert.equal(typeof last.bossPhys, 'number');
+  assert.equal(last.hold, true);
+  assert.equal(last.degen, 1e13, 'degen clamped to protocol limit');
+  assert.equal(last.degenGate, 1000, 'degenGate clamped to protocol limit');
+  r.runner.dispose();
+});
