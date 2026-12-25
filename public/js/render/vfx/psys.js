@@ -378,7 +378,7 @@ export class PSys {
    * taken from this system's generator state without drawing from it, so the other randoms stay as they were.
    */
   _unitySeeds() {
-    return new UnitySeeds(this.def.rseed ?? ((this.rng.s ^ 0x5bd1e995) >>> 0));
+    return new UnitySeeds(this.def.rseed ?? ((this.rng.s ^ 0x5bd1e995) >>> 0), { size3D: this.def.size3D, rot3D: this.def.rot3D });
   }
 
   _grow(n) {
@@ -704,7 +704,11 @@ export class PSys {
     this.sx[i] = sx * scx; this.sy[i] = sy * scy; this.sz[i] = sz * scz;
     // rotation (radians); a share of particles mirrored
     const dir = def.randRotDir > 0 && hashRand(s, RF.ROT_DIR) < def.randRotDir ? -1 : 1;
-    this.rz[i] = def.startRotation.at(tau, hashRand(s, RF.ROT)) * dir + (inherit && (inherit.props & 4) ? inherit.rot : 0);
+    // (fork, 2026-12-13) the start rotation's random is the engine's own (rng.js UnitySeeds.rot): a fixed-seed system
+    // draws the angle its author saw on every play — 空弦 Publicity Strategy S3's swooshes `moxing (1)` / `(2)` (seed
+    // 751454431, random 0–360°) trail back from her bow on every shot, as in the official footage; with our hash they
+    // turned a new way each shot
+    this.rz[i] = def.startRotation.at(tau, this.useeds.rot()) * dir + (inherit && (inherit.props & 4) ? inherit.rot : 0);
     this.rx[i] = def.rot3D ? def.startRotationX.at(tau, hashRand(s, RF.ROT_X)) * dir : 0;
     this.ry[i] = def.rot3D ? def.startRotationY.at(tau, hashRand(s, RF.ROT_Y)) * dir : 0;
     // colour
@@ -713,7 +717,9 @@ export class PSys {
     this.cr[i] = _c4[0]; this.cg[i] = _c4[1]; this.cb[i] = _c4[2]; this.ca[i] = _c4[3];
     this.subAcc[i] = 0;
     // shape → system-local position / direction
-    _ctx.time = this.time; _ctx.tau = tau; _ctx.index = bi; _ctx.count = bc;
+    // Evaluate MultiMode shape parameters (arc, radius, m_MeshSpawn) at the particle's birth time rather than step
+    // end so multi-emission steps advance cleanly through Loop/PingPong slots.
+    _ctx.time = Math.max(0, this.time - age); _ctx.tau = tau; _ctx.index = bi; _ctx.count = bc;
     def.shape.sample(rng, _ctx, _shape);
     let px = _shape.px, py = _shape.py, pz = _shape.pz;
     let vx = _shape.dx * speed, vy = _shape.dy * speed, vz = _shape.dz * speed;

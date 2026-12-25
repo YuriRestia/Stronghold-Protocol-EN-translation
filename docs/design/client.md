@@ -80,6 +80,8 @@ view.setPieceDir(uid, dir)                   // show a prep piece facing UP|RIGH
 view.resize() ; view.destroy()
 ```
 
+Frame rate cap (`fpsCap`: `30 | 60 | 120 | 0`, default `60`, `0` = uncapped) is applied via Pixi `app.ticker.maxFPS` (`render/app/host.js resolveMaxFps`); paused frames (`setFrozen(true)`) throttle down to `15 fps` (or lower if `fpsCap` is below `15`) without restarting the ticker during `setManualRender(true)` captures.
+
 `SnapshotBuffer` uses only the `teleport` fx with `kind: 'parasite'` and a unit id as an attachment position cut,
 including moves shorter than the usual 2.5-tile snap threshold (假想敌：淤困). The cut survives cosmetic event
 consumption and prevents the new position from being extrapolated as walking until the next snapshot confirms
@@ -234,6 +236,22 @@ crossfade guard (`SpineActor._mixGuard`, `MIX_GUARD_PAD` [ASSUMED]) runs only fo
 client has none, and the models it was written for (伊内丝 and both her outfits) cut between clips officially
 (defaultMix 0) [src: data/spine-mix.json char_4087_ines*] (user, 2026-12-13: "ok, do it").
 
+(fork, 2026-12-13) A 回环射手's disc in hand (`render/units.js` DISC_HOME, `render/spine.js SpineActor.wearSkins`). The
+disc of 跃跃 Caper, 娜仁图亚 Narantuya and 水灯心 Brigid (every outfit) is a skeleton slot whose attachment only the
+model's "Bullet" skin holds (跃跃: C_Weapon_03, keyed in every clip); the default skin draws an empty hand. The client's
+loopshooter trait BoomberangTrait wears its `_skinKey` "Bullet" at its setup and at each attack's cast start, the key
+"Default" (no skin over the default one) at the attack's first projectile, and "Bullet" again once every projectile
+has come back; the prefab's SpineAnimator `_spineSkins` map the keys to the skins, and SetSpineSkin builds a Skin of
+them and sets it on the Front and Back skeletons [src: CN GameAssembly.dll BoomberangTrait.DoSetData RVA 0x1012AC0,
+OnAttackCastStart RVA 0x1012DC0, OnCreateProjectile RVA 0x1012F30, _OnProjectileComeBack RVA 0x10132E0,
+CharacterAnimator.SetSpineSkinInternal RVA 0x6209F0, SpineAnimator.GetOrCreateSpineSkin RVA 0x643C20; CN charpack /
+chararts / skinpack of the three]. The view of a unit whose record is a loopshooter wears "Bullet" when its model is
+built and on a redeploy, none from its 'boomerang' 'atk' (and each follow-up disc the official wiring flies back) until
+the drawn boomerang reaches her (`render/fx/projectiles.js _catch`, `render/vfx/wiring.js` the flight's way back:
+`UnitView.boomerangCaught`), and "Bullet" again at an attack's wind-up. Before (dev-0.2 too) no skin was ever worn, so
+she never held the disc. The prep board's pieces wear it too [unverified: whether the client sets the trait's skin on a
+prep piece].
+
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
 (≤ 520 px tall), the briefing's step name may wrap, its header grows, and the 机变 timing line sits below its title.
@@ -286,7 +304,14 @@ history and the open points: DESIGN §32.14.25.
   UpdateSingleRow2Tpl / UpdateWholeSheet2Tpl, ParticleSystem::Play / Simulate]. So a system with a fixed seed shows
   the sprites the game shows (Texas the Omertosa's Il Segreto Della Notte balloons, a 2 × 4 sheet of blue, purple and
   orange balloons: 810 such systems in 67 of the 98 illustrations); one with an automatic seed stays random, as in the
-  game. Not reproduced: the engine's prewarm is a single step that emits once per loop at its end, ours steps through
+  game. (fork, 2026-12-13) Those four lanes are drawn not once but 4–8 times per four particles: after the seeds come
+  each group's start lifetime, start size, (3D size: Y, Z,) start rotation and (3D rotation: X, Y) randoms, and the
+  start rotation's random is the lane's own draw (low 23 bits / 2^23; `UnitySeeds.rot`) [src: official
+  UnityPlayer.dll (CN client of 2026-11-24) InitialModule::Start RVA 0xb11010: lane draws at 0xb11420, 0xb115bd,
+  0xb11862, 0xb11921 / 0xb119f6, 0xb11b0f, 0xb11be4 / 0xb11cbb; fields from InitialModule::Transfer<GenerateTypeTreeTransfer>
+  RVA 0xb08580]. So a fixed-seed system turns its particles as the game does on every play: 空弦 Publicity Strategy S3's
+  swooshes (`moxing (1)` / `(2)`, seed 751454431, 0–360°) trail back from her bow, where our hash turned them a new way
+  each shot. Not reproduced: the engine's prewarm is a single step that emits once per loop at its end, ours steps through
   it, so which prewarmed particles are alive at the start may differ; the other fields keep our own per-field hash.
   `clips.js` samples
   the prefabs' clips (transforms, active flags, material, renderer and system properties). `effect.js Effect` runs the
@@ -508,6 +533,21 @@ history and the open points: DESIGN §32.14.25.
   over, or on the enemy's death or leak. An enemy in a form whose name is one of its modes' attacks in that
   mode and plays that mode's copies of its skills. A summon's skill — its record's, else the only one its unit has —
   plays like an operator's.
+- **Tile effects** (fork, 2026-12-13, `tilefx.js TileFx`, owned by the wiring): an AttachListenerToTileAbility puts a
+  listener on each tile it casts on and plays there the effect of the highest `_effectSettings` row whose
+  `castedTimeThreshold` the tile's cast count reached, replacing the previous row's (`_dontCreateNewEffectWhenCastedTimesSame`:
+  the same key is not started again), until the listener goes. index.json lists those keys only as the talent's
+  `unclassified` effects, so `TILE_STACK_FX` transcribes the table. 圣聆初雪's T1 无垠的雪景 (node SnowAccumulation): 1 积雪
+  layer → `sbell2_ground_01`, 2–4 → `sbell2_ground_02`, 5 → `sbell2_ground_03`, looping on the tile's centre at the board's
+  height, her outfit's twins through skinKey [src: official CN charpack/char_1046_sbell2.ab SnowAccumulation
+  `_effectSettings`]. A standing crate (`trap_1105_accrate`) has `_rewriteTileHeightType` 0, so `Tile.RefreshTileOptionsViaToken` skips `_rewriteHeight` (`0.4`) and snow stays at ground height (`0`, FollowTileHeight) [src: official GameAssembly.dll Tile.RefreshTileOptionsViaToken 0x91ba22, FollowTileHeight._UpdateHeight 0x12b6000, pkgrps/btl_pfb_tokens_4.ab trap_1105_accrate TokenMode]. Live opaque `DeviceView` boxes (including crates) are written into `OfficialFx`'s depth pre-pass (`deviceBoxTriangles` alongside the 3D scene depth, or `heightfield(..., boxes)` in 2D), so `ZTest LessEqual` occludes ground snow behind standing crates and reveals it when a crate breaks; when the 3D board is active, `OfficialFx.setSceneDepth` uploads `BoardScene.depthGeometry()` (all visible static opaque `scene*`, `board`, `raised`, `platforms`, `blowers`, `props`, and `crates` meshes, excluding `blend`, `cutout`, water, and decals) and `FxGL.depthPrepass` draws it with `POLYGON_OFFSET_FILL` so props (umbrellas, cypress trees, raised bench bevels) occlude ground effects pixel-exact against Three.js without per-tile box artifacts or shifting prep-piece heights (`TILE_H.bench`). The sim lays no snow on a 射击台, which
+  rewrites its tile to high ground, outside the ability's low-ground `_tileOptions` (kit `snowable`). The counts come from b.snap `tiles` (sim `snapshot.js tileStackView`: the kit's per-tile layers), so
+  a tile's effect goes when an enemy leaving it clears the snow, S2's spread and the frozen gate take theirs, and all go
+  with her. Her kit's 'snow' fx (a layer laid) gives way to them (`claims`): before, no layer drew the snow on the tiles,
+  only the procedural 3 s pale zone at her feet. With 官方特效 off: that zone, as before. A summon with no look of its
+  own plays its summoner's outfit pairs (`wiring.js _twin` by UnitInfo `summonerId`; index.json `skinPairs` only, never
+  the suffix rule): her frozen gate (`token_10058_sbell2_icetgt`) shows `sbell2_tile_frozen_ambiencesynesthesia#8` in her
+  outfit [src: index.json skinPairs char_1046_sbell2@ambiencesynesthesia#8]; before, it showed the default ice.
 - **Lock lines** (fork, 2026-11-27, `skills.js LOCK_LINES`, `skillfx.js _lockLines`): a LockTargetAbility's
   `_lineEffect` (official client dump: LockTargetAbility `_buff`, `_lineEffect`, `m_lineRenderers`; index.json lists it
   as the ability's `unclassified` effect) is drawn through the HitPoints of the units one src has locked — the carriers
@@ -1321,20 +1361,16 @@ A full pool with `popOldest: true` stops its oldest instance for the new one; ot
 (fork) The mix is the client's own MainMixer (`public/js/audioMixer.js`, read from the CN client's
 `sharedassets1.assets`, Default snapshot): its group tree with each group's volume, the compressors on
 FX_Battle_Normal (−10.1 dB) and Battle_Skill_Important (−1.1 dB), and FX_Battle_Normal's duck under the Voice group
-(threshold −16.5 dB, ratio 2.58). Every sound plays at its bank's volume into the group its bank names
+(threshold −16.5 dB, ratio 2.58). Every sound plays at its bank's volume (`minVolume..maxVolume`, clamped to `[0, 1]` like Unity `AudioSource.volume`) into the group its bank names
 (`customMixerGroup`: `pools[id].group`, `units[id].groups` / `skillGroups`, `sfx.groups`); a bank without one plays on
 UI (an interface sound) or FX_Battle_Normal (a battle sound) [ASSUMED]. The settings sliders drive the three
-`~…_VolumeControl` groups. [ASSUMED] The compressors' ratio (4, hard knee: Unity exposes none) and the duck's sidechain
-mix applied as a scale of its reduction. A 3D bank (its sounds `is2D: false`, `pools[id].spatial`) plays at the client's
-spatialBlend 1, whose distance rolloff (linear 1–500 from the camera) is negligible; [ASSUMED] Unity's pan of a centred
-3D source costs a mono clip 3 dB (constant-power law), so those clips play 3 dB lower (`MONO_3D_DB`). (fork, a
-deliberate deviation) While a song plays (the Fever song; a singing skill, `SONG_SKILLS` in audio.js: 浊心斯卡蒂, 魔王) the
-song plays 3 dB louder and FX_Battle_Normal / FX_Battle_SAtk / FX_Battle_Boss 3 dB lower (`SONG_DUCK`). Left out: the snapshots (none is used by this mode), the underwater bus and the
-gacha pad's duck on Music. Under the Fever song the round's track fades out over 2 s (`duckings` fever_full, fadeTime 2).
+`~…_VolumeControl` groups. Unity's built-in `Compressor` (FMOD Ex 4.44 `FMOD_DSP_TYPE_COMPRESSOR`) exposes no ratio and acts as a hard limiter (`50:1`, hard knee); Web Audio uses max `COMP_RATIO = 20` with `knee = 0` [src: official sharedassets1.assets MainMixer], and the duck's sidechain
+mix scales its reduction (`duckReduction` in `public/js/audioMixer.js`; sliders use the official linear `20*log10(v)` dB curve, `AudioHelper.VolumePercentToLevel`). A 3D bank (its sounds `is2D: false`, `pools[id].spatial`) plays at the client's
+spatialBlend 1, whose distance rolloff (linear 1–500 from the camera) is negligible; Web Audio routes 3D banks through a `StereoPannerNode` using the 3D camera `AudioListener` azimuth with Unity's `+4` forward listener offset (`Camera.audioPan`, `AUDIO_LISTENER_FORWARD = 4` [src: official GameAssembly.dll CameraController.UpdateAudioListener]; `MONO_3D_DB = 0`: W3C equal-power panning natively applies −3.01 dB per channel at center to mono clips while stereo keeps 0 dB, matching Unity/FMOD constant-power panning). `AllLowpass_Reverb` is wired via `AudioMixer.transitionToSnapshot` + `SNAPSHOT_HOOKS` (`BattleGameSound` 556 Hz lowpass, `Music` 5000 Hz lowpass, 5.7 s stereo `ConvolverNode` reverb wet `-2.19 dB`, dry `-66.96 dB`, compressors relaxed to `0 dB`, control sliders untouched) for `char_1012_skadi2` deploy + S1–S3 (`0.1 s` transition, including `.iteration#2` and `@JP`/`@CN_MANDARIN`/`@EN`/`@KR` `soundFxVoiceLang` singing banks via `bornLangs` / `skillLangs` with fallback to the default clip when absent) and `char_1023_ghost2` dollkeeper switch (`5.0 s`, `fxSounds` `substitute|` → `ghost2_switch2stand` + `ghost2_standin[switch]`, `swap|` → `ghost2_switch2normal`, and `FX_CTRL_STOP` `0.8 s` / `0.2 s` fades on `swap` / `dollEnd` / `die`), and `AllLowpass` (`BattleGameSound` 556 Hz / `Music` 5000 Hz without reverb) is wired via `audio.setBattlePaused(paused)` from solo pause (`screens/game.js`) and sandbox pause (`dev/sandbox.js`) [src: official sharedassets1.assets MainMixer; official audio_data.json snapshotBanks, soundFxVoiceLang, soundFXCtrlBanks] (`char_4134_cetsyr` has no snapshot hook in official `audio_data.json`). Looping `ON_SKILL_START` skills (`SKILL_LOOP_BANKS`: `char_4134_cetsyr` S3, `char_245_cello` S3, `char_180_amgoat` S3, `char_179_cgbird` S3, `char_174_slbell` S1–S2, `char_341_sntlla` S2, `char_183_skgoat` S2, `char_1042_phatm2` S3) and held skill loops (`_stingLoop`) run inside the unified 32-real / 512-virtual voice pool and fade out on skill end or death over their official `ctrlStopFadetime` (`0.2 s` / `0.4 s`) [src: official audio_data.json soundFXBanks (loop: true) & soundFXCtrlBanks]. Left out: `Underwater_noUI` (stage-specific mainline token only) and the
+gacha pad's duck on Music. Under the Fever song the round's track fades out over 2 s (`duckings` fever_full, fadeTime 2), with no artificial song ducking on SFX (`SONG_DUCK` removed to match official Arknights balance).
 (fork) 丰川祥子's skill stings (`stings[skillIndex]`) play on a cast whose `['skill', id, 1, cue]` carries a cue (the
 kit decides, following the client's buff graphs): one clip drawn by its bank's weights, decoded ahead when she is
-tracked and played on its own voices (the banks are `important` on their own mixer group: the battle limiter's
-32-voice budget and unit / URL gaps never drop one; only the bank's own cap holds, S1 max 2, the oldest giving way); S3's cue
+tracked and played on its own voices (without duplicate S1 playback from `skills['0']`, using `_playBank` so only the bank's own cap holds — S1 max 2, the oldest giving way); S3's cue
 also holds its loop until the skill ends, she dies or the field changes (0.2 s fade, the official ctrlStopFadetime).
 (fork, 2026-12-12) An operator's kit-fx sounds (`fxSounds`, tools/assets/plan.mjs FX_SOUND_BANKS) wait their parts'
 `after` in battle seconds too (`_playParts` divides by the playback rate, as enemy moments do). A kit-fx sound plays as
@@ -1358,11 +1394,9 @@ ExtraAbility0's ready swing and MultiAttack's looping bank — an operator entry
 plan.mjs FX_SOUND_BANKS), held until the skill ends as an enemy moment's —, each slash Damage's hit, each pull
 ('blkkgtPull') the pull projectile's hit, the finisher ('finale') its EndAttack projectile's hit [src: official audio_data
 soundFXBanks battle.*.skchr_blkkgt_3*, battle.ON_PROJECTILE_HIT.projectile_chr_blkkgt_s3 / _s3[end]]; before, only the
-ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as
-the slashes end and the attack starts — she reappears —, 0.4 s before the strike's hit, as her normal attack's
-ON_ABILITY_ON swing rings at its wind-up [src: battle/prefabs/[uc]skills.ab skchr_blkkgt_3 EndAttack; the hit's 12
-client logic steps: the kit's END_HIT header (chess_char_6_19-blkkgt.js)]; before, it rang with the hit and the reappearing clang was lost (the user's ear on the
-reference footage, 2026-12-13). A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
+ON_SKILL_START sting rang. EndAttack's own ON_ABILITY_ON swing (p_atk_blkswrdphycsl_s) is her S3 `skillOff`: it rings as the
+slashes end and she reappears (`skillOff`, no delay), before the finisher's [end] hit (`finale`, `0.400 s` later) [src: battle/prefabs/[uc]skills.ab
+skchr_blkkgt_3 EndAttack; official audio_data soundFXBanks]. A skill attack's ON_ABILITY_ON bank rings at its strike ('atk') after the ON_ABILITY_START
 swing its cast rang (`attackOn` by skill index, plan.mjs SKILL_STRIKE_BANKS: 锏 S1's p_atk_blkswrdphyc_d). A bank of
 several files (`sfx.variants[pool]`: each file's URL and official weight, written for every pool with more than one
 file) draws one file by weight at every play (`audio.js _variant`, unit sounds and `_playBank`), as the client's
@@ -1397,10 +1431,10 @@ within the played file's own range with client-only randomness ([ASSUMED] unifor
 13990 false]): at 2× Ch'en's 0.6 s attack delay [src: official audio_data soundFXBanks
 battle.ON_ABILITY_START.char_010_chen.attack sounds[].delay 0.6] waits 0.3 s, and the sandbox's pause holds it. A dropped
 request clears its pending timer as before.
-The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget is the official client's 32 real
-voices [src: official CN client globalgamemanagers AudioManager m_RealVoiceCount 32] (it was 8, history §37.113).
-[ASSUMED] The remake retains its 160 ms per-unit/role cooldown and 45 ms per-URL gap at playback admission (user OK 2026-12-12)
-to guard high game speeds. Decoding and
+The maintainer chose 0.3.1 for this change (reply draft A). (fork) The global budget matches the official client's 32 real / 512 virtual voices (`m_RealVoiceCount = 32`, `m_VirtualVoiceCount = 512`) [src: official CN client globalgamemanagers AudioManager] across both pooled attacks/hits (`_startPool`) and skill/note banks (`_admitBank`). When all 32 hardware slots are full, active and incoming voices are ranked by audibility (`envelopeAt * groupGain * effVol`, breaking ties by start order) using a precomputed `AudioBuffer` RMS envelope frame (`ENVELOPE_STEP_S = 0.02`: [ASSUMED] 20 ms envelope frame size, user OK 2026-12-14); louder/newer incoming SFX demote the quietest/oldest real voice over `POP_FADE_S` into `virtualVoices`, and natural endings promote the loudest non-expired virtual voice back at its elapsed offset with a `POP_FADE_S` fade-in.
+[ASSUMED] Legacy unpooled sounds and landings retain the 160 ms unit / 45 ms URL cooldowns (user OK 2026-12-12);
+pool-backed unit and skill sounds bypass them, leaving only the unified 32/512 voice pool and each bank's official
+`maxSoundAllowed` / `popOldest`. Decoding and
 delayed requests reserve no playing slots: admission and takeover happen only when the file's delay has elapsed
 after decoding, on the audio clock (a suspended context does not consume that delay). This keeps a sustained stream
 audible even when attacks arrive faster than the delay; Chen's official attack bank has cap 2, takeover and delay 0.6 s.

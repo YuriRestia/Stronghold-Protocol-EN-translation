@@ -22,19 +22,32 @@
   <script src="/vendor/pixi.min.js"></script>
   <script src="/vendor/pixi-spine.js"></script>
   <style>
-    /* Sandbox panel: the battle perf page's look (css/theme.css tokens in px) */
+    /* Sandbox studio layout & legacy widget tokens */
     html, body { margin: 0; height: 100%; background: var(--bg-0); overflow: hidden; }
-    #field { position: fixed; inset: 0; }
-    /* the panel floats over the field (the field keeps the whole window: the camera never moves for it) */
-    /* the sandbox's own cards scale with the window (--sb-zoom, set by sandbox.js fitZoom): their contents are zoomed, the
-       positioned boxes only widen, so the placement maths stays in screen pixels */
-    :root { --sb-zoom: 1; }
+    :root { --sb-zoom: 1; --sb-left-w: 336px; --sb-right-w: 0px; }
+    .sb-studio {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      transition: none !important;
+    }
+    .sb-center {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      overflow: hidden;
+      transition: none !important;
+    }
+    #field { position: absolute; inset: 0; width: 100%; height: 100%; }
     .sb-body, .sbp > *, .sb-meter > * { zoom: var(--sb-zoom); }
-    .sb { position: fixed; top: 10px; left: 10px; z-index: 5; width: calc(300px * var(--sb-zoom)); max-width: calc(100vw - 20px); max-height: calc(100vh - 20px);
-      overflow: auto; background: var(--bg-glass); border: 1px solid var(--line); color: var(--text-md);
-      font: 13px/1.45 var(--font-cjk); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); --bk-l: 10px; }
+    .sb {
+      position: relative; z-index: 5; background: rgba(11, 15, 13, .93); border: 1px solid var(--line-2);
+      color: var(--text-md); font: 13px/1.45 var(--font-cjk); --bk-l: 10px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .45); transition: none !important;
+    }
+    .sb [hidden], [hidden] { display: none !important; }
     .sb-body { display: grid; gap: 10px; padding: 10px 12px 12px; }
-    .sb.is-collapsed .sb-body > :not(.sb-head) { display: none; }
     .sb-head { display: flex; align-items: center; gap: 8px; }
     .sb-head h1 { margin: 0; font-size: 14px; font-weight: 700; color: var(--text-hi); flex: 1; }
     .sb button, .sb select, .sb input { font: 13px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2);
@@ -44,7 +57,6 @@
     .sb button:focus-visible, .sb select:focus-visible, .sb input:focus-visible { outline: 2px solid var(--mint-500); outline-offset: 1px; }
     .sb button:disabled { opacity: .5; cursor: default; }
     .sb label { display: grid; gap: 3px; font-size: 12px; color: var(--text-lo); min-width: 0; }
-    /* long option texts (skill names) must not widen the panel */
     .sb label > input, .sb label > select { width: 100%; min-width: 0; }
     .sb-body > *, .sb-add > *, .sb-row > *, .sb-row3 > * { min-width: 0; }
     .sb .sb-check { display: flex; align-items: center; gap: 6px; color: var(--text-md); font-size: 12.5px; }
@@ -58,7 +70,7 @@
     .sb-list small { display: block; color: var(--text-lo); font-size: 11.5px; }
     .sb-list button { min-height: 26px; padding: 2px 8px; }
     .sb-empty { color: var(--text-lo); font-size: 12px; }
-    .sb .sb-go { font-weight: 700; color: var(--text-on-mint); background: var(--mint-500); border-color: var(--mint-500); min-height: 36px; }
+    .sb .sb-go { font-weight: 700; color: var(--text-on-mint); background: var(--mint-500); border-color: var(--mint-500); min-height: 32px; }
     .sb .sb-go:hover { background: var(--mint-400); border-color: var(--mint-400); }
     .sb-status { font-size: 12px; color: var(--text-lo); min-height: 1.4em; }
     .sb-status.is-error { color: var(--red); }
@@ -68,7 +80,6 @@
     .sb details[open] > summary { margin-bottom: 6px; }
     .sb-wave { display: grid; gap: 6px; }
     .sb-wave .sb-list { max-height: 220px; overflow: auto; }
-    /* bonds & stacks: a row per bond, its two numbers on the right; items under a squad entry */
     .sb-bonds .sb-list { max-height: 260px; overflow: auto; }
     .sb-list li.is-active b { color: var(--mint-400); }
     .sb-list li.is-off { opacity: .55; }
@@ -81,52 +92,41 @@
     .sb-log { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--text-lo); }
     .sb button[aria-pressed="true"] { border-color: var(--mint-500); color: var(--mint-400); }
     .sb-pick { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: end; }
-    /* the game's bond strip over the field (sandbox-ui.js), centred on the field beside the open panel */
-    .sb-strip { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 6; max-width: calc(100vw - 20px); }
-    /* (clear of the floating setup card on the left) */
-    body:has(.sb:not(.is-collapsed)) .sb-strip { max-width: calc(100vw - 600px * var(--sb-zoom) - 60px); }
+    /* Bond strip centered inside the center canvas region (fixed left..right prevents FitStrip shrink ratchet) */
+    .sb-strip {
+      position: fixed; top: 8px;
+      left: calc(var(--sb-left-w, 0px) + 18px);
+      right: calc(var(--sb-right-w, 0px) + 18px);
+      z-index: 6;
+      pointer-events: none;
+    }
+    .sb-strip > .bstrip-wrap { width: 100%; display: flex; justify-content: center; pointer-events: none; }
+    .sb-strip .bstrip, .sb-strip .bstrip-more, .sb-strip .bstrip-pop { pointer-events: auto; }
     #sb-ui .bpop, #sb-ui .dpanel { z-index: 12; }
-    /* the battle meter (sandbox-ui.js Meter) — bottom right, under the detail card */
-    .sb-meter { position: fixed; right: 10px; bottom: 10px; z-index: 7; width: calc(340px * var(--sb-zoom)); max-height: 46vh; overflow: auto; padding: 8px 10px;
-      background: rgba(11, 15, 13, .92); border: 1px solid var(--line-2); color: var(--text-md); font: 12.5px/1.35 var(--font-cjk); --bk-l: 10px; }
-    .sb-meter__head { display: flex; align-items: baseline; gap: 8px; }
-    .sb-meter__head b { color: var(--text-hi); }
-    .sb-meter__head small { flex: 1; color: var(--text-lo); }
-    .sb-meter button { font: 12px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: 3px 7px; cursor: pointer; }
-    .sb-meter__tabs { display: flex; gap: 4px; margin: 6px 0; }
-    .sb-meter__tabs button[aria-selected="true"] { border-color: var(--mint-500); color: var(--mint-400); }
-    .sb-meter__total { display: flex; justify-content: space-between; color: var(--text-lo); margin-bottom: 4px; }
-    .sb-meter__total b { color: var(--text-hi); }
-    .sb-meter .dmg__row { font-size: 12px; grid-template-columns: auto 110px 1fr auto; }
-    .sb-meter .dmg__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .sb-meter__glyph { width: .34rem; text-align: center; color: var(--mint-400); }
-    .sb-meter__empty, .sb-meter__bonds { margin: 6px 0 0; color: var(--text-lo); font-size: 11.5px; }
-    /* the icon pickers */
-    .sbp-back { position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, .55); display: grid; place-items: center; }
-    .sbp { width: min(calc(1100px * var(--sb-zoom)), calc(100vw - 40px)); height: calc(100vh - 40px); display: flex; flex-direction: column;
-      background: rgba(11, 15, 13, .97); border: 1px solid var(--line-2); color: var(--text-md); font: 13px/1.4 var(--font-cjk); --bk-l: 12px; }
-    .sbp__head { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-    .sbp__head h2 { margin: 0; flex: 1; font-size: 15px; color: var(--text-hi); }
-    .sbp__head input, .sbp__head button { font: 13px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: 6px 8px; }
-    .sbp__head input { width: 260px; }
+    /* Pickers (Operator Palette + Dense Item Grid) */
+    .sbp-back { position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, .62); display: grid; place-items: center; }
+    .sbp { width: min(calc(1160px * var(--sb-zoom)), calc(100vw - 40px)); height: min(calc(860px * var(--sb-zoom)), calc(100vh - 40px)); display: flex; flex-direction: column;
+      background: rgba(11, 15, 13, .98); border: 1px solid var(--mint-500); color: var(--text-md); font: 13px/1.4 var(--font-cjk); --bk-l: 12px;
+      box-shadow: 0 22px 60px rgba(0,0,0,.8); }
+    .sbp__head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+    .sbp__head h2 { margin: 0; font-size: 15px; color: var(--text-hi); }
+    .sbp__head input, .sbp__head button { font: 12.5px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: 5px 9px; min-height: 28px; }
+    .sbp__head input[type="search"] { width: 230px; }
     .sbp__head button { cursor: pointer; }
     .sbp__hint { margin: 6px 12px 0; font-size: 12px; color: var(--text-lo); }
-    .sbp__body { flex: 1; overflow: auto; padding: 6px 12px 14px; }
-    .sbp__group h3 { display: flex; align-items: center; gap: 8px; margin: 12px 0 6px; font-size: 13.5px; color: var(--text-hi); }
-    .sbp__group h3 img { width: 26px; height: 26px; object-fit: contain; }
-    .sbp__group h3 small { color: var(--text-lo); font-weight: 400; }
-    .sbp__grid { display: flex; flex-wrap: wrap; gap: 6px; }
-    .sbp__cell { width: 92px; display: grid; justify-items: center; gap: 3px; padding: 6px 4px; cursor: pointer; background: var(--bg-1);
-      border: 1px solid var(--line); color: var(--text-md); font: 11.5px/1.2 var(--font-cjk); }
-    .sbp__cell:hover, .sbp__cell:focus-visible { border-color: var(--mint-500); outline: none; }
+    .sbp__body { flex: 1; overflow: auto; padding: 8px 14px 16px; }
+    .sbp__group h3 { display: flex; align-items: center; gap: 8px; margin: 12px 0 7px; padding-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--text-hi); }
+    .sbp__group h3 img { width: 24px; height: 24px; object-fit: contain; }
+    .sbp__group h3 small { color: var(--text-lo); font-weight: 400; margin-right: auto; }
+    .sbp__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 7px; }
+    .sbp__cell { position: relative; display: grid; justify-items: center; gap: 4px; padding: 8px 6px; cursor: pointer; background: var(--bg-1);
+      border: 1px solid var(--line); color: var(--text-md); font: 11.5px/1.2 var(--font-cjk); border-radius: 2px; }
+    .sbp__cell:hover, .sbp__cell:focus-visible { border-color: var(--mint-500); background: var(--bg-2); outline: none; }
     .sbp__cell span { text-align: center; color: var(--text-hi); overflow-wrap: anywhere; }
-    .sbp__cell small { color: var(--text-lo); font-size: 10.5px; }
-    /* the unit card (sandbox-ui.js UnitCard): the in-match operator card (.dpanel, its rem sizes) beside the piece; the
-       sandbox's own rows in the same units */
-    #sb-ui .sb-ucard { right: auto; z-index: 12; animation: none; }
+    .sbp__cell small { color: var(--text-lo); font-size: 10.5px; text-align: center; }
+    /* Unit card inside Right Dock */
     .sbc__row { display: flex; align-items: center; gap: .08rem; flex-wrap: wrap; }
     .sbc__row--form { justify-content: space-between; }
-    /* (the card's own range switch look, ui/detailPanel.js .drange__btn, under the sandbox's class) */
     .sbc__seg { display: flex; }
     .sbc__btn { padding: .03rem .1rem; font-size: calc(.12 * var(--t)); font-weight: 700; letter-spacing: .04em; cursor: pointer;
       color: var(--text-dim, #9aa); background: transparent; border: 1px solid var(--line); }
@@ -146,42 +146,36 @@
     .sbc__add { font-size: calc(.12 * var(--t)); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: .04rem .12rem; cursor: pointer; }
     .sbc__add:hover { border-color: var(--mint-500); }
     .sb-row > button { align-self: end; }
-    /* the match's 撤退 / 销毁 plates on the selected piece (game-panels.css positions them inside .gm__hud only) */
-    #sb-ui > .uframe { position: fixed; transform: translate(-50%, -50%); pointer-events: none; z-index: 12; }
-    /* the battle bar (bottom centre) and the floating panels' grip / resize corner (sandbox.js floatPanel) */
-    .sb-bar { top: auto; left: 50%; bottom: 10px; transform: translateX(-50%); width: auto; max-width: calc(100vw - 20px); z-index: 6; }
-    .sb-bar.is-placed { transform: none; }
-    .sb-bar .sb-body { gap: 6px; padding: 6px 10px 8px; }
-    .sb-bar__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .sb-bar__row .sb-go { min-width: 130px; }
-    .sb-bar__grp { display: flex; gap: 4px; }
-    .sb-bar__unit:empty { display: none; }
-    .sb-bar__unit { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
-    /* (Start combat in prep; in a battle the same button goes back to prep) */
+    /* Piece plates over the field */
+    #sb-ui > .uframe { position: fixed; transform: translate(-50%, -50%); pointer-events: none; z-index: 19; }
+    /* Slim Bottom Bar */
+    .sb-bar { position: fixed; bottom: 0; left: var(--sb-left-w, 0px); right: var(--sb-right-w, 0px); border-left: 0; border-right: 0; border-bottom: 0; box-shadow: none; z-index: 15; }
+    .sb-bar.is-floating { position: fixed; bottom: 10px; left: 50%; right: auto; transform: translateX(-50%); width: auto; max-width: calc(100vw - 20px); border: 1px solid var(--mint-500); box-shadow: 0 14px 36px rgba(0,0,0,.72); z-index: 22; resize: horizontal; }
+    .sb-bar.is-floating.is-placed { transform: none; }
+    .sb-bar .sb-body { gap: 6px; padding: 6px 12px; }
+    .sb-bar__row { display: flex; flex-wrap: nowrap; align-items: center; gap: 7px; overflow-x: auto; }
+    .sb-bar__row .sb-go { min-width: 128px; flex: none; }
+    .sb-bar__grp { display: flex; gap: 4px; flex: none; }
     .sb .sb-go.is-back { color: var(--text-hi); background: var(--bg-2); border-color: var(--line-3); }
     .sb .sb-go.is-back:hover { border-color: var(--mint-500); background: var(--bg-2); }
-    .sb-bar .sb-ctl button { flex: none; min-width: 40px; }
-    .sb-bar #tick { margin-left: auto; font-size: 12px; }
+    .sb-bar .sb-ctl { flex: none; }
+    .sb-bar .sb-ctl button { flex: none; min-width: 34px; padding: 4px 7px; min-height: 28px; font-size: 12px; }
+    .sb-bar #tick, .sb-bar #perf { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sb-bar__meta { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; justify-content: flex-end; overflow: hidden; }
+    .sb-bar__head-acts { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; flex: none; }
+    .sb-bar__head-acts button { white-space: nowrap; flex: none; }
     .sb-grip { cursor: move; user-select: none; touch-action: none; }
     .sb-grip button { cursor: pointer; }
     .sb-grip__dots { color: var(--text-lo); font-size: 14px; line-height: 1; }
-    .sb { resize: both; min-width: 220px; min-height: 60px; }
-    .sb.is-collapsed { resize: none; }
-    .sb-bar { resize: horizontal; min-height: 0; overflow: hidden; }
-    /* the skill hold controls (sandbox-ui.js HoldControls): in the card (rem, .sbc__btn) and in the battle bar (px) */
-    .sbh { display: flex; flex-wrap: wrap; align-items: center; gap: .06rem .08rem; }
-    .sb-bar .sbh { gap: 6px; }
-    .sbh__name { color: var(--text-hi); font-size: 12.5px; }
-    .sbh__k { color: var(--text-lo); font-size: 12px; }
-    .sbc .sbh__k { display: none; }
-    .sbh__seg { display: flex; gap: 2px; }
-    .sb-bar .sbh__seg button { min-height: 28px; padding: 3px 8px; }
+    .sbh { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .sbh__name { color: var(--text-hi); font-size: 12px; }
+    .sbh__k { color: var(--text-lo); font-size: 11px; }
+    .sbh__seg { display: flex; gap: 2px; flex-wrap: wrap; }
     .sb-seasons { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-    .sb-ctl { display: flex; gap: 4px; align-items: center; }
-    .sb-ctl button { flex: 1; padding: 5px 4px; }
-    .sb-ctl .sb-sep { width: 6px; flex: none; }
-    /* Jump to: the row, the timeline (sandbox.js "Jump to") */
-    .jt { min-width: 720px; display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+    .sb-ctl { display: flex; gap: 3px; align-items: center; }
+    .sb-ctl .sb-sep { width: 5px; flex: none; }
+    /* Jump to Timeline */
+    .jt { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
     .jt__row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .jt__row button, .jt .sb-ctl button { flex: none; }
     .jt__lbl { color: var(--text-lo); font-size: 12px; }
@@ -190,7 +184,7 @@
     .jt__pinned { display: inline-flex; align-items: center; gap: 4px; color: var(--text-lo); font-size: 12px; }
     .jt__pinned b { color: var(--text-hi); font-weight: 600; }
     .jt__pinned button { padding: 2px 7px; }
-    .jt__line { position: relative; height: 74px; margin: 2px 6px 0; cursor: pointer; touch-action: none; user-select: none; }
+    .jt__line { position: relative; height: 68px; margin: 2px 6px 0; cursor: pointer; touch-action: none; user-select: none; }
     .jt__track { position: absolute; left: 0; right: 0; bottom: 6px; height: 4px; border-radius: 2px; background: var(--bg-2); border: 1px solid var(--line-3); }
     .jt__done { position: absolute; left: 0; bottom: 5px; height: 6px; width: 0; border-radius: 3px; background: var(--mint-500); }
     .jt__head { position: absolute; bottom: 0; width: 4px; height: 18px; margin-left: -2px; background: var(--text-hi); border-radius: 2px; box-shadow: 0 0 6px var(--mint-500); pointer-events: none; }
@@ -215,134 +209,582 @@
     .jt__units .sw { width: 8px; height: 8px; border-radius: 2px; background: var(--mk, #f5a524); }
     .jt__units .is-op { --mk: #7cc4ff; }
     .jt__units .is-token { --mk: #c39bff; }
-    .sb [hidden] { display: none !important; }
     .sb details > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sb details > summary small { color: var(--text-lo); font-weight: 400; margin-left: 4px; }
     .sb details > .sb-sec { display: grid; gap: 6px; }
+    /* HUD-hidden presentation mode (H / Esc) */
+    body.sb-hud-hidden #panel,
+    body.sb-hud-hidden #right-dock,
+    body.sb-hud-hidden #bar,
+    body.sb-hud-hidden #sb-ui,
+    body.sb-hud-hidden #panel-restore,
+    body.sb-hud-hidden #right-restore,
+    body.sb-hud-hidden #sb-inspector-host {
+      opacity: 0 !important;
+      pointer-events: none !important;
+      visibility: hidden !important;
+    }
+    .sb-toast {
+      position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 40;
+      padding: 6px 14px; background: rgba(11, 15, 13, .92); border: 1px solid var(--mint-500);
+      color: var(--text-hi); font: 12.5px/1.3 var(--font-cjk); pointer-events: none;
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    }
+    .sb-brush {
+      position: fixed; top: 54px;
+      left: calc(var(--sb-left-w, 0px) + (100vw - var(--sb-left-w, 0px) - var(--sb-right-w, 0px)) / 2);
+      transform: translateX(-50%); z-index: 15;
+      display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+      background: rgba(11, 15, 13, .94); border: 1px solid var(--mint-500); color: var(--text-md);
+      font: 12px/1.3 var(--font-cjk); --bk-l: 8px; zoom: var(--sb-zoom);
+    }
+    .sb-brush__txt { display: grid; gap: 1px; }
+    .sb-brush__txt b { color: var(--mint-400); }
+    .sb-brush__txt small { color: var(--text-lo); font-size: 11px; }
+    .sb-brush button { font: 12px/1.2 var(--font-cjk); color: var(--text-hi); background: var(--bg-2); border: 1px solid var(--line-2); padding: 4px 8px; cursor: pointer; }
+    .sb-brush button:hover { border-color: var(--mint-500); }
+    .sb-brush button:disabled { opacity: .45; cursor: default; }
+    .jt__loop { position: absolute; bottom: 5px; height: 6px; border-radius: 2px; background: rgba(78, 216, 175, .36); border: 1px solid var(--mint-400); pointer-events: none; z-index: 1; }
+    .jt__loop-pin { position: absolute; top: -15px; transform: translateX(-50%); font: 700 10px/1 var(--font-cjk); color: var(--mint-400); background: rgba(11, 15, 13, .9); padding: 1px 3px; border: 1px solid var(--mint-500); }
+    .jt__loop-a { left: 0; }
+    .jt__loop-b { left: 100%; }
+    .sbc__chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+    .sbc__sel { flex: 1; min-width: 0; font: 500 11px/1.3 var(--font-cjk); color: #d8e3de; background: rgba(14, 19, 17, .9); border: 1px solid #2c3a35; padding: 3px 6px; }
+    .sb-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .sb-risk-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; padding: 3px 0; border-bottom: 1px solid rgba(44, 58, 53, .35); }
+    .sb-risk-row__lbl { flex: 1; min-width: 0; color: #c7d4ce; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sb-risk-btns { display: flex; gap: 2px; }
+    .sb-risk-btns button { min-width: 22px; padding: 2px 5px; font-size: 10px; }
+    .sb-risk-btns button[aria-pressed="true"] { background: rgba(78, 216, 175, .24); border-color: var(--mint-400); color: #fff; }
+    .sb-dropzone { border: 1px dashed rgba(78, 216, 175, .45); background: rgba(12, 18, 16, .65); padding: 10px 8px; text-align: center; font-size: 11px; color: #9eb0a8; cursor: pointer; }
+    .sb-dropzone.is-over { border-color: var(--mint-400); background: rgba(78, 216, 175, .12); color: #e8f5ef; }
+    .sb-badge { display: inline-block; padding: 2px 6px; font: 600 10px/1.2 var(--font-cjk); background: rgba(78, 216, 175, .14); border: 1px solid rgba(78, 216, 175, .35); color: var(--mint-400); }
   </style>
+  <link rel="stylesheet" href="/dev/sandbox-inspector.css" />
+  <link rel="stylesheet" href="/dev/sandbox-panel.css" />
 </head>
 <body>
-  <div id="field"></div>
-  <section class="sb brackets" id="panel" aria-label="Sandbox">
-    <div class="sb-body">
-      <div class="sb-head sb-grip" title="Drag to move"><span class="sb-grip__dots" aria-hidden="true">⠿</span><h1>Sandbox</h1><button id="settings" type="button" aria-haspopup="dialog">Settings</button><button id="collapse" type="button" aria-expanded="true">Hide</button></div>
-      <div class="sb-add">
-        <div class="sb-pick">
-          <label>Operator <input id="op-search" list="op-list" placeholder="Type a name, e.g. Ashlock" autocomplete="off" /></label>
-          <button id="op-browse" type="button">Browse…</button>
+  <div class="sb-studio" id="studio">
+    <!-- ============== LEFT DOCKED WORKBENCH (#panel) ============== -->
+    <section class="sb brackets" id="panel" aria-label="Sandbox">
+      <div class="sb-body">
+        <div class="sb-head sb-grip" title="Drag header to detach or double-click to reset">
+          <span class="sb-grip__dots" aria-hidden="true">⠿</span>
+          <h1>Sandbox</h1>
+          <span class="sb-head__chip" id="panel-chip">Pot 6 · Cult 3</span>
+          <button id="panel-float" type="button" title="Detach into a floating window">Float</button>
+          <button id="settings" type="button" aria-haspopup="dialog">Settings</button>
+          <button id="collapse" type="button" aria-expanded="true">Hide</button>
         </div>
-        <datalist id="op-list"></datalist>
-        <div class="sb-row">
-          <label>Form <select id="op-elite"><option value="0">Normal</option><option value="1">Elite</option></select></label>
-          <button id="op-add" type="button">Add to bench</button>
+        <nav class="sb-tabs" role="tablist" aria-label="Sandbox sections">
+          <button type="button" class="sb-tab" role="tab" data-sb-tab="squad" aria-selected="true" aria-controls="pane-squad"><span>Squad</span><span class="sb-tab__badge" id="tab-badge-squad"></span></button>
+          <button type="button" class="sb-tab" role="tab" data-sb-tab="wave" aria-selected="false" aria-controls="pane-wave"><span>Wave</span><span class="sb-tab__badge" id="tab-badge-wave"></span></button>
+          <button type="button" class="sb-tab" role="tab" data-sb-tab="replay" aria-selected="false" aria-controls="pane-replay"><span>Replay</span><span class="sb-tab__badge" id="tab-badge-replay"></span></button>
+        </nav>
+        <div class="sb-match-launch">
+          <button type="button" id="match-open-btn" class="sb-match-btn" aria-haspopup="dialog">
+            <span class="sb-match-btn__title">Match Rules</span>
+            <span class="sb-match-btn__sum" id="match-bar-sum">Pot 6 · E2 60</span>
+            <span class="sb-tab__badge" id="tab-badge-match"></span>
+          </button>
         </div>
-      </div>
-      <div class="sb-status" id="status" role="status" aria-live="polite">Loading…</div>
-      <details id="bond-box">
-        <summary>Core bond</summary>
-        <div class="sb-sec">
-          <div class="sb-row">
-            <label>Core bond <select id="bond-preset"></select></label>
-            <label>Form <select id="bond-form"><option value="0">Normal</option><option value="1">Elite</option></select></label>
+        <div class="sb-status-bar">
+          <div class="sb-status" id="status" role="status" aria-live="polite">Loading…</div>
+        </div>
+        <div class="sb-scroll">
+          <!-- PANE 1: SQUAD -->
+          <div class="sb-pane" id="pane-squad" data-sb-pane="squad" role="tabpanel">
+            <section class="sb-card">
+              <div class="sb-card__head">
+                <span class="sb-card__title">Deploy Operator</span>
+                <span class="sb-card__meta">Direct or Bench</span>
+              </div>
+              <div class="sb-pick">
+                <label>Operator <input id="op-search" list="op-list" placeholder="Type a name, e.g. Ashlock" autocomplete="off" /></label>
+                <button id="op-browse" type="button" class="sb-btn--primary">Palette…</button>
+              </div>
+              <datalist id="op-list"></datalist>
+              <div class="sb-row3 sb-row3--deploy">
+                <label>Form <select id="op-elite"><option value="0">Normal</option><option value="1">Elite</option></select></label>
+                <button id="op-place" type="button" class="sb-btn--primary" title="Place straight onto a free board tile">+ Place</button>
+                <button id="op-add" type="button" title="Add to the bench row (right-to-left)">To bench</button>
+              </div>
+            </section>
+
+            <section class="sb-card" id="loadout-box">
+              <div class="sb-card__head">
+                <span class="sb-card__title">Game Loadout</span>
+                <span class="sb-card__meta" id="loadout-sync-sum">Auto</span>
+              </div>
+              <label class="sb-check"><input type="checkbox" id="use-game-loadout" checked /> Use my saved skills, modules &amp; skins</label>
+              <div class="sb-grid2">
+                <button id="loadout-import-btn" type="button" title="Import stronghold-all-*.json or stronghold-loadout-*.json exported from the game">Import File…</button>
+                <button id="loadout-paste-btn" type="button" title="Paste exported stronghold-all-*.json or stronghold-loadout-*.json text">Paste JSON</button>
+              </div>
+              <div class="sb-paste-box" id="loadout-paste-wrap" hidden>
+                <textarea id="loadout-paste-text" rows="4" spellcheck="false" placeholder="Paste exported loadout / backup JSON here…"></textarea>
+                <div class="sb-grid2">
+                  <button id="loadout-paste-apply" type="button" class="primary">Apply JSON</button>
+                  <button id="loadout-paste-cancel" type="button">Cancel</button>
+                </div>
+              </div>
+              <button id="loadout-sync-board" type="button" style="width:100%" title="Apply saved game loadout to all units on board &amp; bench">Sync Board</button>
+              <input id="loadout-import-file" type="file" accept=".json,application/json" hidden />
+            </section>
+
+            <section class="sb-card" id="equip-box">
+              <div class="sb-card__head">
+                <span class="sb-card__title">Quick Equip</span>
+                <span class="sb-card__meta" id="brush-sum">Off</span>
+              </div>
+              <div class="sb-grid2">
+                <button id="brush-pick" type="button">Brush…</button>
+                <button id="brush-fill" type="button" disabled>Fill Empty</button>
+                <button id="brush-clear" type="button" disabled>Clear Brush</button>
+                <button id="qequip-clear-all" type="button" title="Remove equipment from every placed unit">Clear All Equips</button>
+              </div>
+              <p class="sb-hint">Or click any board unit and pick equipment in its Right Unit Panel.</p>
+            </section>
+
+            <details class="sb-mini-fold" id="bond-edit">
+              <summary><span class="sb-mini-fold__lbl">Bonds &amp; Stacks</span><span class="sb-mini-fold__meta"><span id="bond-active">0</span> active</span></summary>
+              <div class="sb-mini-fold__body sb-wave sb-bonds">
+                <ul class="sb-list" id="bond-list" aria-label="Bonds"></ul>
+                <label class="sb-check"><input type="checkbox" id="bond-all" /> Show every bond (stack without members)</label>
+                <p class="sb-hint">Members count from board + bench. Use "+Count" for bonus members and "Bank stacks" after combat.</p>
+                <ol class="sb-log" id="round-log" aria-label="Stack history"></ol>
+                <button id="bond-reset" type="button" class="sb-btn--ghost">Reset stacks and +count</button>
+              </div>
+            </details>
           </div>
-          <button id="bond-add" type="button">Add the whole bond</button>
-          <p class="sb-hint">Every operator of the bond at once: onto free tiles of the board first (melee ones on melee tiles), the rest on the bench. Ones already placed are skipped.</p>
-        </div>
-      </details>
-      <details id="map-box">
-        <summary>Season, map and enemies <small id="map-sum"></small></summary>
-        <div class="sb-sec">
-          <div class="sb-seasons" id="season" role="group" aria-label="Game version"></div>
-          <label>Map <select id="map"></select></label>
-          <label>Enemies <select id="enemies"></select></label>
-          <label title="The round's enemy type (Tactical Training), as the match generates it">Variant <select id="variant"></select></label>
-          <label title="The type's special enemy; Random = the official weighted draw">Training enemy <select id="variant-entry"></select></label>
-        </div>
-      </details>
-      <details id="wave-edit">
-        <summary>Edit wave (<span id="wave-count">0</span> spawns)</summary>
-        <div class="sb-wave">
-          <ul class="sb-list" id="wave-list" aria-label="Wave spawns"></ul>
-          <div class="sb-add">
-            <label>Enemy <input id="en-search" list="en-list" placeholder="Type a name, e.g. Originium Slug" autocomplete="off" /></label>
-            <datalist id="en-list"></datalist>
-            <label>Route <select id="en-route"></select></label>
-            <div class="sb-row3">
-              <label>Time (s) <input id="en-time" type="number" min="0" max="600" step="0.5" value="5" /></label>
-              <label>Count <input id="en-count" type="number" min="1" max="50" step="1" value="1" /></label>
-              <label>Every (s) <input id="en-interval" type="number" min="0" max="60" step="0.5" value="2" /></label>
+
+          <!-- PANE 2: WAVE (UNIFIED + CONTEXTUAL UNITE) -->
+          <div class="sb-pane" id="pane-wave" data-sb-pane="wave" role="tabpanel" hidden>
+            <section class="sb-card" id="live-wave-box">
+              <div class="sb-card__head">
+                <span class="sb-card__title">Wave Source</span>
+                <span class="sb-card__meta" id="map-sum"></span>
+              </div>
+              <div class="sb-src-seg" id="wave-source" role="group" aria-label="Wave source">
+                <button type="button" data-src="live" aria-pressed="true">Live Match</button>
+                <button type="button" data-src="dummy" aria-pressed="false" title="Single high-HP punching bag enemy">Dummy</button>
+                <button type="button" data-src="preset" aria-pressed="false">Preset</button>
+              </div>
+              <div class="sb-seasons" id="season" role="group" aria-label="Game version"></div>
+              <label>Map <select id="map"></select></label>
+
+              <div id="live-wave-fields" class="sb-subblock">
+                <div class="sb-grid2">
+                  <label>Mode <select id="live-mode">
+                    <option value="mode_multi_abyss" selected>Co-op Abyss</option>
+                    <option value="mode_single_abyss">Solo Abyss</option>
+                    <option value="mode_multi_hard">Co-op Hard</option>
+                    <option value="mode_single_hard">Solo Hard</option>
+                    <option value="mode_multi_normal">Co-op Normal</option>
+                    <option value="mode_single_normal">Solo Normal</option>
+                    <option value="mode_multi_funny">Co-op Funny</option>
+                    <option value="mode_single_funny">Solo Funny</option>
+                  </select></label>
+                  <label>Battle Kind <select id="live-kind">
+                    <option value="normal" selected>Normal (R1–13)</option>
+                    <option value="unite">Unite (联防)</option>
+                    <option value="boss">Final Assault</option>
+                    <option value="hidden">Hidden Core</option>
+                  </select></label>
+                </div>
+                <div class="sb-grid2">
+                  <label>Round (1–16) <input id="live-round" type="number" min="1" max="16" step="1" value="5" /></label>
+                  <label>Seed <div class="sb-row-action"><input id="live-seed" type="number" min="1" step="1" value="12345" /><button id="live-reroll" type="button" title="Random match seed">Reroll</button></div></label>
+                </div>
+                <label id="live-boss-wrap" hidden>Boss <select id="live-boss"></select></label>
+                <button id="live-apply" type="button" class="sb-btn--primary">Generate Live Wave</button>
+                <div class="sb-scale-pill" id="live-scale-sum">Mode scale ready</div>
+              </div>
+
+              <div id="preset-wave-wrap" class="sb-subblock" hidden>
+                <label>Preset Wave <select id="enemies"></select></label>
+              </div>
+
+              <div id="variant-row" class="sb-grid2">
+                <label title="Enemy type pool (Aerial, Continuous, Refraction, Stealth, Elemental, Multi-Hit, Special)">Enemy Type <select id="variant"></select></label>
+                <label title="Special training enemy">Lead Enemy <select id="variant-entry"></select></label>
+              </div>
+            </section>
+
+            <!-- Contextual Unite controls (visible only when Kind = Unite) -->
+            <div id="unite-wave-wrap" class="sb-subblock" hidden>
+              <section class="sb-card" id="unite-box">
+                <div class="sb-card__head">
+                  <span class="sb-card__title">Unite Defense Squads</span>
+                  <span class="sb-card__meta">L + R Halves</span>
+                </div>
+                <div class="sb-grid2">
+                  <label>Helpers <select id="unite-helper-count">
+                    <option value="1">1 Helper</option>
+                    <option value="2" selected>2 Helpers (L + R)</option>
+                  </select></label>
+                  <label>Carry Fever (0–450) <input id="unite-fever" type="number" min="0" max="450" step="10" value="0" /></label>
+                </div>
+                <div class="sb-board-tabs" id="unite-board-tabs" role="tablist" aria-label="Edit board target">
+                  <button type="button" role="tab" data-board="main" aria-selected="true">Your Squad (R) · 0</button>
+                  <button type="button" role="tab" data-board="left" aria-selected="false">Left Helper · 0</button>
+                  <button type="button" role="tab" data-board="partner" aria-selected="false" hidden>Partner · 0</button>
+                </div>
+                <button id="unite-copy-helper" type="button">Copy Your Squad → Left Helper</button>
+              </section>
+
+              <section class="sb-card">
+                <div class="sb-card__head">
+                  <span class="sb-card__title">Unite Leaked Enemies</span>
+                  <span class="sb-card__meta">Live wave</span>
+                </div>
+                <div class="sb-grid2">
+                  <label>Leaked Enemy <select id="leak-enemy"></select></label>
+                  <label>Leaked From <select id="leak-owner">
+                    <option value="s1" selected>Seat 1 (s1)</option>
+                    <option value="s2">Seat 2 (s2)</option>
+                    <option value="s3">Seat 3 (s3)</option>
+                    <option value="s4">Seat 4 (s4)</option>
+                  </select></label>
+                </div>
+                <div class="sb-row3 sb-row3--leak">
+                  <label>Count <input id="leak-count" type="number" min="1" max="20" step="1" value="2" /></label>
+                  <button id="leak-add" type="button" class="sb-btn--primary">+ Add Leak</button>
+                  <button id="leak-sample" type="button" title="Load a sample set of leaked enemies">Sample</button>
+                </div>
+                <ul class="sb-list" id="leak-list"></ul>
+              </section>
             </div>
-            <div class="sb-row">
-              <label>HP × <input id="en-hp" type="number" min="0.1" max="50" step="0.1" value="1" /></label>
-              <label>ATK × <input id="en-atk" type="number" min="0.1" max="50" step="0.1" value="1" /></label>
+
+            <details class="sb-mini-fold" id="wave-edit">
+              <summary><span class="sb-mini-fold__lbl">Edit Wave Spawns &amp; Presets</span><span class="sb-mini-fold__meta"><span id="wave-count">0</span> spawns</span></summary>
+              <div class="sb-mini-fold__body sb-wave">
+                <ul class="sb-list sb-wave-list" id="wave-list" aria-label="Wave spawns"></ul>
+                <div class="sb-add">
+                  <label>Enemy <input id="en-search" list="en-list" placeholder="Type a name, e.g. Originium Slug" autocomplete="off" /></label>
+                  <datalist id="en-list"></datalist>
+                  <label>Route <select id="en-route"></select></label>
+                  <div class="sb-row3">
+                    <label>Time (s) <input id="en-time" type="number" min="0" max="600" step="0.5" value="5" /></label>
+                    <label>Count <input id="en-count" type="number" min="1" max="50" step="1" value="1" /></label>
+                    <label>Every (s) <input id="en-interval" type="number" min="0" max="60" step="0.5" value="2" /></label>
+                  </div>
+                  <div class="sb-grid2">
+                    <label>HP × <input id="en-hp" type="number" min="0.1" max="50" step="0.1" value="1" /></label>
+                    <label>ATK × <input id="en-atk" type="number" min="0.1" max="50" step="0.1" value="1" /></label>
+                  </div>
+                  <button id="en-add" type="button">Add to wave</button>
+                </div>
+                <div class="sb-row-action">
+                  <label>Preset name <input id="preset-name" placeholder="My wave" autocomplete="off" maxlength="40" /></label>
+                  <button id="preset-save" type="button">Save</button>
+                </div>
+                <button id="preset-del" type="button" class="sb-btn--ghost">Delete selected preset</button>
+              </div>
+            </details>
+          </div>
+
+          <!-- PANE 3: REPLAY & BOOKMARKS -->
+          <div class="sb-pane" id="pane-replay" data-sb-pane="replay" role="tabpanel" hidden>
+            <section class="sb-card" id="replay-box">
+              <div class="sb-card__head">
+                <span class="sb-card__title">Match Record Replay</span>
+                <span class="sb-card__meta">.json / .json.gz</span>
+              </div>
+              <div id="replay-host-note" class="sb-note-pill" hidden>Match record replay runs on a local dev server (localhost).</div>
+              <div class="sb-src-seg sb-src-seg--2col" id="replay-source" role="group" aria-label="Replay source">
+                <button type="button" data-rsrc="local" aria-pressed="true">Local</button>
+                <button type="button" data-rsrc="remote" aria-pressed="false">Server (US / SGP / Staging)</button>
+              </div>
+              <div id="replay-remote-pane" class="sb-subblock" hidden>
+                <div class="sb-row-action">
+                  <label>Server <select id="remote-server-sel"><option value="">No servers configured…</option></select></label>
+                  <button id="remote-manage-toggle" type="button" aria-expanded="false" aria-controls="remote-manage-box">Manage</button>
+                </div>
+                <div id="remote-manage-box" class="sb-remote-mgr" hidden>
+                  <div class="sb-grid2">
+                    <label>Label <input id="rm-srv-label" type="text" placeholder="e.g. Live SGP" maxlength="48" autocomplete="off" /></label>
+                    <label>Admin Name <input id="rm-srv-user" type="text" placeholder="e.g. Yuri" maxlength="48" autocomplete="off" /></label>
+                  </div>
+                  <label>Server URL <input id="rm-srv-url" type="url" placeholder="https://example.com" autocomplete="off" /></label>
+                  <label>Admin Token <input id="rm-srv-tok" type="password" placeholder="Admin token (stored only in .cache)" autocomplete="off" /></label>
+                  <div class="sb-grid2">
+                    <button id="rm-srv-save" type="button" class="sb-btn--primary">Save Server</button>
+                    <button id="rm-srv-del" type="button" disabled>Delete</button>
+                  </div>
+                </div>
+                <label>Date <select id="remote-day-sel"><option value="">Select a server first</option></select></label>
+              </div>
+              <div class="sb-row-action">
+                <label><span id="replay-list-lbl">Local Records (logs/records/)</span> <select id="replay-records-list"><option value="">Loading local records…</option></select></label>
+                <button id="replay-records-refresh" type="button" title="Refresh match records list">Refresh</button>
+              </div>
+              <div id="replay-drop" class="sb-dropzone" tabindex="0">Drop match record .json or .json.gz here, or click to browse</div>
+              <input id="replay-file" class="sb-file-input" type="file" accept=".json,.gz,.json.gz" hidden />
+              <div class="sb-grid2">
+                <label>Round <select id="replay-round"></select></label>
+                <label>Field / Seat <select id="replay-field"></select></label>
+              </div>
+              <label class="sb-check"><input type="checkbox" id="replay-sim-siblings" checked /> Simulate sibling boss fields for cross-field pool sync</label>
+              <button id="replay-load" type="button" class="sb-btn--primary" disabled>Extract &amp; Hydrate Sandbox</button>
+              <div class="sb-scale-pill" id="replay-status">No match record loaded</div>
+            </section>
+
+            <details class="sb-mini-fold" id="bookmark-box" open>
+              <summary><span class="sb-mini-fold__lbl">Saved Scenarios &amp; Links</span><span class="sb-mini-fold__meta"><span id="bm-count">0</span> saved</span></summary>
+              <div class="sb-mini-fold__body">
+                <p class="sb-hint">Saves your current board, wave &amp; match setup as a reusable link in this browser.</p>
+                <div class="sb-row-action">
+                  <label>Scenario Name <input id="bm-name" placeholder="e.g. Blaze S3 vs Aerial R11" maxlength="48" autocomplete="off" /></label>
+                  <button id="bm-save" type="button">Save</button>
+                </div>
+                <button id="bm-copy" type="button" title="Copy current shareable URL to clipboard">Copy Share Link</button>
+                <ul class="sb-list" id="bm-list" aria-label="Scenario bookmarks"></ul>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============== DEDICATED MATCH RULES WINDOW (#match-backdrop) ============== -->
+    <div id="match-backdrop" class="sb-modal-back" hidden>
+      <section id="match-modal" class="sb sb-modal brackets" role="dialog" aria-modal="true" aria-label="Match Rules &amp; Setup">
+        <header class="sb-modal__head">
+          <div class="sb-modal__title">
+            <h2>Match Rules, Strategies &amp; Co-op</h2>
+            <span class="sb-head__chip" id="match-sum">Pot 6 · E2 60</span>
+          </div>
+          <nav class="sb-modal__tabs" id="match-modal-tabs" role="tablist">
+            <button type="button" role="tab" data-mtab="strategies" aria-selected="true">Strategies</button>
+            <button type="button" role="tab" data-mtab="effects" aria-selected="false">Tactics &amp; Effects</button>
+            <button type="button" role="tab" data-mtab="risks" aria-selected="false">CC Risks (<b id="risk-score">0</b>)</button>
+            <button type="button" role="tab" data-mtab="coop" aria-selected="false">Co-op &amp; Devices</button>
+          </nav>
+          <button type="button" id="match-modal-close" aria-label="Close Match Rules">✕</button>
+        </header>
+        <div class="sb-modal__body">
+          <!-- Tab 1: Strategies & Squad Cultivation -->
+          <div class="sb-mpane" data-mpane="strategies">
+            <div class="sb-modal__strip">
+              <label>Default Potential <select id="def-pot">
+                <option value="1">P1</option><option value="2">P2</option><option value="3">P3</option>
+                <option value="4">P4</option><option value="5">P5</option><option value="6" selected>P6 (Max)</option>
+              </select></label>
+              <label>Default Promotion <select id="def-cult">
+                <option value="0">E0 (Non-Elite)</option><option value="1">E1 (+5% ATK/DEF)</option><option value="2">E2 (+10% ATK, +5% DEF/HP)</option><option value="3" selected>E2 Lv.60 (+10% All)</option>
+              </select></label>
+              <button id="apply-cult-all" type="button">Apply to Board</button>
+              <label class="sb-check"><input type="checkbox" id="ofa-on" /> One For All (share strategy)</label>
+              <select id="band-id" hidden><option value="">None</option></select>
             </div>
-            <button id="en-add" type="button">Add to wave</button>
+            <details class="sb-mini-fold sb-subfold" id="band-prog-fold">
+              <summary><span class="sb-mini-fold__lbl">Strategy Progress Counters</span><span class="sb-mini-fold__meta">Optional</span></summary>
+              <div class="sb-mini-fold__body">
+                <div class="sb-grid4">
+                  <label>Band Cur <input id="band-prog-cur" type="number" min="0" max="99" step="1" value="0" /></label>
+                  <label>Band Total <input id="band-prog-tot" type="number" min="0" max="99" step="1" value="0" /></label>
+                  <label>Round Cur <input id="band-prog-rcur" type="number" min="0" max="99" step="1" value="0" /></label>
+                  <label>Round Total <input id="band-prog-rtot" type="number" min="0" max="99" step="1" value="0" /></label>
+                </div>
+              </div>
+            </details>
+            <div class="sb-modal__filter">
+              <input id="band-search" type="search" placeholder="Search 40 strategies by name or effect…" autocomplete="off" />
+              <button id="band-clear" type="button">None (Clear Strategy)</button>
+            </div>
+            <div id="band-cards" class="sb-card-grid"></div>
           </div>
-          <div class="sb-row">
-            <label>Preset name <input id="preset-name" placeholder="My wave" autocomplete="off" maxlength="40" /></label>
-            <button id="preset-save" type="button">Save as preset</button>
+
+          <!-- Tab 2: Tactics, Drafts & Bounties -->
+          <div class="sb-mpane" data-mpane="effects" hidden>
+            <div class="sb-modal__strip">
+              <label class="sb-check"><input type="checkbox" id="fx-prep-ok" checked /> Tactical prep requirement met</label>
+              <select id="fx-pick" hidden></select>
+              <button id="fx-add" type="button" hidden>Add</button>
+            </div>
+            <div class="sb-card">
+              <div class="sb-card__head"><span class="sb-card__title">Active Effects</span><span class="sb-card__meta">Attached to player</span></div>
+              <ul class="sb-list sb-fx-active" id="fx-list" aria-label="Active tactical effects"></ul>
+            </div>
+            <div class="sb-modal__filter">
+              <input id="fx-search" type="search" placeholder="Search Tactics, Bounties &amp; Event buffs…" autocomplete="off" />
+              <div class="sb-src-seg" id="fx-kind-filter" role="group" aria-label="Filter effect type">
+                <button type="button" data-fk="all" aria-pressed="true">All</button>
+                <button type="button" data-fk="tactic" aria-pressed="false">Tactic</button>
+                <button type="button" data-fk="bounty" aria-pressed="false">Bounty</button>
+                <button type="button" data-fk="effect" aria-pressed="false">Buff</button>
+              </div>
+            </div>
+            <div id="fx-cards" class="sb-card-grid"></div>
           </div>
-          <button id="preset-del" type="button">Delete this preset</button>
-          <p class="sb-hint">Presets are kept in this browser. Changes to a wave are lost on reload until saved.</p>
+
+          <!-- Tab 3: CC Risks & Custom Rules -->
+          <div class="sb-mpane" data-mpane="risks" hidden>
+            <div class="sb-modal__filter">
+              <span class="sb-hint" id="risk-sum">Risk 0</span>
+              <button id="risks-reset" type="button">Clear All Risks &amp; Rules</button>
+            </div>
+            <div class="sb-risk-cat sb-risk-cat--wide" id="risks-body"></div>
+          </div>
+
+          <!-- Tab 4: Co-op Boss Pool & Device Overrides -->
+          <div class="sb-mpane" data-mpane="coop" hidden>
+            <div class="sb-modal__two">
+              <section class="sb-card" id="boss-coop-box">
+                <div class="sb-card__head"><span class="sb-card__title">Boss Pool &amp; Co-op Scaling</span><span class="sb-card__meta" id="boss-pool-readout">Auto</span></div>
+                <div class="sb-grid2">
+                  <label>Alive Players (1–8) <input id="boss-alive" type="number" min="1" max="8" step="1" value="4" /></label>
+                  <label>Boss Team HP <input id="boss-lp" type="number" min="1" max="999" step="1" value="40" /></label>
+                </div>
+                <label class="sb-check"><input type="checkbox" id="ga-on" /> 8-Player Grand Alliance (relay scaling)</label>
+                <label>GA Relay Round <input id="ga-relay" type="number" min="1" max="6" step="1" value="1" /></label>
+                <label class="sb-check"><input type="checkbox" id="boss-partner-on" /> Boss round: include pair partner board</label>
+                <label class="sb-check"><input type="checkbox" id="morph-plus" /> Damazti Isomorph+ pairing</label>
+                <label class="sb-check"><input type="checkbox" id="boss-patriot-skip" /> Skip Round 9 Patriot (boss buff)</label>
+              </section>
+              <section class="sb-card" id="devices-box">
+                <div class="sb-card__head"><span class="sb-card__title">Terrain &amp; Device Overrides</span><span class="sb-card__meta"><span id="dev-ovr-count">0</span> active</span></div>
+                <label class="sb-check"><input type="checkbox" id="dev-click-toggle" /> Prep click on a stage device toggles override</label>
+                <button id="dev-ovr-reset" type="button" class="sb-btn--ghost">Reset device overrides</button>
+                <ul class="sb-list" id="dev-ovr-list" aria-label="Stage devices"></ul>
+              </section>
+            </div>
+          </div>
         </div>
-      </details>
-      <details id="bond-edit">
-        <summary>Bonds &amp; stacks (<span id="bond-active">0</span> active)</summary>
-        <div class="sb-wave sb-bonds">
-          <ul class="sb-list" id="bond-list" aria-label="Bonds"></ul>
-          <label class="sb-check"><input type="checkbox" id="bond-all" /> Show every bond (to stack or boost one without members)</label>
-          <p class="sb-hint">Members are counted from the board (and the bench, for bonds that count it) like in a match. "+Count" adds members (the game's bond count bonus). Stacks stay between rounds: after a battle, "Bank stacks" adds what the kits stacked in it.</p>
-          <ol class="sb-log" id="round-log" aria-label="Stack history"></ol>
-          <button id="bond-reset" type="button">Reset stacks and +count</button>
-        </div>
-      </details>
-      <details id="view-box">
-        <summary>View options</summary>
-        <div class="sb-sec">
-          <label class="sb-check"><input type="checkbox" id="meter" checked /> Battle meter (damage, healing, stacks gained, damage taken)</label>
-          <label class="sb-check"><input type="checkbox" id="note-ours" /> Sakiko's notes: our fallback renderer (compare with official)</label>
-        </div>
-      </details>
-      <details id="help-box">
-        <summary>Help</summary>
-        <div class="sb-sec">
-          <p class="sb-hint">Drag it from the bench onto a highlighted tile and pick its facing, like in a match. Click a unit for its skill, module, outfit, items and starting SP, and to retreat or remove it. Drop a unit on its own tile to turn it, onto another to swap.</p>
-          <p class="sb-hint">In battle: Space pauses / resumes, "." steps one frame (1/30 s of battle), "&gt;" ten.</p>
-          <p class="sb-hint">The board and options stay in the URL, so a reload or a shared link reopens the same setup.</p>
-        </div>
-      </details>
+      </section>
     </div>
-  </section>
-  <!-- the battle controls: a bar of their own at the bottom (sandbox.js floatPanel: drag the grip to move it, the corner to resize) -->
-  <section class="sb sb-bar brackets" id="bar" aria-label="Battle controls">
-    <div class="sb-body">
-      <div class="sb-head sb-grip" title="Drag to move"><span class="sb-grip__dots" aria-hidden="true">⠿</span><h1>Battle</h1><span class="sb-hint" id="tick" aria-live="off"></span><span class="sb-hint" id="perf" aria-live="off"></span></div>
-      <div class="sb-bar__unit" id="bar-unit"></div>
-      <div class="sb-bar__row">
-        <button class="sb-go" id="fight" type="button">Start combat</button>
-        <div class="sb-ctl" id="speed" role="group" aria-label="Battle speed and frame step"><button type="button" data-speed="0.1" aria-pressed="false" title="Slow motion: a tenth of normal speed">0.1×</button><button type="button" data-speed="1" aria-pressed="false">1×</button><button type="button" data-speed="2" aria-pressed="true">2×</button><button type="button" data-speed="4" aria-pressed="false">4×</button><span class="sb-sep"></span><button id="pause" type="button" disabled>Pause</button><button id="step1" type="button" disabled title="One frame (1/30 s of battle)">+1</button><button id="step10" type="button" disabled title="Ten frames">+10</button></div>
-        <div class="sb-bar__grp"><button id="clear" type="button">Clear board</button></div>
-        <div class="sb-bar__grp" id="bank-row" hidden><button id="bank" type="button" disabled>Bank stacks</button><button id="bank-next" type="button" disabled>Bank + next round</button></div>
-      </div>
-      <div class="jt" id="jt" role="group" aria-label="Jump to a moment of the battle">
-        <div class="jt__row">
-          <label class="jt__lbl" for="goto">Jump to</label>
-          <input id="goto" type="text" inputmode="decimal" size="7" autocomplete="off" title="The same battle runs ahead silently to a second before this moment, steps that last second on screen and stops on it, paused; Resume plays on. Effects that started earlier than that second are not drawn: go a bit earlier to see one whole.">
-          <div class="sb-ctl jt__unit" id="goto-unit" role="group" aria-label="Seconds or ticks"><button type="button" data-unit="s" aria-pressed="true" title="Battle time in seconds">s</button><button type="button" data-unit="t" aria-pressed="false" title="Ticks: 30 a second, the simulation's own steps">ticks</button></div>
-          <button id="goto-go" type="button">Go</button>
-          <span class="sb-sep"></span>
-          <div class="sb-ctl" id="goto-rel" role="group" aria-label="Back or ahead from the moment on screen"><button type="button" data-rel="-2"></button><button type="button" data-rel="-1"></button><button type="button" data-rel="1"></button><button type="button" data-rel="2"></button></div>
-          <span class="sb-sep"></span>
-          <button id="goto-pin" type="button" title="Open this page at this moment next time (&amp;at= in the link)">Start here next time</button>
-          <span class="jt__pinned" id="goto-pinned" hidden>Opens at <b id="goto-pinned-at"></b><button id="goto-unpin" type="button" title="Open at the start again (removes &amp;at= from the link)" aria-label="Clear">×</button></span>
-        </div>
-        <div class="jt__line" id="tl" title="Click or drag to jump there"><div class="jt__track"></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
-        <div class="jt__ax" id="tl-ax"></div>
-        <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small></summary><div class="jt__units" id="tl-units"></div></details>
-      </div>
-      <div class="sb-row3" id="cam-row" hidden><button id="cam-L" type="button">My side</button><button id="cam-ALL" type="button" aria-pressed="true">Whole field</button><button id="cam-R" type="button">Partner's side</button></div>
+
+    <!-- ============== FULL-VIEWPORT FIELD (#field) + OVERLAY RAILS ============== -->
+    <main class="sb-center" id="sb-center">
+      <div id="field"></div>
+    </main>
+    <div id="sb-board-banner" class="sb-board-banner brackets" hidden>
+      <span id="sb-board-banner-txt">Editing Left Helper's Squad</span>
+      <button id="sb-board-banner-back" type="button">Back to Your Squad</button>
     </div>
-  </section>
+    <button id="panel-restore" class="sb-restore sb-restore--left" type="button" hidden>▸ Sandbox</button>
+    <button id="right-restore" class="sb-restore sb-restore--right" type="button" hidden>Unit / Inspector ◂</button>
+
+    <!-- ============== RIGHT DOCKED PANEL (Unit + Inspector) ============== -->
+    <aside class="sb sb-right-dock brackets" id="right-dock" aria-label="Unit and Inspector Dock" hidden>
+      <div class="sb-head sb-grip" id="right-dock-head" title="Drag header to detach or double-click to reset">
+        <span class="sb-grip__dots" aria-hidden="true">⠿</span>
+        <div class="sb-right-tabs" role="tablist">
+          <button type="button" id="right-tab-unit" role="tab" aria-selected="true">Unit</button>
+          <button type="button" id="right-tab-insp" role="tab" aria-selected="false">Inspector</button>
+        </div>
+        <span class="sb-head__chip" id="right-chip"></span>
+        <button id="right-float" type="button" title="Detach into a floating window">Float</button>
+        <button id="right-close" type="button" aria-label="Close right dock">✕</button>
+      </div>
+      <div class="sb-right-body">
+        <div id="sb-right-unit" class="sb-right-unit"></div>
+        <div id="sb-inspector-host" class="sb-right-insp" hidden></div>
+      </div>
+    </aside>
+
+    <!-- ============== SLIM 1-ROW BOTTOM TRANSPORT BAR (#bar) ============== -->
+    <section class="sb sb-bar brackets" id="bar" aria-label="Battle controls">
+      <div class="sb-view-pop brackets" id="view-popover" hidden>
+        <div class="sb-view-pop__head">
+          <span>Render &amp; Overlays</span>
+          <button id="view-popover-close" type="button" aria-label="Close view menu">✕</button>
+        </div>
+        <div class="sb-view-pop__row"><span>Official FX</span><div class="sb-rgrp" id="fx-mode" role="group" aria-label="Official FX tier"><button type="button" data-fx="full" aria-pressed="true">Full</button><button type="button" data-fx="lite" aria-pressed="false">Lite</button><button type="button" data-fx="off" aria-pressed="false">Off</button></div></div>
+        <div class="sb-view-pop__row"><span>Spine Renderer</span><div class="sb-rgrp" id="spine-mode" role="group" aria-label="Spine renderer"><button type="button" data-spine="gpu" aria-pressed="true">GPU</button><button type="button" data-spine="cpu" aria-pressed="false">CPU</button></div></div>
+        <div class="sb-view-pop__row"><span>Board Mode</span><div class="sb-rgrp" id="board-mode" role="group" aria-label="Board renderer"><button type="button" data-board="3d" aria-pressed="true">3D</button><button type="button" data-board="2d" aria-pressed="false">2D</button></div></div>
+        <div class="sb-view-pop__row"><span>Debug Overlays</span><div class="sb-rgrp" role="group" aria-label="Debug overlays"><button id="ov-mounts" type="button" aria-pressed="false" title="Show VFX spawn &amp; hit anchor points">FX Anchors</button><button id="ov-coords" type="button" aria-pressed="false">Coords (r,c)</button></div></div>
+        <div class="sb-view-pop__row"><label class="sb-check"><input type="checkbox" id="meter" checked /> Battle Meter (in combat)</label><button id="reset-layout" type="button" title="Snap all panels back to docked layout">Reset Layout</button></div>
+        <div class="sb-view-pop__row"><span>Viewport</span><div class="sb-rgrp"><button id="cam-reset-btn" type="button" title="Reset camera to default view (R)">Reset Cam (R)</button><button id="hud-hide-btn" type="button" title="Hide all HUD (H)">Hide HUD (H)</button></div></div>
+      </div>
+
+      <div class="sb-view-pop sb-keys-pop brackets" id="keys-popover" hidden>
+        <div class="sb-view-pop__head">
+          <span>Shortcuts &amp; Quick Tips</span>
+          <button id="keys-popover-close" type="button" aria-label="Close shortcuts menu">✕</button>
+        </div>
+        <div class="sb-help-grid">
+          <div class="sb-help-row"><span class="sb-kbd">Space</span><span>Pause / Resume battle</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">.</span> / <span class="sb-kbd">&gt;</span><span>Step 1 frame / 10 frames (1/30 s tick)</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">,</span> / <span class="sb-kbd">&lt;</span><span>Rewind 1 frame / 10 frames (instant scrub)</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">Ctrl+Shift+I</span> / <span class="sb-kbd">I</span><span>Inspector / Hover Picker</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">H</span> / <span class="sb-kbd">Esc</span><span>Hide HUD / close drawer</span></div>
+          <div class="sb-help-row"><span class="sb-kbd">R</span><span>Reset camera</span></div>
+          <p class="sb-hint">Palette: Left-click to place · Drag portrait onto tile · Right-click to remove latest copy.</p>
+        </div>
+      </div>
+
+      <div class="sb-body">
+        <div class="sb-bar__row">
+          <span class="sb-grip sb-grip__dots" title="Drag to detach battle bar">⠿</span>
+          <button class="sb-go" id="fight" type="button">Start combat</button>
+          <div class="sb-ctl" id="speed" role="group" aria-label="Battle speed and frame step">
+            <button type="button" data-speed="0.1" aria-pressed="false" title="Slow motion: a tenth of normal speed">0.1×</button>
+            <button type="button" data-speed="0.25" aria-pressed="false" title="Quarter speed">0.25×</button>
+            <button type="button" data-speed="0.5" aria-pressed="false" title="Half speed">0.5×</button>
+            <button type="button" data-speed="1" aria-pressed="false">1×</button>
+            <button type="button" data-speed="2" aria-pressed="true">2×</button>
+            <button type="button" data-speed="4" aria-pressed="false">4×</button>
+            <span class="sb-sep sb-battle-only" hidden></span>
+            <button id="step-10" class="sb-battle-only" type="button" disabled hidden title="Rewind 10 frames (&lt;)">-10</button>
+            <button id="step-1" class="sb-battle-only" type="button" disabled hidden title="Rewind 1 frame (,)">-1</button>
+            <button id="pause" class="sb-battle-only" type="button" disabled hidden>Pause</button>
+            <button id="step1" class="sb-battle-only" type="button" disabled hidden title="One frame (1/30 s of battle)">+1</button>
+            <button id="step10" class="sb-battle-only" type="button" disabled hidden title="Ten frames">+10</button>
+          </div>
+          <div class="sb-bar__grp">
+            <button id="cast-all" class="sb-battle-only" type="button" disabled hidden title="Activate all inactive ally skills in battle">Cast All</button>
+            <button id="clear" type="button">Clear board</button>
+          </div>
+          <div class="sb-bar__grp" id="bank-row" hidden>
+            <button id="bank" type="button" disabled>Bank stacks</button>
+            <button id="bank-next" type="button" disabled>Bank + next round</button>
+          </div>
+          <div class="sb-bar__head-acts">
+            <button id="jt-toggle" class="sb-battle-only" type="button" aria-pressed="false" aria-controls="jt" hidden title="Expand or collapse timeline">Timeline</button>
+            <button id="meter-toggle" class="sb-battle-only" type="button" aria-pressed="true" hidden title="Show or hide floating Battle Meter">Meter</button>
+            <button id="inspect-toggle" type="button" aria-pressed="false" title="Toggle Inspector (Ctrl+Shift+I / I for Hover Picker)">Inspect</button>
+            <button id="view-menu-btn" type="button" aria-pressed="false" aria-controls="view-popover" title="Render settings, overlays &amp; layout">View ▾</button>
+            <button id="keys-menu-btn" type="button" aria-pressed="false" aria-controls="keys-popover" title="Keyboard shortcuts &amp; tips">?</button>
+            <button id="snap-btn" type="button" title="Save clean PNG snapshot without HUD">Snapshot</button>
+            <button id="bar-float" type="button" title="Detach battle bar">Float</button>
+          </div>
+        </div>
+        <div class="sb-bar__meta-strip" id="bar-meta-strip">
+          <span class="sb-hint" id="tick" aria-live="off"></span>
+          <span class="sb-hint" id="perf" aria-live="off"></span>
+        </div>
+
+        <div class="jt" id="jt" role="group" aria-label="Jump to a moment of the battle" hidden>
+          <div class="jt__row">
+            <label class="jt__lbl" for="goto">Jump to</label>
+            <input id="goto" type="text" inputmode="decimal" size="7" autocomplete="off" title="Jump to time (s) or ticks (t)" />
+            <div class="sb-ctl jt__unit" id="goto-unit" role="group" aria-label="Seconds or ticks"><button type="button" data-unit="s" aria-pressed="true" title="Battle time in seconds">s</button><button type="button" data-unit="t" aria-pressed="false" title="Ticks: 30 a second">ticks</button></div>
+            <button id="goto-go" type="button">Go</button>
+            <span class="sb-sep"></span>
+            <div class="sb-ctl" id="goto-rel" role="group" aria-label="Back or ahead"><button type="button" data-rel="-2"></button><button type="button" data-rel="-1"></button><button type="button" data-rel="1"></button><button type="button" data-rel="2"></button></div>
+            <span class="sb-sep"></span>
+            <button id="goto-pin" type="button" title="Open this page at this moment next time (&amp;at= in the link)">Start here next time</button>
+            <span class="jt__pinned" id="goto-pinned" hidden>Opens at <b id="goto-pinned-at"></b><button id="goto-unpin" type="button" title="Open at the start again" aria-label="Clear">×</button></span>
+          </div>
+          <div class="jt__row">
+            <span class="jt__lbl">A–B Loop</span>
+            <button id="loop-a" type="button" title="Set loop start A">Set A</button>
+            <button id="loop-b" type="button" title="Set loop end B">Set B</button>
+            <button id="loop-toggle" type="button" aria-pressed="false" disabled title="Loop playback between A and B">Loop A–B</button>
+            <button id="loop-clear" type="button" disabled title="Clear A–B loop">Clear</button>
+            <span class="jt__lbl" id="loop-readout"></span>
+          </div>
+          <div class="jt__line" id="tl" title="Click or drag to scrub to any second"><div class="jt__track"></div><div class="jt__baked" id="tl-baked"></div><div class="jt__loop" id="tl-loop" hidden><span class="jt__loop-pin jt__loop-a" id="tl-loop-a">A</span><span class="jt__loop-pin jt__loop-b" id="tl-loop-b">B</span></div><div class="jt__done" id="tl-done"></div><div id="tl-marks"></div><div class="jt__head" id="tl-head" hidden></div><div class="jt__ghost" id="tl-ghost" hidden></div></div>
+          <div class="jt__ax" id="tl-ax"></div>
+          <details class="jt__who" id="tl-who"><summary>Markers <small id="tl-who-sum"></small><span id="tl-bake" class="jt__bake"></span></summary><div class="jt__units" id="tl-units"></div></details>
+        </div>
+        <div class="sb-row3" id="cam-row" hidden><button id="cam-L" type="button">My side</button><button id="cam-ALL" type="button" aria-pressed="true">Whole field</button><button id="cam-R" type="button">Partner's side</button></div>
+      </div>
+    </section>
+  </div>
+  <div id="sb-toast" class="sb-toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="/dev/sandbox.js"></script>
 </body>
 </html>

@@ -224,6 +224,40 @@ test('圣聆初雪: snow damages walking enemies (75 % ATK) and slows them; S3 l
   checkInvariants(h.b);
 });
 
+test('圣聆初雪: b.snap tiles lists her snowed tiles with their layers (display only, snapshot.js tileStackView)', () => {
+  const h = battle({ units: [{ chessId: 'chess_char_6_02_a', row: 10, col: 5 }], enemies: [] });
+  const u = h.unit('chess_char_6_02_a');
+  const row = () => (h.b.snapshot().tiles || []).find((e) => e[0] === u.id);
+  h.step();
+  const snow = u.mem.snow;
+  assert.ok(h.runUntil(() => snow.size > 0, 15), 'a layer laid');
+  const first = row();
+  assert.ok(first, 'a snapshot row once she laid a layer');
+  assert.equal(first[1].length, snow.size, 'one entry per snowed tile');
+  for (const [r, c, n] of first[1]) {
+    assert.ok(Number.isInteger(r) && Number.isInteger(c) && n >= 1, 'whole row, col and layers');
+    assert.equal(snow.get(r * 21 + c), n, 'the layers the sim holds on that tile');
+  }
+  const L0 = Math.max(...first[1].map((x) => x[2]));
+  h.run(u.def.talents[0].bb.interval + 0.1);
+  assert.ok(Math.max(...row()[1].map((x) => x[2])) > L0, 'the next lay adds a layer');
+  snow.clear();
+  assert.equal(row(), undefined, 'no row without snow');
+});
+
+test('圣聆初雪: no snow on a 射击台 (high ground in the client), snow on the low ground around it', () => {
+  // act1 m03: 射击台 on (10, 3) and (10, 4) next to her, the road (10, 5) beside them (data/stages.json devices)
+  const h = battle({ stageId: 'act1autochess_m03', units: [{ chessId: 'chess_char_6_02_b', row: 9, col: 4 }], enemies: [] });
+  const u = h.unit('chess_char_6_02_b');
+  h.step();
+  assert.ok(h.b._elevated?.has(10 * 21 + 3) && h.b._elevated?.has(10 * 21 + 4), 'the stage platforms stand there');
+  assert.ok((u.rangeKeys || []).includes(10 * 21 + 3), 'a platform tile lies in her range');
+  const snow = u.mem.snow;
+  assert.ok(h.runUntil(() => snow.size > 0, 15), 'a layer laid');
+  assert.ok(!snow.has(10 * 21 + 3) && !snow.has(10 * 21 + 4), 'none on the platforms');
+  assert.ok(snow.has(10 * 21 + 5) && snow.has(9 * 21 + 5), 'the low ground around them snows');
+});
+
 test('圣聆初雪: S3 诱导 — enemies in range become unblockable and WALK (own speed) next to her for attract_time, then resume', () => {
   const h = battle({
     units: [{ chessId: 'chess_char_6_02_a', row: 10, col: 4, carryState: { sp: 56 } }],
@@ -262,6 +296,7 @@ test('圣聆初雪: S3 180 % group arts attacks; 圣山的祝福 prevents death 
   assert.ok(h.runUntil(() => u.skill.active, 10), 'CUSTOM_RANGE trigger');
   const e = enemyAt(h, 'enemy_dummy');
   assert.ok(e.findBuff('attract'), 'lured (immobile dummies stay where they are)');
+  assert.ok(e.fxStates?.has('sbell2_s3[attract_effect]'), 'S3 lure marker state tracked on attracted enemy');
   h.run(3);
   const hit = h.dmg.find((d) => d.src === u.id && d.attack && d.type === 'arts');
   assert.ok(hit, 'attacks while the skill runs');

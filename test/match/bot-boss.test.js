@@ -100,12 +100,15 @@ test('a silent executor: a strike, told to stop, and the next human starts on th
   h.m.dispose();
 });
 
-test('an executor that disconnects or goes hidden loses the field at once; with nobody left, what it has so far stands', () => {
+test('a hidden executor keeps its live boss field; disconnect hands over (including to a hidden human), and nobody left stands synthetically', () => {
   const h = twoHumans();
   const f = botOnly(h);
   h.sched.advance(1000);
   h.m.handle('p_0', { t: 'b.botHidden', hidden: true });
-  assert.equal(f.authority, 'p_1');
+  assert.equal(f.authority, 'p_0', 'live boss Worker keeps running in background tab');
+  h.m.handle('p_1', { t: 'b.botHidden', hidden: true });
+  h.m.onDisconnect('p_0');
+  assert.equal(f.authority, 'p_1', 'boss handover falls back to a hidden human');
   h.m.onDisconnect('p_1');
   assert.ok(f.result?.synthetic || f.done, 'no human left to ask');
   assert.deepEqual(h.serverRuns, []);

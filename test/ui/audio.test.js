@@ -8,7 +8,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bgmKeyFor, resolveBgm, SfxLimiter, AudioManager, normalAttackSfx, installAudio, audio, combatTrackFor, COMBAT_TRACK_SWITCH_ROUND, VoiceGate, resultSpeaker, resultVoiceSlot, VOICE_PRIORITY, VOICE_COOLDOWN_MS, voiceLangsOf, effectiveVoiceLang, voiceLine, VOICE_TREES, POP_FADE_S, HELD_ATTACK_LAYERS } from '../../public/js/audio.js';
 import { mediaUrl } from '../../public/js/media.js';
-import { songGain } from '../../public/js/audioMixer.js';
 import { PHASE } from '../../shared/constants.js';
 import { makeBattle, chessRec } from '../helpers/battleHarness.js';
 
@@ -701,8 +700,7 @@ describe('AudioManager', () => {
       await new Promise((r) => setTimeout(r, 10));
       assert.ok(a.fever && a.fever.node, 'the Fever song plays');
       const shape = a.fever.node.gain.gain.log;
-      // (fork) at the song's boost over the battle (audioMixer.js SONG_DUCK) when the mixer is up, else 1
-      assert.deepEqual(shape[0], ['set', a.mixer ? songGain() : 1], 'full volume from the start (no fade in)');
+      assert.deepEqual(shape[0], ['set', 1], 'full volume from the start at official MainMixer level (no SONG_DUCK boost)');
       assert.ok(!shape.some(([k, v]) => k === 'ramp' && v > 0), 'nothing ramps it up');
       assert.deepEqual(shape[shape.length - 1], ['ramp', 0], 'only a click guard at its very end');
       const first = a.fever;
@@ -767,7 +765,8 @@ describe('AudioManager', () => {
 
   test('丰川祥子 (committed manifest): the skill stings — S1 d1/d2/d3 40/30/30, S2 h1 only (into organ), S3 s1/s2 50/50 + its loop, each on its official pool', () => {
     const m = JSON.parse(readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8')).audio.sfx;
-    const st = m.units.char_4182_oblvns.stings;
+    const u = m.units.char_4182_oblvns;
+    const st = u.stings;
     const f = (c) => [c.url.split('/').pop(), c.w];
     assert.deepEqual(st[0].clips.map(f), [['p_skill_mjckyrdglsnt_d1.mp3', 40], ['p_skill_mjckyrdglsnt_d2.mp3', 30], ['p_skill_mjckyrdglsnt_d3.mp3', 30]]);
     assert.deepEqual(st[1].clips.map(f), [['p_skill_mjckyrdslnt_h1.mp3', 1]], 'h2 (back into piano) is never shipped: S2 switches once');
@@ -775,6 +774,8 @@ describe('AudioManager', () => {
     assert.equal(st[2].loop.split('/').pop(), 'p_atk_mjckyrdslnt_lp.mp3');
     assert.deepEqual([m.pools[st[0].pool].maxSoundAllowed, m.pools[st[0].pool].popOldest], [2, true], 'S1: max 2, the oldest gives way');
     assert.equal(m.pools[st[2].pool].maxSoundAllowed, 0);
+    assert.equal(u.skill, undefined, 'no duplicate primary skill slot colliding with S1 sting');
+    assert.equal(u.skills, undefined, 'no duplicate skills map colliding with S1 sting');
   });
 
   test('塔露拉 S3: each kit fx plays its own sound on its pool; another skill\'s fx of that kind and another unit\'s stay silent; the cast rings on S3 only', async () => {
@@ -1021,20 +1022,22 @@ describe('AudioManager', () => {
         0: { clips: [{ url: '/s/d1.mp3', w: 40 }, { url: '/s/d2.mp3', w: 30 }, { url: '/s/d3.mp3', w: 30 }], pool: 'p1' },
         2: { clips: [{ url: '/s/s1.mp3', w: 50 }, { url: '/s/s2.mp3', w: 50 }], pool: 'p3', loop: '/s/lp.mp3' },
       };
-      const vm = { audio: { bgm: {}, sfx: { ui: {}, battle: {}, pools, units: { char_4182_oblvns: { stings } } } } };
+      const vm = { audio: { bgm: {}, sfx: { ui: {}, battle: {}, pools, units: { char_4182_oblvns: { skills: { 0: '/s/d1.mp3' }, stings } } } } };
       const a = new AudioManager({ win: fw.win, getManifest: () => vm, random: () => roll });
       a.install();
       fw.fire('pointerdown');
       await new Promise((r) => setTimeout(r, 10));
       const sak = (id, skillIndex) => ({ id, kind: 'op', side: 'ally', defId: 'chess_char_6_diy1_a', spine: 'char_4182_oblvns', skillIndex });
       a.setFieldUnits([sak(3, 0), sak(4, 2)]);
-      const plays = [];
-      const play = a._playBank.bind(a);
+      const plays = [], unitCalls = [];
+      const play = a._playBank.bind(a), pl = a._play.bind(a);
       a._playBank = (url, pool, vol) => { plays.push([url, pool]); return play(url, pool, vol); };
+      a._play = (url, o) => { unitCalls.push(url); return pl(url, o); };
       const tick = () => new Promise((r) => setTimeout(r, 10));
-      // the draw follows the weights: 0.39 → d1 (0–40), 0.4 → d2 (40–70), 0.95 → d3
+      // the draw follows the weights: 0.39 → d1 (0–40), 0.4 → d2 (40–70), 0.95 → d3; never double-plays via u.skills[0]
       for (const r of [0.39, 0.4, 0.95]) { roll = r; a.handleBattleEvents([['skill', 3, 1, { sting: 1 }]]); }
       assert.deepEqual(plays, [['/s/d1.mp3', 'p1'], ['/s/d2.mp3', 'p1'], ['/s/d3.mp3', 'p1']]);
+      assert.deepEqual(unitCalls, [], 'Sakiko S1 never double-plays through u.skills[0]');
       await tick();
       // S1's bank holds 2 and the oldest gives way: never more than 2 at once, and the battle limiter never drops one
       assert.equal(a.stingVoices.get('p1').length, 2, 'S1: max 2 at once');
@@ -1547,16 +1550,21 @@ describe('the running skill\'s own attack / impact sound (sfx.units[id].attacks 
       await settle();
       assert.equal(askedCount(urls, u.attacks['2']), before + 1, 'S3 期间她的攻击响 S3 的形态音');
       assert.ok(!asked(urls, u.skill), '技能发动音是另一条事件（这次没发），别混进攻击音');
-      // 重复的 atk 会被同键冷却挡（既有口径，这里确认它没被新分支绕过）
+      // Same-batch multi-target atk tuples ring once; a subsequent rapid attack batch bypasses the 160 ms gate
+      a.buffers.clear();
+      a.handleBattleEvents([['atk', 1, 2, 'none'], ['atk', 1, 3, 'none']]);
+      await settle();
+      assert.equal(askedCount(urls, u.attacks['2']), before + 2, '多目标同批攻击只响一次');
+      a.buffers.clear();
       a.handleBattleEvents([['atk', 1, 2, 'none']]);
       await settle();
-      assert.equal(askedCount(urls, u.attacks['2']), before + 1, '同一单位 160 ms 内只响一次');
-      // S3 结束 → ['skill', id, 0]
+      assert.equal(askedCount(urls, u.attacks['2']), before + 3, '下一批快速攻击不再受 160 ms 限制');
+      // S3 结束 → ['skill', 1, 0]
       clear(a);
       a.handleBattleEvents([['skill', 1, 0]]);
       a.handleBattleEvents([['atk', 1, 2, 'none']]);
       await settle();
-      assert.equal(askedCount(urls, u.attacks['2']), before + 1, '技能结束后又静音');
+      assert.equal(askedCount(urls, u.attacks['2']), before + 3, '技能结束后又静音');
     } finally { restore(); }
   });
 

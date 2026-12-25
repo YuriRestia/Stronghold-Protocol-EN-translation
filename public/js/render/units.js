@@ -121,13 +121,20 @@ export function enemyModelScaleY(rec) {
   return Number.isFinite(k) && k > 0.2 && k < 5 ? k : 1;
 }
 /**
+ * Expiration-specific death clips played when a unit leaves via `reason === 'expired'`
+ * [src: CN btl_pfb_tokens_0 token_10040_siege2_vlion; siege2_s_3[die] Die_2].
+ */
+export const EXPIRE_DIE_CLIPS = Object.freeze({ token_10040_siege2_vlion: 'Die_2' });
+
+/**
  * Seconds of the death clip of a manifest Spine entry (`anims.die`, else a 'Die' clip, as SpineActor.dieClip; its
  * `animations` duration), 0 when it has none — 131 of the 135 operator Back models (GitHub issue #25).
  */
-export function dieClipDur(entry) {
+export function dieClipDur(entry, clip = null) {
   const durs = entry && entry.animations && typeof entry.animations === 'object' ? entry.animations : null;
   if (!durs) return 0;
-  const name = (entry.anims && typeof entry.anims.die === 'string' && entry.anims.die) || 'Die';
+  const fallback = (entry.anims && typeof entry.anims.die === 'string' && entry.anims.die) || 'Die';
+  const name = typeof clip === 'string' && Object.hasOwn(durs, clip) ? clip : fallback;
   const d = Object.hasOwn(durs, name) ? Number(durs[name]) : NaN;
   return Number.isFinite(d) && d > 0 ? d : 0;
 }
@@ -376,6 +383,21 @@ export function headTilesForUnit(o) {
  */
 export const AMMO_BAR = Object.freeze({ height: 0.85, minCell: 2 });
 export const WOLF_PIPS = Object.freeze({ size: 0.1, min: 5, max: 9, gap: 2, pad: 1.5, dim: 0.25 });
+// Typhon Mod V <Sign> 2x4 pips at bottom-left of sprite: Fish's typhon-v/settings.json + ring-only spend (user OK 2026-12-15)
+export const SIGN_PIPS = Object.freeze({
+  cols: 2, rows: 4, refTilePx: 140,
+  pipSize: 10.5, colGap: 3, rowGap: 3,
+  fullColor: 0xe6f9ff, fullAlpha: 1,
+  emptyColor: 0x737880, emptyAlpha: 0.9,
+  outlineColor: 0x0d1014, outlineWidth: 2.2, outlineAlpha: 1,
+  backingColor: 0x0d1014, backingAlpha: 0.85, backingPadding: 3.5,
+  shadowOffsetY: 2, shadowAlpha: 0.45,
+  lockedXColor: 0xffffff, lockedXAlpha: 0.35, lockedXRatio: 0.42,
+  ringColor: 0xffffff, ringDuration: 0.42, ringMaxScale: 2.15, ringLineWidth: 2.2, ringAlpha: 0.9,
+  gainDuration: 0.24, gainStagger: 0.035,
+  dxTiles: (-140 * 0.72 * 0.35 - 13) / 140,
+  dyTiles: (-140 * 0.08 + 50) / 140,
+});
 
 /**
  * Enemy modes drawn with another clip set of the same skeleton (the `form` of a sim fx — shared/protocol.js fxForm —
@@ -506,6 +528,20 @@ export const oblvnsStartForm = (info, skillIndex) =>
 const VVANA = 'char_4098_vvana';
 /** (fork) 予愿安洁莉娜: her S3's blocked attack is its Combat clip (spine.js MELEE_TWIN, UnitView agent). */
 const AGLNA2 = 'char_1015_aglna2';
+
+/**
+ * (fork, 2026-12-13) A 回环射手's disc in hand (跃跃 Caper, 娜仁图亚 Narantuya, 水灯心 Brigid and their outfits): the client's loopshooter trait
+ * BoomberangTrait wears the model's skin key `_skinKey` "Bullet" while the thrower holds its projectile and the key
+ * "Default" from its first projectile of an attack until every one has come back — DoSetData and OnAttackCastStart wear
+ * "Bullet", OnCreateProjectile "Default" when it is the attack's first, _OnProjectileComeBack "Bullet" once all are back
+ * [src: CN GameAssembly.dll BoomberangTrait.DoSetData RVA 0x1012AC0, OnAttackCastStart RVA 0x1012DC0, OnCreateProjectile
+ * RVA 0x1012F30, _OnProjectileComeBack RVA 0x10132E0; CN charpack/char_4100_caper.ab, char_4138_narant.ab,
+ * char_4177_brigid.ab Trait `_skinKey`]. Their prefabs' SpineAnimator `_spineSkins` map "Bullet" to the skeleton's skin
+ * "Bullet" (the disc's attachment) and "Default" to none [src: CN chararts / skinpack of the three, DefaultSkin and every
+ * outfit]. SpineActor.wearSkins wears them.
+ */
+const DISC_HOME = Object.freeze(['Bullet']);
+const DISC_OUT = Object.freeze([]);
 const VVANA_S1 = Object.freeze({ begin: null, loop: 'Attack', end: null, idle: null, via: 'attack', keepAttack: true });
 const VVANA_STANCE = Object.freeze({ change: null, roles: Object.freeze({ idle: 'Skill_1_Idle' }) });
 const VVANA_STRIKE = Object.freeze({ begin: null, loop: 'Skill_1_Attack', end: null });
@@ -859,6 +895,9 @@ export class UnitView {
     // 予愿安洁莉娜 likewise: her S3's Combat ability (Skill_3_Combat) on the enemy she blocks, her mode's attack otherwise
     this.agent = sub === 'agent' || (!this.isEnemy && (info?.spine === AGLNA2 || info?.diy?.charId === AGLNA2));
     this.shot = this.fortress || this.lord || this.agent ? 'ranged' : null;
+    // a 回环射手 holds its disc while it is home (DISC_HOME): the discs out from its attacks, until each is caught
+    this.loopshooter = sub === 'loopshooter';
+    this.discsOut = 0;
     // the official's own model quirks (enemies.json, read from its battle prefabs — tools/local-extract/enemy_model_offsets.py,
     // PR #211): a vertical stretch (its Graphic scale's sy / sx, the two 帝国炮火先兆者 at 1.263) and a mirrored X scale
     // (the Graphic's sx is negative, so the official draws the authored model flipped: 木制瑞印)
@@ -900,6 +939,7 @@ export class UnitView {
     this.sp = 0; this.spMax = 0;
     this.ammo = null;             // [rounds left, rounds in the magazine] while an ammo skill runs (sync; b.snap `ammo`)
     this.wolves = null;           // [狼影 left, the talent's maximum] of a 狼群 (sync; b.snap `wolves`)
+    this.sign = null;             // [Sign left, max Sign] of Typhon Mod V (sync; b.snap `sign`)
     this.fever = null;            // [fill, active] of the Ave Mujica Fever gauge (sync; b.snap `fever`)
     this._feverHud = null;        // the gauge's note glyphs (_updateFever)
     this.coins = null;            // [balance, cap] of 琳琅诗怀雅's skill purse, including zero
@@ -911,6 +951,7 @@ export class UnitView {
     this.barrier = 0;             // the 屏障 HP it holds (sync; b.snap `sh`): drawn over its HP bar
     this.motes = null;            // 魔王's orbiting 「微尘」: { n, wide } | null (sync; b.snap `motes`, render/motes.js)
     this.moteRing = null;
+    this.tiles = null;            // (fork) [[row, col, n]…] the stacks its ability keeps on tiles (sync; b.snap `tiles`: 圣聆初雪's 积雪)
     this.officialMotes = false;   // (fork) the official layer draws the motes (render/vfx/motefx.js): no sprite ring then
     this.layers = 0;              // hit-negating 护盾 layers (sync; b.snap `layers`: the official layer effect, vfx/talentfx.js)
     this.charges = null;          // [stored, maximum] of a charge skill (sync; b.snap `charges`: vfx/skillfx.js)
@@ -929,6 +970,7 @@ export class UnitView {
     this.el = null; this.elFill = 0; this.elUntil = 0; this.elDur = 0;   // shown element gauge (sync)
     this._elBar = null;           // the element gauge under the feet (_updateElementGauge), built on first use
     this._wolfPips = null;        // { root, back[], lit[] } diamonds of the 狼影 row, built on first use
+    this._signPips = null;        // { root, gfx, ... } 2x4 Sign pips of Typhon Mod V (_updateSignPips), built on first use
     this.ammoCuts = [];           // the thin separators between the ammo bar's cells (_updateAmmoCuts)
     this._downRing = null;        // { disc, track, arc, text } sprites (text: the shared label, textures.js downLabel), built on first use
     this._chargeMark = null;      // (fork) { disc, ring, text } of the stored-charges mark over the head (CHARGE_MARK), built on first use
@@ -1210,6 +1252,7 @@ export class UnitView {
       // no fallback diamond in between; a deploy clip it was playing goes on on the new model (an operator facing UP
       // redeployed: its Back model takes over from the Front model it lay down with)
       const swap = !!this.actor;
+      const instantSwap = swap || this._seekPose != null || this._seekHint != null || this._seekPhase != null || !!this.ctx.isFrozen?.();
       const deployed = swap && this.alive ? this.actor.deployElapsed() : this._pendingDeployElapsed;
       this._pendingDeployElapsed = null;
       if (swap) this._dropActor();
@@ -1218,8 +1261,12 @@ export class UnitView {
       this.baseTint = (!entry.local && ALIAS_TINT[id]) || 0xffffff;   // the web alias of a local-only model
       this.body.addChild(this.actor.spine);
       this.spineReady = true;
-      this.swapT = swap ? 1 : 0;
-      this.actor.spine.alpha = swap ? 1 : 0;
+      this.swapT = instantSwap ? 1 : 0;
+      this.actor.spine.alpha = instantSwap ? 1 : 0;
+      if (instantSwap) {
+        this.fallback.alpha = 0;
+        this.fallback.visible = false;
+      }
       // measure the clips it can play now (sampled over the next frames, render/app.js stepClipBounds): the crossfade
       // guard's bounds (spine.js _mixGuard)
       try { this.actor.clipBounds([...this._clipNames().keys()]); } catch { /* unmeasured: no guard for those clips */ }
@@ -1229,9 +1276,10 @@ export class UnitView {
       const f = this._formSpec() || (this.alive ? null : this._dieForm);
       if (f) this.actor.setForm(f.roles);
       this._castRoles(true);
+      this._wearDisc();
       // replay current state (a dead model resumes its Die clip where it would be — a knocked-down one holds its end)
       if (!this.alive) {
-        const d = this.actor.die();
+        const d = this.actor.die(this._dieClip ?? null);
         const at = Math.min(d, this.dieT * (this.ctx.animRate?.() || 1));
         if (at > 0) this.actor.update(at);
       } else {
@@ -1245,11 +1293,29 @@ export class UnitView {
           const d = this._skillFaceDur(false) + this._skillFaceDur(true);
           if (d > 0) this._faceHold = Math.max(this._faceHold, d);
         }
-        this.actor.setBase(this._baseFromAnim());
-        if (deployed != null) { this.actor.deploy(); if (deployed > 0) this.actor.update(deployed); }
+        if (this._seekPose && deployed == null) {
+          this.actor.applyPose(this._seekPose);
+          this._seekPose = null;
+          this._seekHint = null;
+          this._seekPhase = null;
+          this._seekBase = null;
+        } else if (this._seekHint && deployed == null) {
+          this.actor.poseForTime(this._seekHint);
+          this._seekHint = null;
+          this._seekPhase = null;
+          this._seekBase = null;
+        } else if (this._seekPhase != null && deployed == null) {
+          this.actor.resetForSeek(this._seekPhase, this._seekBase || this._baseFromAnim());
+          this._seekPhase = null;
+          this._seekBase = null;
+        } else {
+          this.actor.setBase(this._baseFromAnim());
+          if (deployed != null) { this.actor.deploy(); if (deployed > 0) this.actor.update(deployed); }
+        }
         // a stealth-driven form (STEALTH_FORMS): the pose of the clip set in force now, even under a frozen stun
         if (STEALTH_FORMS[id]) this.actor.syncFormPose();
       }
+      if (instantSwap && this.ctx.isFrozen?.()) this.ctx.onSeekSpineReady?.();
     }, () => {
       if (req === this._spineReq) { this._spineBusy = false; this._stuckAt = 0; }
       this._releaseEntry(entry);
@@ -1449,9 +1515,10 @@ export class UnitView {
     if (hp < this.hp - 0.5 && this.isBoss) this.shake = 0.25;
     this.hp = hp;
     this.sp = s.sp; this.spMax = s.spMax;
-    this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
+    this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.sign = s.sign || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
     this.fever = s.fever || null;   // [fill 0..1, active] — the Ave Mujica Fever gauge (b.snap `fever`, 丰川祥子)
     this.motes = s.motes && s.motes.n > 0 ? s.motes : null;
+    this.tiles = s.tiles || null;   // (fork) [[row, col, n]…] its ability's tile stacks (b.snap `tiles`, render/vfx/tilefx.js)
     this.coins = s.coins || null;
     this.st = s.st || null;
     this.barrier = s.sh > 0 ? s.sh : 0;
@@ -1769,6 +1836,32 @@ export class UnitView {
       this.actor.castStrike?.(this._takeStrike(now) || this._stanceStrike());
       this.actor.attack(this.atkInterval, once); // game seconds: the actor's clock runs in game time
     }
+    // a 回环射手's throw: the disc leaves her hand with the shot (DISC_HOME)
+    if (kind === 'boomerang') this.boomerangThrown();
+  }
+
+  /**
+   * (fork, 2026-12-13) A 回环射手 threw a disc: her 'boomerang' attack, or a follow-up shot of it that comes back
+   * (render/vfx/wiring.js: 跃跃 S2's second disc `projectile_chr_caper_s2_1`). She wears DISC_OUT until each is caught.
+   */
+  boomerangThrown() {
+    this.discsOut++;
+    this._wearDisc();
+  }
+
+  /**
+   * (fork, 2026-12-13) A 回环射手's disc back in her hand: the drawn boomerang reached her (render/fx/projectiles.js
+   * `_catch`, render/vfx/wiring.js the flight's way back). Once none is out she wears DISC_HOME again. A throw whose way
+   * back is not drawn (a plugin's shot) comes home with her next attack's wind-up, as the client's OnAttackCastStart.
+   */
+  boomerangCaught() {
+    if (this.discsOut > 0) this.discsOut--;
+    if (!this.discsOut) this._wearDisc();
+  }
+
+  /** (fork) A 回环射手's model wears DISC_HOME while no disc is out, DISC_OUT otherwise; other units: nothing. */
+  _wearDisc() {
+    if (this.loopshooter && this.actor && typeof this.actor.wearSkins === 'function') this.actor.wearSkins(this.discsOut > 0 ? DISC_OUT : DISC_HOME);
   }
 
   /**
@@ -1882,7 +1975,11 @@ export class UnitView {
     this.actor.castStrike?.(this._strikeClip(castSlot) || this._stanceStrike());
     const ok = this.actor.windUp(clampAtkInterval(interval), lead, !!PROJ[kind]?.once);
     if (!ok) this.actor.castStrike?.(null);
-    else this._faceAttack(target);
+    else {
+      this._faceAttack(target);
+      // the client's BoomberangTrait.OnAttackCastStart: the attack's cast starts with the disc in hand (DISC_HOME)
+      if (kind === 'boomerang' && this.discsOut) { this.discsOut = 0; this._wearDisc(); }
+    }
     return ok;
   }
 
@@ -2092,14 +2189,18 @@ export class UnitView {
    * (`_dieForm`: a 傀儡师's 替身, which the sim resets right after the 'die' event) gives that model — and any built while
    * it lies down — its death clip, until it stands up again.
    */
-  die(instant = false) {
+  die(instant = false, reason = null) {
     if (!this.alive) return;
     this._pendingDeployElapsed = null;
     this.alive = false;
     this._modelDirty = true;
     this._dieForm = this._formSpec();
-    let d = this.actor ? this.actor.die() : 0;
-    if (this.actor && !d) d = this._fallDur();
+    const clip = reason === 'expired'
+      ? (EXPIRE_DIE_CLIPS[this.info?.defId] || EXPIRE_DIE_CLIPS[this.info?.spine] || null)
+      : null;
+    this._dieClip = clip;
+    let d = this.actor ? this.actor.die(clip) : 0;
+    if (this.actor && !d) d = this._fallDur(clip);
     const rate = this.ctx.animRate?.() || 1;
     this.dieT = 0;
     this.dying = clamp(d / rate, 0.35, DIE_CLIP_MAX) + DIE_FADE_TAIL;
@@ -2117,10 +2218,10 @@ export class UnitView {
   }
 
   /** Seconds of the fall of the model the unit wants now (its manifest entry's Die clip), 0 without one. */
-  _fallDur() {
+  _fallDur(clip = this._dieClip ?? null) {
     const a = this.ctx.assets;
     const id = this._modelId();
-    return a && typeof a.spineEntry === 'function' && id ? dieClipDur(a.spineEntry(id, { back: this._wantsBack() })) : 0;
+    return a && typeof a.spineEntry === 'function' && id ? dieClipDur(a.spineEntry(id, { back: this._wantsBack() }), clip) : 0;
   }
 
   /** Standing again (a redeploy, a revive): an operator facing UP gets its Back model back (this frame's update). */
@@ -2130,12 +2231,122 @@ export class UnitView {
     // a model built while it lay in a form's death pose (_dieForm) stands up on the unit's own clips
     if (this._dieForm && this.actor && !this._formSpec()) this.actor.setForm(null);
     this._dieForm = null;
+    this._dieClip = null;
     this.dying = 0; this.remove = false; this.alpha = 1;
     this.deadBodyOff = false;
     this.down = null;
     this.liftedOnce = false; // a redeployment rises like a first deployment (TAKEOFF `born`)
     this.hp = this.maxHp; this.ghostHp = this.hp;
     if (this.actor) this.actor.revive();
+    // a redeployed 回环射手 holds her disc again (the trait's DoSetData; her discs out were lost with her)
+    this.discsOut = 0;
+    this._wearDisc();
+  }
+
+  /**
+   * (dev seek/rewind) Reset transient view state and phase-lock the Spine loop before replaying a rewind preroll.
+   */
+  resetForSeek(phaseSec = 0, initialBase = 'idle') {
+    this.alive = true;
+    this.down = null;
+    this.slide = null;
+    this.dying = 0;
+    this.dieT = 0;
+    this.dieDur = 0;
+    this.deadBodyOff = false;
+    this.remove = false;
+    this.alpha = 1;
+    this.fadeIn = 1;
+    this.lunge = 0;
+    this.flash = 0;
+    this.follow = null;
+    this.gx = 0;
+    this.gy = 0;
+    this.flags = 0;
+    this.dimmed = false;
+    this._faceHold = 0;
+    this._strikeHeld = 0;
+    this._lastAttackAt = -Infinity;
+    this.form = null;
+    if (this.info) this.info.form = null;
+    this._dieForm = null;
+    this._dieClip = null;
+    this._manifoldCombat = false;
+    this.baseTint = 0xffffff;
+    if (this.actor) {
+      this._seekPose = null;
+      this._seekHint = null;
+      this._seekPhase = null;
+      this._seekBase = null;
+      this.actor.resetForSeek?.(phaseSec, initialBase);
+    } else {
+      this._seekPose = null;
+      this._seekHint = null;
+      this._seekPhase = phaseSec;
+      this._seekBase = initialBase;
+    }
+  }
+
+  /** (dev seek/rewind) Capture current Spine + orientation pose for zero-reset rewind restoration. */
+  capturePose() {
+    return {
+      actor: this.actor?.capturePose?.() || null,
+      dir: this.dir,
+      facing: this.facing,
+      visFacing: this.visFacing,
+      form: this.form || null,
+      alive: this.alive,
+      dieT: this.dieT,
+    };
+  }
+
+  /** (dev seek/rewind) Restore a previously captured Spine + orientation pose. */
+  applyPose(pose) {
+    if (!pose) return false;
+    const nextForm = pose.form || null;
+    if (nextForm !== (this.form || null)) {
+      this.form = nextForm;
+      if (this.info) this.info.form = nextForm;
+      const f = this._formSpec();
+      this.actor?.setForm?.(f ? f.roles : null);
+    }
+    if (Number.isFinite(pose.facing)) this.facing = pose.facing;
+    if (Number.isFinite(pose.visFacing)) this.visFacing = pose.visFacing;
+    if (Number.isFinite(pose.dieT)) this.dieT = pose.dieT;
+    if (pose.dir && pose.dir !== this.dir && !this.isEnemy) this.setDir(pose.dir);
+    this._seekHint = null;
+    this._seekPhase = null;
+    if (pose.actor) {
+      if (this.actor) {
+        this._seekPose = null;
+        this.actor.applyPose?.(pose.actor);
+      } else {
+        this._seekPose = pose.actor;
+      }
+    }
+    return true;
+  }
+
+  /** (dev seek/rewind) Apply reconstructed clip/phase hints for unplayed pre-baked ticks. */
+  poseForSeek(hint) {
+    if (!hint) return false;
+    const nextForm = hint.form || null;
+    if (nextForm !== (this.form || null)) {
+      this.form = nextForm;
+      if (this.info) this.info.form = nextForm;
+      const f = this._formSpec();
+      this.actor?.setForm?.(f ? f.roles : null);
+    }
+    this._seekPose = null;
+    if (this.actor) {
+      this._seekHint = null;
+      this._seekPhase = null;
+      this.actor.poseForTime?.(hint);
+    } else {
+      this._seekHint = hint;
+      this._seekPhase = Math.max(0, (Number(hint.gt) || 0) - (Number(hint.spawnTime) || 0));
+    }
+    return true;
   }
 
   /**
@@ -2260,6 +2471,12 @@ export class UnitView {
     this.root.position.set(bx, by);
     this.root.alpha = alpha;
     this.root.zIndex = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, this._planeDepth());
+    const spineGpuRec = this.actor?.spine?.__gpu;
+    if (spineGpuRec) {
+      spineGpuRec.depthZ = (this.ctx.unitDepthZ && this.info?.inPen && this.lift <= 0)
+        ? this.ctx.unitDepthZ(this.x + this.gx, this.y + this.gy, this.z + this.hover, this._planeDepth())
+        : null;
+    }
     // off-screen: nothing to animate or draw (bounds / hit-testing still follow `screen`)
     if (this._cull(bx, by, s, dt)) return;
     const flip = this.modelFlip();
@@ -2492,6 +2709,7 @@ export class UnitView {
     let rowsTop = cy + bh / 2 + (showSp ? spH + 1.5 : 0);
     rowsTop += this._updateAmmoCount(showSp && !!ammo && this.ctx.settings?.ammoEnergyCount === true, x0 + bw / 2, rowsTop, s);
     const wolfH = this._updateWolfPips(showBars && !this.isEnemy && !!this.wolves, x0, rowsTop, s);
+    this._updateSignPips(showBars && !this.isEnemy && !!this.sign, this.screen.x, this.screen.y, s, dt);
     this._updateFever(showBars && !this.isEnemy && !!this.fever, x0 + bw + 2, cy - bh / 2, s, t);
     const coinH = this._updateCoins(showBars && !this.isEnemy && !!this.coins, x0, rowsTop + wolfH, s);
     this._updateEnergy(showBars && !this.isEnemy && !!this.energy && this.ctx.settings?.ammoEnergyCount === true, x0, rowsTop + wolfH + coinH, s);
@@ -2607,6 +2825,141 @@ export class UnitView {
     }
     r.root.visible = true;
     return d + 2 + WOLF_PIPS.pad;
+  }
+
+  /**
+   * Typhon Mod V `<Sign>` 2x4 pips at the bottom-left of her sprite (b.snap `sign`, [left, max]).
+   * Fills bottom-left to top-right; unused slots show a locked X; spending turns the pip grey with an expanding white ring.
+   */
+  _updateSignPips(show, feetX, feetY, s, dt) {
+    let r = this._signPips;
+    if (!show) {
+      if (r) {
+        r.root.visible = false;
+        r.prevLeft = null;
+        r.prevMax = null;
+        r.rings.fill(-1);
+        r.gains.fill(-Infinity);
+        r.lastKey = '';
+      }
+      return;
+    }
+    const P = this.P;
+    const [left, max] = this.sign;
+    const total = SIGN_PIPS.cols * SIGN_PIPS.rows;
+    if (!r) {
+      const root = new P.Container();
+      const gfx = new P.Graphics();
+      root.addChild(gfx);
+      this.hud.addChild(root);
+      r = this._signPips = {
+        root, gfx,
+        prevLeft: null, prevMax: null,
+        rings: new Array(total).fill(-1),
+        gains: new Array(total).fill(-Infinity),
+        lastKey: '',
+      };
+    }
+
+    if (r.prevLeft === null) {
+      for (let i = 0; i < Math.min(left, total); i++) r.gains[i] = -i * SIGN_PIPS.gainStagger;
+    } else if (left < r.prevLeft) {
+      for (let i = Math.max(0, left); i < Math.min(r.prevLeft, total); i++) {
+        r.rings[i] = 0;
+        r.gains[i] = -Infinity;
+      }
+    } else if (left > r.prevLeft) {
+      for (let i = Math.max(0, r.prevLeft); i < Math.min(left, total); i++) {
+        r.gains[i] = -(i - r.prevLeft) * SIGN_PIPS.gainStagger;
+        r.rings[i] = -1;
+      }
+    }
+    r.prevLeft = left;
+    r.prevMax = max;
+
+    const stepDt = Math.max(0, dt || 0);
+    let animActive = false;
+    for (let i = 0; i < total; i++) {
+      if (r.rings[i] >= 0) {
+        r.rings[i] += stepDt;
+        if (r.rings[i] >= SIGN_PIPS.ringDuration) r.rings[i] = -1;
+        else animActive = true;
+      }
+      if (r.gains[i] > -Infinity) {
+        r.gains[i] += stepDt;
+        if (r.gains[i] >= SIGN_PIPS.gainDuration) r.gains[i] = -Infinity;
+        else animActive = true;
+      }
+    }
+
+    r.root.position.set(feetX + SIGN_PIPS.dxTiles * s, feetY + SIGN_PIPS.dyTiles * s);
+    r.root.visible = true;
+
+    const key = `${left}:${max}:${Math.round(s * 2)}`;
+    if (!animActive && key === r.lastKey) return;
+    r.lastKey = key;
+
+    const sc = s / SIGN_PIPS.refTilePx;
+    const pipD = SIGN_PIPS.pipSize * sc;
+    const pipR = pipD / 2;
+    const cg = SIGN_PIPS.colGap * sc;
+    const rg = SIGN_PIPS.rowGap * sc;
+    const gridW = SIGN_PIPS.cols * pipD + (SIGN_PIPS.cols - 1) * cg;
+    const gridH = SIGN_PIPS.rows * pipD + (SIGN_PIPS.rows - 1) * rg;
+    const ox = -gridW / 2 + pipR;
+    const oy = -gridH / 2 + pipR;
+    const backR = pipR + SIGN_PIPS.backingPadding * sc;
+
+    const coords = new Array(total);
+    for (let i = 0; i < total; i++) {
+      const col = i % SIGN_PIPS.cols;
+      const row = (SIGN_PIPS.rows - 1) - Math.floor(i / SIGN_PIPS.cols);
+      coords[i] = [ox + col * (pipD + cg), oy + row * (pipD + rg)];
+    }
+
+    const g = r.gfx;
+    g.clear();
+    g.lineStyle(0);
+    g.beginFill(0x000000, SIGN_PIPS.shadowAlpha);
+    for (let i = 0; i < total; i++) g.drawCircle(coords[i][0], coords[i][1] + SIGN_PIPS.shadowOffsetY * sc, backR);
+    g.endFill();
+
+    g.beginFill(SIGN_PIPS.backingColor, SIGN_PIPS.backingAlpha);
+    for (let i = 0; i < total; i++) g.drawCircle(coords[i][0], coords[i][1], backR);
+    g.endFill();
+
+    for (let i = 0; i < total; i++) {
+      const [cx, cy] = coords[i];
+      const isUnused = i >= max;
+      const isFull = !isUnused && i < left;
+      let popScale = 1;
+      if (isFull && r.gains[i] >= 0) {
+        const p = clamp(r.gains[i] / SIGN_PIPS.gainDuration, 0, 1);
+        const ep = 1 - (1 - p) * (1 - p);
+        popScale = p < 0.5 ? 0.55 + (1.25 - 0.55) * (ep * 2) : 1.25 + (1 - 1.25) * ((ep - 0.5) * 2);
+      }
+      g.lineStyle(SIGN_PIPS.outlineWidth * sc, SIGN_PIPS.outlineColor, SIGN_PIPS.outlineAlpha);
+      g.beginFill(isFull ? SIGN_PIPS.fullColor : SIGN_PIPS.emptyColor, isFull ? SIGN_PIPS.fullAlpha : SIGN_PIPS.emptyAlpha);
+      g.drawCircle(cx, cy, pipR * popScale);
+      g.endFill();
+
+      if (isUnused) {
+        const xr = pipR * SIGN_PIPS.lockedXRatio;
+        g.lineStyle(Math.max(1, 1.3 * sc), SIGN_PIPS.lockedXColor, SIGN_PIPS.lockedXAlpha);
+        g.moveTo(cx - xr, cy - xr);
+        g.lineTo(cx + xr, cy + xr);
+        g.moveTo(cx + xr, cy - xr);
+        g.lineTo(cx - xr, cy + xr);
+      }
+
+      if (r.rings[i] >= 0) {
+        const p = clamp(r.rings[i] / SIGN_PIPS.ringDuration, 0, 1);
+        const ep = 1 - (1 - p) * (1 - p);
+        const ringR = pipR * (1 + ep * (SIGN_PIPS.ringMaxScale - 1));
+        g.lineStyle(Math.max(1, SIGN_PIPS.ringLineWidth * sc * (1 - ep * 0.5)), SIGN_PIPS.ringColor, (1 - ep) * SIGN_PIPS.ringAlpha);
+        g.drawCircle(cx, cy, ringR);
+      }
+    }
   }
 
   /**
@@ -3183,6 +3536,18 @@ export function unitDepthKey(cam, x, y, lift = 0, plane = PLANE_DEPTH.ally) {
   const edge = Math.floor(y - 0.5) + 0.5;   // the back edge of the row in front of it
   if (y - edge > 0.06) k = Math.min(k, -cam.depthOf(x, edge + 0.06, 0) * 100); else k = -d * 100;
   return k + (lift > 0 ? 40 : 0) + x * 0.001;
+}
+
+/**
+ * NDC Z depth [-1, 1] of a unit's billboard plane in the shared boardViewProj(cam, W, H, near, far) depth buffer.
+ * Matches boardViewProj row 2 / row 3 so GPU-skinned Spine units depth-test against static 3D board geometry.
+ */
+export function unitPlaneNdcZ(cam, x, y, z = 0, plane = PLANE_DEPTH.ally, near = 0.5, far = null) {
+  const f = Number.isFinite(far) ? far : (cam.dist + 60);
+  const d = Math.max(near + 1e-4, cam.depthOf(x, y, z) + plane);
+  const A = (f + near) / (f - near);
+  const B = (-2 * f * near) / (f - near);
+  return A + B / d;
 }
 
 function mixTint(a, b, k) {

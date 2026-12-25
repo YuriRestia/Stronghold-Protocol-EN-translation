@@ -12,6 +12,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SERVER_DIR = path.resolve(HERE, '..');
 const MATCH_DIR = path.join(SERVER_DIR, 'match');
 const ROOT_MODULE = path.join(MATCH_DIR, 'botWorkerEnv.js');
+const REPLAY_ROOT_MODULE = path.join(MATCH_DIR, 'replayMatchEnv.js');
 
 // Top-level statements start in the first column, and comments here never do. Stripping comments first is not safe: a glob such
 // as `a/*` inside a line comment would open a "block comment" that swallows real imports.
@@ -51,4 +52,14 @@ export function botModuleFiles(root = ROOT_MODULE, { serverDir = SERVER_DIR } = 
   };
   walk(root, null);
   return out;
+}
+
+/**
+ * The server/match files the browser replay Worker reaches (`server/match/replayMatchEnv.js` and its imports).
+ * @param {string} [root]
+ * @param {{ serverDir?: string }} [opts]
+ * @returns {Map<string, string>}
+ */
+export function replayModuleFiles(root = REPLAY_ROOT_MODULE, opts = {}) {
+  return botModuleFiles(root, opts);
 }

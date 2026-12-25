@@ -37,7 +37,12 @@ server/sim/
   snapshot.js      wire format (UnitInfo, snapshot tuples, flags, anim codes)
   rehearsal.js     shared AI-layout scoring (DESIGN §14): fewest counted leaks, then most leader damage, then kills,
                    then the earlier candidate (a boss field: leader damage less a leak's cost first, no early stop —
-                   §37.61); the same early stop and tick cap on both sides
+                   §37.61); the same early stop and tick cap on both sides; optional orders (`limits.order`:
+                   'losses', and the PRTS role orders 'anchor', 'hyper', 'boss', REHEARSAL_ORDERS) rank by their
+                   own keys, and only an order ranking leaks first stops a candidate early; those orders rank own
+                   losses by `lost` (`operatorsLost`: the player's operators still down at the end — `removeReason`
+                   'killed' and not `alive`, read off the battle or a pooled outcome's `down` / `active` — less the
+                   caller's `limits.lossExempt`), not by `perPlayer.deaths`; the default order never reads it
   simdata.js       data access + normalisation (data/*.json, research fallback)
   content/index.js installContent / setupUnitKit / registerAllMeta
   content/enemies/ helpers.js, archetypes.js, one kit file per special type + leaders.js (content/enemies.js builds KITS)
@@ -1733,6 +1738,10 @@ Unknown subprofessions fall back to the profession default (test `professions.te
   `wolfView` (伺夜's 狼群: `mem.shadows` of `mem.wolfCapacity`), `negView` (`unit.negFill()`, set by 斩业星熊's T1 业火: the 我执 pool as a
   share of its cap) and `moteView` (`unit.moteRing()`, set by 魔王's T1 过往尘埃: the 「微尘」 still circling her and whether S2's
   旋转半径扩大 is up — `render/motes.js` draws that many sprites of her model's own `C_Eff_Moire_B` region, §client);
+  (fork, 2026-12-13) `tiles: [[id, [[row, col, n], …]]]` (only when non-empty; display only, golden canon excluded) =
+  `tileStackView` (`unit.tileStacks()`, a Map tile key → stacks, set by 圣聆初雪's T1 无垠的雪景: the 积雪 layers of each
+  snowed tile, at most `TILE_STACK_MAX` rows) — `render/vfx/tilefx.js` plays each tile's official ground effect (DESIGN §9
+  "Official battle effects", Tile effects);
   UnitInfo `ammoSkill` marks an ally whose skill is an ammo magazine (DESIGN §8.2).
   `layers: [[id, n]]` and `charges: [[id, stored, max]]` (each only when non-empty; display only, 0.3.0 round 46) =
   `snapshot.js` `layerView` (the sum of a unit's buffs' `shieldHits`: 泥岩's 护盾 layers) and `chargeView` (an ally skill

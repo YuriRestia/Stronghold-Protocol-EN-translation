@@ -33,6 +33,7 @@ export class PlayerRound {
     if (r > 1) this.shop.upgradePrice = Math.max(0, this.shop.upgradePrice - 1);
     // onIncome handlers may rewrite ev.income / ev.pending (e.g. 老鲤 withholds R1–R2 income until R3)
     const ev = { round: r, income: this.gd.income(r), pending: this.pendingFunds };
+    const baseIncome = ev.income;
     this.pendingFunds = 0;
     this.m.dispatch(this, 'onIncome', ev);
     const nonNeg = (v) => (Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0);
@@ -51,7 +52,7 @@ export class PlayerRound {
     if (r === 1 && this.m.lobbyRules?.itemBoosterPack && this.gd.item(ITEM_BOOSTER.itemId)) this.stow(this.newPiece('item', ITEM_BOOSTER.itemId), { allowTemp: true });
     // (not on round 1: the hammer has just arrived — Fish 2026-10-16, starting on 3 Funds was too harsh)
     const cursed = junk >= 2 && r > 1 && [...this.hand, ...this.temp].some((p) => p && p.kind === 'item' && p.id === CC.junk.itemId) ? CC.junk.incomeLoss : 0;
-    this.addFunds(Math.max(0, nonNeg(ev.income) - cursed) + nonNeg(ev.pending) + extra, { reason: 'income' });
+    this.creditRoundFunds(Math.max(0, nonNeg(ev.income) - cursed), nonNeg(baseIncome), nonNeg(ev.pending), extra);
     // temp is NOT wiped here: the last prep's deadline resolved what the player could act on (endPrep); what overflowed
     // after it (battle-result grants, SETTLE merges, returned equipment) is shown and usable in this prep (tempDue).
     // Queued reward offers (a promotion's pick, a strategy's special refresh, an item offer) are kept until picked —
@@ -64,6 +65,23 @@ export class PlayerRound {
     this.shop.frozen = false;
     for (const s of this.shop.slots) if (s) s.frozen = false;
     this.recompute();
+  }
+
+  /**
+   * The round start's Funds, credited in parts so each carries its source as the `reason` label (read only by the match
+   * record's detail mode, records.js): the sum, the stats and the funds are those of a single credit.
+   * @param {number} income the income after the onIncome effects and the Junk loss
+   * @param {number} baseIncome the round's income before the onIncome effects
+   * @param {number} pending last round's pending Funds (battle coins, effects)
+   * @param {number} extra the extraFunds lobby rule
+   */
+  creditRoundFunds(income, baseIncome, pending, extra) {
+    const base = Math.min(income, baseIncome);
+    this.addFunds(base, { reason: 'income' });
+    // above the round's income: the strategy's onIncome effect (坎诺特's interest, 老鲤's withheld income)
+    this.addFunds(income - base, { reason: this.bandId ? `band:${this.bandId}` : 'income' });
+    this.addFunds(pending, { reason: 'pending' });
+    this.addFunds(extra, { reason: 'rule:extraFunds' });
   }
 
   /**

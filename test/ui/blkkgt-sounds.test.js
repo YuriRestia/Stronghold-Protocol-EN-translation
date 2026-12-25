@@ -18,9 +18,10 @@ const DEG = SFX.units.char_4116_blkkgt;
 const file = (u) => String(u).split('/').pop();
 
 /** An audio manager with a context, recording unit sounds (_play), bank sounds (_playBank) and held loops. */
-function manager(rolls = []) {
+function manager(rolls = [], opts = {}) {
+  const ctx = opts.ctx ?? { currentTime: 0 };
   const a = new AudioManager({ win: null, getManifest: () => manifest, random: () => rolls.shift() ?? 0 });
-  a.ctx = {};
+  a.ctx = ctx;
   a.played = [];
   a.banks = [];
   a.loops = [];
@@ -36,8 +37,11 @@ test('the manifest carries S3\'s and S1\'s official banks', () => {
   assert.equal(file(fx['blkkgtDash|#2'].loop), 'p_atk_blkswrdphyclp_s.mp3');
   assert.equal(file(fx['slash|#2'].url), 'p_imp_blkswrdphyc_s.mp3');
   assert.equal(file(fx['blkkgtPull|#2'].url), 'p_imp_blkswrdphycdrg_s.mp3');
-  // the finisher: EndAttack's swing as the attack starts (the skill's end: she reappears), its [end] hit at the strike
+  // the finisher: EndAttack's swing rings as she reappears (`skillOff`), before `finale` hits at 0.400 s
   assert.equal(file(DEG.skillOff[2].url), 'p_atk_blkswrdphycsl_s.mp3');
+  assert.equal(DEG.skillOff[2].after, undefined);
+  assert.equal(DEG.skillPools[2], 'battle.ON_SKILL_START.skchr_blkkgt_3');
+  assert.equal(SFX.pools[DEG.skillPools[2]].maxSoundAllowed, 0);
   assert.equal(file(fx['finale|#2'].url), 'p_imp_blkswrdphycsl_s.mp3');
   assert.equal(fx['finale|#2'].also, undefined);
   assert.equal(file(DEG.attackOn[0][0].url), 'p_atk_blkswrdphyc_d.mp3');
@@ -55,7 +59,7 @@ test('S3: the dash rings its ready swing and holds the loop; slashes, pulls and 
   for (const f of ['p_atk_blkswrdphycslrdy_s.mp3', 'p_imp_blkswrdphyc_s.mp3', 'p_imp_blkswrdphycdrg_s.mp3']) {
     assert.ok(names.includes(f), f);
   }
-  // the slashes end: EndAttack's swing rings as she reappears, and not its hit; the finisher's strike rings the hit only
+  // the slashes end: EndAttack's swing rings as she reappears (t = 0), and not its hit; the finisher's strike rings the hit only
   const n0 = a.banks.length;
   a.handleBattleEvents([['skill', 1, 1], ['skill', 1, 0]]);
   assert.deepEqual(a.banks.slice(n0).map((b) => b[0]), ['p_atk_blkswrdphycsl_s.mp3']);

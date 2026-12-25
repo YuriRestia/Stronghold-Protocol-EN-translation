@@ -1,0 +1,135 @@
+/* public/js/replay/theater.css — the live theater's own chrome on top of the real match screen (theater.html): a floating
+   control bar and floating panels placed by theaterApp.js (left / top in CSS px). Only their own boxes take clicks. */
+
+.th-float {
+  position: fixed; z-index: 400; box-sizing: border-box;
+  background: rgba(6, 9, 8, .93); border: 1px solid #3e4b45; color: #c3cbc7; font: 12px/1.35 sans-serif;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .45);
+}
+.th-float button, .th-float select, .th-modal button, .th-modal select, .th-modal input {
+  padding: 2px 6px; background: #141816; border: 1px solid #2f3a35; color: #f2f2f2; font: 12px sans-serif; cursor: pointer;
+}
+.th-float button:hover, .th-modal button:hover { border-color: #4ed8af; }
+.th-float button.on { background: #145443; border-color: #4ed8af; }
+.th-float button:disabled, .th-modal button:disabled { opacity: .45; cursor: default; }
+
+/* the control bar */
+.th-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: min(1100px, 96vw); padding: 3px 8px 3px 4px; }
+.th-group { display: inline-flex; align-items: center; gap: 3px; }
+.th-bar .th-seat small { color: #8fa39a; font-size: 10px; }
+.th-bar .th-seat.on small { color: #d9f5ea; }
+/* a seat's strategy (icon + short name) and PRTS role: seat buttons, the thoughts header, the form's seat table */
+.th-float .bandicon, .th-modal .bandicon { --bi: 16px; vertical-align: middle; }
+.th-head-seat .bandicon { --bi: 18px; }
+.th-tag-band { white-space: nowrap; }
+.th-role { font-size: 11px; color: #d9f5ea; }
+.th-role.is-hyper { color: #ff9f6b; }
+.th-role.is-anchor { color: #6bc4ff; }
+.th-role.is-support { color: #9be37a; }
+.th-head-seat { margin-left: 6px; font-size: 12px; color: #f2f2f2; }
+.th-band-pick { display: flex; align-items: center; gap: 4px; }
+.th-band-pick select { flex: 1; min-width: 0; }
+.th-seat-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.th-seat-table th { text-align: left; color: #6f7f78; font-weight: normal; }
+.th-seat-table td, .th-seat-table th { padding: 2px 4px; }
+.th-seat-table tr.is-on td { background: rgba(78, 216, 175, .12); }
+.th-bar .th-play { min-width: 52px; }
+.th-bar .th-status { color: #8fa39a; white-space: nowrap; font-size: 11px; }
+.th-bar .th-label { color: #e7c96b; font-size: 11px; }
+.th-bar .th-time { color: #c3cbc7; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.th-bar .th-seek { width: 140px; }
+.th-battle { padding-left: 6px; border-left: 1px solid #2f3a35; }
+.th-grip { cursor: move; color: #6f7f78; padding: 0 3px; user-select: none; touch-action: none; letter-spacing: -1px; }
+.th-menu-wrap { position: relative; }
+.th-menu {
+  position: absolute; z-index: 402; top: calc(100% + 4px); right: 0; min-width: 220px; display: flex; flex-direction: column; gap: 4px;
+  padding: 8px; background: #0b0f0d; border: 1px solid #3e4b45;
+}
+.th-menu button { text-align: left; }
+.th-menu hr { width: 100%; border: 0; border-top: 1px solid #1f2925; margin: 2px 0; }
+.th-menu-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.th-menu-keys { color: #6f7f78; font-size: 11px; }
+.th-unhide {
+  position: fixed; z-index: 400; top: 4px; left: 50%; transform: translateX(-50%); padding: 2px 8px; opacity: .6;
+  background: rgba(6, 9, 8, .9); border: 1px solid #3e4b45; color: #8fa39a; font: 11px sans-serif; cursor: pointer;
+}
+.th-unhide:hover { opacity: 1; }
+
+/* panels */
+.th-panel { width: 300px; }
+.th-panel.is-collapsed { width: auto; min-width: 140px; }
+.th-head {
+  display: flex; align-items: center; gap: 4px; padding: 3px 4px; border-bottom: 1px solid #1f2925;
+  cursor: move; user-select: none; touch-action: none;
+}
+.th-panel.is-collapsed .th-head { border-bottom: 0; }
+.th-head .th-title { font-size: 11px; letter-spacing: .08em; color: #4ed8af; text-transform: uppercase; font-weight: 600; white-space: nowrap; }
+.th-head .th-grow { flex: 1; }
+.th-head-ctl { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
+.th-head-ctl select { padding: 1px 2px; }
+.th-float .th-mini { padding: 0 5px; line-height: 16px; }
+.th-body { overflow: auto; padding: 4px 8px 8px; }
+.th-steps { margin: 2px 0 0; padding: 0; list-style: none; }
+.th-steps li { padding: 3px 4px; border-bottom: 1px solid #1f2925; cursor: pointer; }
+.th-steps li:hover { background: #141816; }
+.th-steps li.is-on { background: #145443; color: #f2f2f2; }
+.th-steps li.is-battle { color: #e7c96b; }
+.th-steps small { display: inline-block; min-width: 64px; color: #6f7f78; font-size: 10px; }
+.th-panel h4 { margin: 8px 0 3px; font-size: 11px; letter-spacing: .1em; color: #4ed8af; text-transform: uppercase; }
+.th-row { padding: 4px 0; border-bottom: 1px solid #1f2925; }
+.th-row.in-plan { border-left: 2px solid #4ed8af; padding-left: 4px; }
+.th-row b { color: #f2f2f2; font-weight: 600; }
+.th-slots { display: flex; flex-wrap: wrap; gap: 3px 8px; margin-top: 2px; }
+.th-slot { white-space: nowrap; }
+.th-slot i { font-style: normal; color: #e7c96b; }
+.th-slot.is-item { color: #9fc3e8; }
+.th-slot.is-sold { opacity: .5; }
+.th-slot.is-marked { white-space: normal; padding: 1px 3px; border: 1px solid #2f3a35; }
+.th-slot.is-buy { border-color: #4ed8af; background: rgba(20, 84, 67, .45); color: #f2f2f2; }
+.th-slot.is-aim { border-color: #e7c96b; background: rgba(90, 70, 20, .35); }
+.th-slot.is-snipe { border-style: dashed; }
+.th-tag { font-style: normal; font-size: 10px; padding: 0 3px; border-radius: 2px; background: #1f2925; color: #c3cbc7; white-space: nowrap; }
+.th-tag.is-buy { background: #145443; color: #d9f5ea; }
+.th-tag.is-aim { background: #5a4614; color: #f6e2b3; }
+.th-tag.is-bought { background: #263a5a; color: #cfe0ff; }
+.th-why { color: #6f7f78; font-size: 11px; }
+.th-plan { padding: 2px 0 4px; }
+.th-nr { color: #b08a6a; font-style: italic; }
+.th-empty { color: #6f7f78; }
+.th-kv { display: grid; grid-template-columns: 78px 1fr; gap: 2px 6px; margin: 2px 0; }
+.th-kv dt { color: #6f7f78; }
+.th-kv dd { margin: 0; }
+.th-traces { margin: 0; padding: 0; list-style: none; }
+.th-traces li { padding: 3px 0; border-bottom: 1px solid #1f2925; }
+.th-traces li.is-now { border-left: 2px solid #4ed8af; padding-left: 4px; }
+.th-panel textarea { width: 100%; min-height: 60px; box-sizing: border-box; background: #0d110f; color: #f2f2f2; border: 1px solid #2f3a35; font: 12px sans-serif; }
+.th-notes-list { margin: 6px 0 0; padding: 0; list-style: none; }
+.th-notes-list li { padding: 3px 0; border-bottom: 1px solid #1f2925; white-space: pre-wrap; }
+.th-notes-list small { color: #6f7f78; }
+
+.th-banner {
+  position: fixed; z-index: 401; left: 50%; top: 44px; transform: translateX(-50%); max-width: 60vw;
+  padding: 8px 12px; background: rgba(60, 38, 8, .95); border: 1px solid #c79a3a; color: #f6e2b3; font: 12px/1.4 sans-serif;
+}
+.th-banner button { margin-left: 8px; }
+.th-banner.th-errors { top: 92px; z-index: 402; background: rgba(70, 16, 12, .95); border-color: #d0604f; color: #ffd9d2; }
+.th-gives { display: block; color: #9fc3e8; white-space: normal; }
+.th-screen-failed {
+  position: fixed; z-index: 10; left: 50%; top: 45%; transform: translateX(-50%); padding: 12px 16px;
+  background: #0b0f0d; border: 1px solid #d0604f; color: #ffd9d2; font: 13px/1.4 sans-serif;
+}
+
+.th-backdrop { position: fixed; z-index: 450; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .72); }
+.th-modal {
+  width: min(720px, 94vw); max-height: 92vh; overflow: auto; padding: 14px 16px;
+  background: #0b0f0d; border: 1px solid #3e4b45; color: #c3cbc7; font: 13px/1.4 sans-serif;
+}
+.th-modal h2 { margin: 0 0 10px; font-size: 16px; color: #f2f2f2; }
+.th-modal h3 { margin: 12px 0 6px; font-size: 13px; color: #4ed8af; }
+.th-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.th-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.th-modal .th-hint { font-size: 12px; color: #8fa39a; }
+.th-modal .th-error { margin-top: 8px; color: #ff8a7a; }
+.th-modal .th-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.th-modal .th-go { background: #145443; border-color: #4ed8af; padding: 6px 14px; }
+.th-modal a { color: #4ed8af; }

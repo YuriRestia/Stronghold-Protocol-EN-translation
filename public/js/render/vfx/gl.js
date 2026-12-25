@@ -109,6 +109,7 @@ export class FxGL {
     if (this.parallel) this._depthBuild = this._startLink(DEPTH_VS, DEPTH_FS);
     else this._setDepthProg(this._link(DEPTH_VS, DEPTH_FS));
     this.hfVao = null; this.hfVbo = null; this.hfCount = 0;
+    this.sceneVao = null; this.sceneVbo = null; this.sceneIbo = null; this.sceneIdxCount = 0; this.sceneIdxType = 0;
   }
 
   _link(vs, fs) {
@@ -503,15 +504,41 @@ export class FxGL {
     this.hfCount = (tris.length / 3) | 0;
   }
 
-  /** Clear the depth buffer and write the board's heightfield into it (no colour). */
+  /** Indexed board-space opaque scene geometry (Float32 positions + Uint16/Uint32 indices) for the depth pre-pass. */
+  setSceneDepth(position, index) {
+    const gl = this.gl;
+    if (!position || !index || !index.length) {
+      this.sceneIdxCount = 0;
+      return;
+    }
+    if (!this.sceneVao) {
+      this.sceneVao = gl.createVertexArray();
+      this.sceneVbo = gl.createBuffer();
+      this.sceneIbo = gl.createBuffer();
+      gl.bindVertexArray(this.sceneVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.sceneVbo);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sceneIbo);
+      gl.bindVertexArray(null);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.sceneVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, position, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sceneIbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
+    this.sceneIdxCount = index.length | 0;
+    this.sceneIdxType = index instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+  }
+
+  /** Clear the depth buffer and write the scene / heightfield geometry into it (no colour). */
   depthPrepass(vpBoard) {
     const gl = this.gl;
     if (!this.hasDepth || (!this.depthProg && !this._depthBuild)) return;
     gl.depthMask(true);
     gl.clearDepth(1);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    // (fork) the heightfield waits for its program's background build (a cleared depth buffer meanwhile)
-    if (!this.hfCount || !this._depthReady()) return;
+    // (fork) waits for the depth program's background build (a cleared depth buffer meanwhile)
+    if ((!this.sceneIdxCount && !this.hfCount) || !this._depthReady()) return;
     gl.useProgram(this.depthProg);
     gl.uniformMatrix4fv(this.depthVp, false, vpBoard);
     gl.colorMask(false, false, false, false);
@@ -519,9 +546,18 @@ export class FxGL {
     gl.depthFunc(gl.LESS);
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
-    gl.bindVertexArray(this.hfVao);
-    gl.drawArrays(gl.TRIANGLES, 0, this.hfCount);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1, 2);
+    if (this.sceneIdxCount > 0) {
+      gl.bindVertexArray(this.sceneVao);
+      gl.drawElements(gl.TRIANGLES, this.sceneIdxCount, this.sceneIdxType, 0);
+    }
+    if (this.hfCount > 0) {
+      gl.bindVertexArray(this.hfVao);
+      gl.drawArrays(gl.TRIANGLES, 0, this.hfCount);
+    }
     gl.bindVertexArray(null);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.colorMask(true, true, true, true);
   }
 
@@ -734,10 +770,10 @@ export class FxGL {
     for (const m of this.meshes.values()) if (m) { gl.deleteVertexArray(m.vao); gl.deleteBuffer(m.vbo); gl.deleteBuffer(m.ibo); }
     this.meshes.clear();
     for (const t of Object.values(this.defaults)) gl.deleteTexture(t);
-    for (const b of [this.cornerVbo, this.cornerIbo, this.stripVbo, this.stripIbo, this.hfVbo]) if (b) gl.deleteBuffer(b);
+    for (const b of [this.cornerVbo, this.cornerIbo, this.stripVbo, this.stripIbo, this.hfVbo, this.sceneVbo, this.sceneIbo]) if (b) gl.deleteBuffer(b);
     for (const r of [this.instQuad, this.instMesh]) for (const it of r.ring) if (it.tex) gl.deleteTexture(it.tex);
     if (this.expander) this.expander.destroy();
-    for (const v of [this.quadVao, this.stripVao, this.hfVao]) if (v) gl.deleteVertexArray(v);
+    for (const v of [this.quadVao, this.stripVao, this.hfVao, this.sceneVao]) if (v) gl.deleteVertexArray(v);
     if (this.depthProg) gl.deleteProgram(this.depthProg);
     if (this._depthBuild) { gl.deleteProgram(this._depthBuild.prog); gl.deleteShader(this._depthBuild.v); gl.deleteShader(this._depthBuild.f); this._depthBuild = null; }
     if (this.grabTex) { gl.deleteTexture(this.grabTex); this.grabTex = null; this.grabVp = null; }
