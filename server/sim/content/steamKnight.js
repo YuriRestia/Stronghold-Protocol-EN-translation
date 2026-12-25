@@ -20,6 +20,7 @@ import { rotateOffset } from '../dir.js';
 import { mitigate } from '../attack.js';
 import { tierOf, buffParams, bondRecord, bondLayers } from './support/index.js';
 import { unitInfo } from '../snapshot.js';
+import { installHybridSteamKnight } from './steamKnightHybrid.js';
 
 export const STEAM_KNIGHT_ID = 'enemy_1533_stmkgt';
 
@@ -262,6 +263,11 @@ export function steamKnightKit(bb, raw) {
     // 强攻手 "普通攻击最大目标数等于阻挡数（不会低于1）"; server/sim/ai.js:360-370]
     trait: { attack: 'melee', dmgType, projectile: null, canHitFly: false, maxTargets: 1, hitAllBlocked: true, heal: null, noAttack: false },
     install(battle, unit) {
+      if (battle._skMem?.skHybridPending) {
+        const opts = battle._skMem.skHybridPending;
+        battle._skMem.skHybridPending = null;
+        return installHybridSteamKnight(battle, unit, opts);
+      }
       const cfg = () => cfgOf(battle) ?? {};
       const sk = unit.mem.sk = { phase: 'none', walk: null, attacks: 0, t: 0, clock: 0, dir: DIRS.RIGHT, dash: null, target: null };
       // he blocks (user, 2026-11-24); the official enemy record has blockCnt 0, so how many is a PANEL VALUE. A cleared

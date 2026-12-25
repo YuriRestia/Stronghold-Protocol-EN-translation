@@ -234,6 +234,8 @@ export const LATERANO_B_LIST = Object.freeze(['chess_char_4_02_a', 'chess_char_5
 export const LATERANO_B_AMMO = Object.freeze({ base: 0.05, perStack: 0.01, capBase: 0.75, capPerStack: 0.003 });
 /** Mod B's own line of the alliance's text, between Mod A's ammo line and its 6-member line (GitHub #75). */
 export const LATERANO_B_100 = N_('<达到<@autochess.dgreen>100</>层>【{bond}】干员造成的伤害提升至<@ba.vup>200%</>；消耗弹药时触发的特质（{list}）触发两次，两次均计入该特质每场战斗的触发次数上限');
+export const VICTORIA_B_TEXT = N_('【{bond}】干员攻击力+(15 + 0.5×层数)%。战斗开始时召唤【友方蒸汽骑士】（基础属性同「最后的蒸汽骑士」Lv0，额外获得场上所有【{bond}】干员总攻击力与总最大生命值的50%，可移动、阻挡数4，造成(500 + 3×层数)%伤害）。\n拥有6个独立技力条的自动触发技能：【蒸汽增压】、【猛烈攻势】、【直到生命尽头】、【战术飞跃】（蓄力过载）、【奋力冲锋】与【炮击】（除【蒸汽增压】外动作受攻速影响）；一阶段在释放至少1次【直到生命尽头】前不会倒下，二阶段在累计释放3次前不会倒下；经过16/32/48/64/80%战斗时间时生命值分别降至不高于50/0/70/40/10%。首次施放【直到生命尽头】时进行【重铸】：根据场上干员装备的维式重锤为【友方蒸汽骑士】永久提供增益（倒地干员按基础属性计算，进阶重锤效果翻倍）。\n每手动刷新商店10次（每回合重置）额外获得1次0费维式重锤3选1。不再每25层获得维式重锤。<在场6名不同【{bond}】干员>启用【奋力冲锋】（50技力，造成500%攻击力物理伤害并力度6推开），第2次施放【直到生命尽头】时也会【重铸】。<在场9名不同【{bond}】干员>每次施放【直到生命尽头】均会【重铸】；【友方蒸汽骑士】造成的所有物理或法术伤害改为造成等量物理+法术双伤害');
+export const VICTORIA_B_OFFER_LABEL = N_('维多利亚B型锻锤');
 export const VICTORIA_C_TEXT = N_('【{bond}】干员技能结束时，每携带1件维式重锤回复8点技力；【{bond}】激活时调度中心的维式重锤为进阶版且免费。<休整期结束时>携带维式重锤的【{bond}】干员使【{bond}】层数+其阶级。<在场6名不同【{bond}】干员>上述干员还使自身其他已激活盟约的层数+2×其阶级；战斗开始时【{bond}】干员攻击力+(200 + 1.2×层数)%，获得最大生命值200%的屏障与抵抗。不再每25层获得维式重锤');
 
 /**
@@ -292,7 +294,7 @@ export function isoPlusBond(id, level) {
 
 /** Whether `rules` change any data record (the callers can skip the patch). */
 export const rulesChangeData = (rules) => !!(rules && (rules.virtuosaBonds === true || rules.blaze === true
-  || rules.lateranoMod === 'B' || rules.victoriaMod === 'C' || rules.ccInvestorBench > 0 || rules.ccSwift > 0 || rules.ccJunk > 0 || rules.boosterPack === true || rules.itemBoosterPack === true
+  || rules.lateranoMod === 'B' || rules.victoriaMod === 'B' || rules.victoriaMod === 'C' || rules.ccInvestorBench > 0 || rules.ccSwift > 0 || rules.ccJunk > 0 || rules.boosterPack === true || rules.itemBoosterPack === true
   || rules.ccStrategyLate > 0 || rules.transmitterPlus === true || rules.isoPlus === 'plus' || rules.isoPlus === 'plusplus'));
 
 // The round numbers a Strategy's text names, in each language's data: zh / zh-TW 第4、7、10回合, en "Round(s) 4, 7 and 10",
@@ -438,7 +440,8 @@ export function ruleDataPatch(raw, rules, { text = (s, p) => s.replace(/\{(\w+)\
   }
   for (const { key, bondId, msg, params } of [
     ...(bonds.lateranoShip ? [] : [{ key: 'lateranoMod', bondId: 'lateranoShip', msg: LATERANO_B_TEXT, params: { list: listNames } }]),
-    { key: 'victoriaMod', bondId: 'victoriaShip', msg: VICTORIA_C_TEXT, params: {} },
+    ...(rules.victoriaMod === 'B' ? [{ key: 'victoriaMod', bondId: 'victoriaShip', msg: VICTORIA_B_TEXT, params: {} }] : []),
+    ...(rules.victoriaMod === 'C' ? [{ key: 'victoriaMod', bondId: 'victoriaShip', msg: VICTORIA_C_TEXT, params: {} }] : []),
   ]) {
     const rec = rules[key] && rules[key] !== 'A' ? own(raw.bonds, bondId) : null;
     if (!rec) continue;

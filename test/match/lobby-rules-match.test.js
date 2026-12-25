@@ -31,7 +31,7 @@ test('ruleLabels: cheats watermark (Risk 0), seeded for a chosen map or bans, ne
 test('room.setRules: a non-empty partial map of known rule keys to values of their type', () => {
   assert.equal(validateC2S({ t: 'room.setRules', rules: { extraDeploy: true } }), null);
   assert.equal(validateC2S({ t: 'room.setRules', rules: { extraDeploy: true, lateranoMod: 'B', stage: null, bans: ['yanShip'] } }), null);
-  for (const rules of [undefined, null, {}, [], { extraDeploy: 1 }, { bogus: true }, { extraDeploy: 'yes' }, { victoriaMod: 'B' },
+  for (const rules of [undefined, null, {}, [], { extraDeploy: 1 }, { bogus: true }, { extraDeploy: 'yes' }, { victoriaMod: 'D' },
     { stage: 3 }, { bans: ['x', 'x'] }, { bans: Array.from({ length: 13 }, (_, i) => `b${i}`) }]) {
     assert.notEqual(validateC2S({ t: 'room.setRules', rules }), null, JSON.stringify(rules));
   }
