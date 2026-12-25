@@ -9,6 +9,7 @@ import {
   closingUnlockGap,
   deckCountingBonds,
   hasActiveEngineBond,
+  hasFreeRefreshEngine,
   hasRetriggerOwned,
   hasRoundGainPrinter,
   hasUnlockedEngine,
@@ -674,9 +675,10 @@ export class PrtsHyperPolicy extends PrtsRoleBase {
     // strictly for cash-neutral/profit units unless overflowing (>= 25g pre-boss, >= 12g/4g R14, >= 0g R15).
     if (unlocked) {
       const bossConverterLive = round >= bossRound && canFieldActiveConverter(g, ps);
-      const cashOutFloor = bossConverterLive
-        ? (round >= lastRound ? 18 : 20)
-        : 25;
+      const isFinalNonRefresh = round >= lastRound && bossConverterLive && !hasFreeRefreshEngine(g, ps);
+      const cashOutFloor = isFinalNonRefresh
+        ? 0
+        : (bossConverterLive ? (round >= lastRound ? 18 : 20) : 25);
       return (ps?.funds ?? 0) >= cashOutFloor ? 1 : 0;
     }
 

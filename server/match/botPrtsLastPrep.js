@@ -31,6 +31,7 @@ import {
 } from './botPrtsTraits.js';
 import {
   converterRates,
+  hasFreeRefreshEngine,
   isLastPrep,
   pieceMarginalKeepValue,
   pieceSellRefund,
@@ -348,25 +349,36 @@ function shouldKeepBoughtPiece(m, ps, gd, piece, endPlan, rates) {
 }
 
 /**
- * Closed-form Last-Prep Cycle Generator (Stage C).
- * Liquidates dead pieces first, rotates sell-recruit items onto uncapped bonds, then cycles to 0g
- * honoring Foresight routing and all 3 invariants (buy-sell strictly beats paid refresh).
+ * Early liquidation & sell-recruit rotation before the last-prep cycle runs.
+ * Frees cash, open hand slots, and rotates sell-recruit items off capped carriers.
  */
-export function* runPrtsLastPrepCycleSteps(m, ps, { useForesight = true } = {}) {
+export function prepareLastPrepLiquidation(m, ps) {
   const gd = gdOf(m, ps);
   if (!ps || !isLastPrep(m, gd)) return;
-
   useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
   prtsTakeOffers(m, ps);
-
-  // Rotate sell-recruit item off capped carriers BEFORE liquidation sells fire.
-  let endPlan = planEndBonds(m, ps, gd);
+  const endPlan = planEndBonds(m, ps, gd);
   rotateSellRecruitItems(m, ps, gd, endPlan);
-
   liquidateLastPrepDeadPieces(m, ps, gd);
   useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
   equipPrtsItemsFull(m, ps);
-  yield;
+}
+
+/**
+ * Closed-form Last-Prep Cycle Generator (Stage C / C.1).
+ * When `skipLiquidation` is false, liquidates dead pieces & rotates sell-recruit items first.
+ * Then cycles remaining funds to 0g honoring Foresight routing and strict Invariant 2 buy-sell arithmetic.
+ */
+export function* runPrtsLastPrepCycleSteps(m, ps, { useForesight = true, skipLiquidation = false } = {}) {
+  const gd = gdOf(m, ps);
+  if (!ps || !isLastPrep(m, gd)) return;
+
+  if (!skipLiquidation) {
+    prepareLastPrepLiquidation(m, ps);
+    yield;
+  }
+  const hasFreeRef = hasFreeRefreshEngine(gd, ps);
+  let endPlan = planEndBonds(m, ps, gd);
 
   for (let step = 0; step < MAX_LAST_PREP_STEPS; step++) {
     useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
@@ -425,16 +437,24 @@ export function* runPrtsLastPrepCycleSteps(m, ps, { useForesight = true } = {}) 
           }
         }
 
-        // Tier 2 (Invariant 2): buy-and-sell fodder beats paid refresh whenever spend/obtain converters have room.
+        // Tier 2 (Invariant 2 strict arithmetic):
+        // - price === 1 (0g net): handled in Tier 1.
+        // - price === 2 (1g net for 2 spend + 1 obtain): beats paid refresh on non-free-refresh seats.
+        // - price >= 3 (2g+ net): only buy as fodder when direct stacks >= 10 or funds <= price (avoids burning bankroll on 5g->1g).
         if ((rates.hasUncappedSpend || rates.hasUncappedObtain) && price <= ps.funds - routeReserve) {
           const direct = directStacksIntoRoom(m, ps, gd, rec, endPlan);
-          const estObt = estimatedObtainsOnBuy(gd, ps, rec);
-          const grossGain = direct + (price * rates.spendStacksPerGold) + (estObt * rates.obtainStacksPerUnit);
-          const netCost = Math.max(0.25, Math.max(0, price - refund - immFunds));
-          const sc = grossGain / netCost;
-          if (sc > bestTier2Score) {
-            bestTier2Score = sc;
-            bestTier2Idx = i;
+          const allowPrice = price <= 2
+            ? !hasFreeRef
+            : (direct >= 10 || ps.funds <= price);
+          if (allowPrice) {
+            const estObt = estimatedObtainsOnBuy(gd, ps, rec);
+            const grossGain = direct + (price * rates.spendStacksPerGold) + (estObt * rates.obtainStacksPerUnit);
+            const netCost = Math.max(0.25, Math.max(0, price - refund - immFunds));
+            const sc = grossGain / netCost;
+            if (sc > bestTier2Score) {
+              bestTier2Score = sc;
+              bestTier2Idx = i;
+            }
           }
         } else if (isImmediateFundsTrait(gd, rec) && price <= ps.funds && immFunds + refund >= price) {
           if (500 > bestTier1Score) {

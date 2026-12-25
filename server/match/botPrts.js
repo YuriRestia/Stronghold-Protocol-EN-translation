@@ -74,6 +74,7 @@ import {
 } from './botPrtsPolicy.js';
 import {
   finishPrtsLastPrepBoardAndItems,
+  prepareLastPrepLiquidation,
   runPrtsLastPrepCycleSteps,
 } from './botPrtsLastPrep.js';
 import { isLastPrep } from './botPrtsValue.js';
@@ -550,9 +551,24 @@ export const PRTS_ECONOMY = defineTactic({
           const isHyperLastPrep = isLastPrep(m, gd)
             && prtsEffectivePolicy(m, ps, { rawRole: roleOf(ctx) }).plannerIsHyperBattery;
           if (isHyperLastPrep && ps.funds >= 1) {
-            const lpGen = runPrtsLastPrepCycleSteps(m, ps, { useForesight: ctx.params?.foresight !== false });
+            if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
+              const infGen = naturalInfinitePass(m, ps, {
+                role: roleOf(ctx),
+                reserve: 0,
+                useForesight: ctx.params?.foresight !== false,
+                maxActions: 240,
+                hold: null,
+              });
+              while (!infGen.next().done) {
+                // Drain synchronous infinite engine spin first.
+              }
+            }
+            const lpGen = runPrtsLastPrepCycleSteps(m, ps, {
+              useForesight: ctx.params?.foresight !== false,
+              skipLiquidation: true,
+            });
             while (!lpGen.next().done) {
-              // Drain synchronous last-prep maximizer before final gear polish.
+              // Drain remaining funds cleanly via Stage C.1 maximizer.
             }
           } else if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
             const infGen = naturalInfinitePass(m, ps, {
@@ -631,7 +647,19 @@ function* prtsMainPassSteps(ctx, opts) {
     const isHyperLastPrep = isLastPrep(m, gd)
       && prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery;
     if (isHyperLastPrep) {
-      yield* runPrtsLastPrepCycleSteps(m, ps, { useForesight });
+      prepareLastPrepLiquidation(m, ps);
+      if (shouldRunNaturalInfinite(m, ps)) {
+        useImmediateConsumables(m, ps, { takeOffers: () => prtsTakeOffers(m, ps) });
+        prtsTakeOffers(m, ps);
+        yield* naturalInfinitePass(m, ps, {
+          role,
+          reserve: 0,
+          useForesight,
+          maxActions: 520,
+          hold: null,
+        });
+      }
+      yield* runPrtsLastPrepCycleSteps(m, ps, { useForesight, skipLiquidation: true });
       traceWhy(ctx, 'lastPrepMaximizer');
       return undefined;
     }

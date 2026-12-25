@@ -1762,7 +1762,12 @@ export function buyPriorityMorphOrProjection(m, ps, { takeOffers = null, spareOn
           || (!!gd.bond(rec.giveBondId)?.isCore && !!ps.bonds?.[rec.giveBondId]?.active)));
       const matchesSpeculative = spareOnly && m.round < gd.bossRound && rec.giveBondId === focus && !hasEquippedBondItemFor(rec.giveBondId);
       const matchesBankedBoss = m.round >= gd.bossRound && !!findBankedOrConvEmblemCarrier(m, ps, gd, rec);
-      const minHandFree = matchesBankedBoss || (m.round === gd.bossRound && hasOffFactionT6Diy) ? 1 : 2;
+      const pairsWithLooseMorph = hasMorph && [...ps.board.values()].some((p) => (
+        p?.kind === 'chess'
+        && hasFreeEquipSlot(m, ps, p, rec)
+        && ((gd.equipPerChess || 2) - (p.items?.length || 0)) >= 2
+      ));
+      const minHandFree = matchesBankedBoss || pairsWithLooseMorph || (m.round === gd.bossRound && hasOffFactionT6Diy) ? 1 : 2;
       if (freeHandCount >= minHandFree && (matchesBankedBoss || needsAnotherEmblem(rec.giveBondId)) && ps.funds - price >= reserve + 4
         && (matchesBankedBoss || (hasBridgeReady && matchesBridge) || matchesSpeculative)) {
         priority = 84;

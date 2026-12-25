@@ -5,9 +5,11 @@
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { pieceBonds } from './bondsMeta.js';
 import {
+  hasFreeRefreshEngine,
   isBondActivatable,
   isLastMatchRound,
 } from './botPrtsRoles.js';
+export { hasFreeRefreshEngine };
 import {
   classifyEngineRole,
   converterTargetBonds,
@@ -431,4 +433,126 @@ export function pieceMarginalKeepValue(m, ps, gd, piece, endPlan, rates, copyCou
   }
 
   return refund;
+}
+
+/**
+ * True when `gd.bond(bondId)` is a deck-counting bond that is currently active and meaningfully
+ * contributing (either >= 10 layers, or holds an active repeat/free-refresh/discount buff, or has > 0 layers
+ * toward an unreached milestone). Filters out 0L idle deck bonds that otherwise deadlock bench slots.
+ */
+export function isMeaningfulDeckBond(gd, ps, bondId) {
+  const bond = gd?.bond?.(bondId);
+  if (!bond || bond.countMode !== 'BOARD_AND_DECK') return false;
+  const st = ps?.bonds?.[bondId];
+  if (!st?.active) return false;
+  const layers = ps?.layers?.[bondId] || 0;
+  if (layers >= 10) return true;
+  const buffs = Array.isArray(bond.buffs) ? bond.buffs : [];
+  const hasActiveEngineBuff = buffs.some((bf) => {
+    const key = bf?.key;
+    const at = Number(bf?.bb?.layer ?? bf?.bb?.layer1 ?? 0) || 0;
+    if (layers < at) return false;
+    return key === 'bond_layer_char_garrison_bonus'
+      || key === 'bond_repeat_obtain'
+      || key === 'bond_buy_trigger_times';
+  });
+  if (hasActiveEngineBuff) return true;
+  if (layers > 0) {
+    const milestones = Array.isArray(bond.layerMilestones) ? bond.layerMilestones : [];
+    return milestones.some((ms) => layers < (ms?.layer ?? Infinity));
+  }
+  return false;
+}
+
+/**
+ * True when `piece` is a non-golden converter whose uncapped target bonds are already 100% covered
+ * by another owned converter of strictly higher tier (or golden status).
+ */
+export function isRedundantConverter(m, ps, gd, piece, allPieces) {
+  if (!piece || piece.kind !== 'chess' || gd.isGolden(piece.id)) return false;
+  const rec = gd.chess(piece.id);
+  if (!rec || !classifyEngineRole(gd, rec).isConverter) return false;
+  const myTargets = converterTargetBonds(gd, rec).filter(
+    (b) => isBondActivatable(m, gd, ps, b) && (ps?.layers?.[b] || 0) < BOND_LAYER_CAP,
+  );
+  if (!myTargets.length) return true;
+  const myTier = gd.tierOf(piece.id) || 1;
+
+  for (const b of myTargets) {
+    const coveredByStronger = (allPieces || []).some((other) => {
+      if (!other || other.kind !== 'chess' || other.uid === piece.uid) return false;
+      const oRec = gd.chess(other.id);
+      if (!oRec || !classifyEngineRole(gd, oRec).isConverter) return false;
+      if (!converterTargetBonds(gd, oRec).includes(b)) return false;
+      const oGold = gd.isGolden(other.id);
+      const oTier = gd.tierOf(other.id) || 1;
+      return oGold || oTier > myTier;
+    });
+    if (!coveredByStronger) return false;
+  }
+  return true;
+}
+
+/**
+ * Multi-round copier gain score for `converterPiece` on `boardPieces`:
+ * projects each active target bond's base converter growth over `roundsRemaining(m, gd)`
+ * so pre-final copiers favor deep-headroom alliances over bonds that will hit 999L anyway.
+ */
+export function marginalCopierGainOverMatch(m, ps, gd, converterPiece, boardPieces, projectedAdded = null) {
+  const rec = gd.chess(converterPiece?.id);
+  if (!rec) return 0;
+  const rem = roundsRemaining(m, gd);
+
+  const estimateCopyGain = (p) => {
+    const r = gd.chess(p.id);
+    if (!r) return { bonds: [], est: 0 };
+    const bonds = converterTargetBonds(gd, r).filter((b) => !!ps?.bonds?.[b]?.active);
+    if (!bonds.length) return { bonds, est: 0 };
+    let est = 0;
+    const baseRate = gd.isGolden(p.id) ? 4 : 2;
+    for (const t of traitsOf(gd, r)) {
+      if (t.event !== 'prepEnd' || t.kind !== 'stacks') continue;
+      if (t.counter === 'obtained') {
+        est += Math.max(12, ps?.round?.gainedChess ?? 0) * (t.rate || baseRate);
+      } else if (t.counter === 'spent') {
+        est += Math.max(8, Math.floor((ps?.round?.spent ?? 0) / (t.per || 3))) * (t.rate || baseRate);
+      } else {
+        est += baseRate * 10;
+      }
+    }
+    if (!(est > 0)) est = baseRate * 10;
+    return { bonds, est };
+  };
+
+  const basePerBond = new Map();
+  for (const bp of boardPieces || []) {
+    const bRec = gd.chess(bp?.id);
+    if (!bRec || !classifyEngineRole(gd, bRec).isConverter) continue;
+    const { bonds, est } = estimateCopyGain(bp);
+    for (const b of bonds) {
+      basePerBond.set(b, (basePerBond.get(b) || 0) + est);
+    }
+  }
+
+  const { bonds, est } = estimateCopyGain(converterPiece);
+  let total = 0;
+  for (const b of bonds) {
+    const cur = ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0;
+    const alreadyProjected = projectedAdded?.get(b) || 0;
+    const baseThisRound = basePerBond.get(b) || 0;
+    const projectedBaseEnd = cur + alreadyProjected + baseThisRound * rem;
+    const matchRoom = Math.max(0, BOND_LAYER_CAP - projectedBaseEnd);
+    const immediateRoom = Math.max(0, BOND_LAYER_CAP - cur - alreadyProjected);
+    if (rem <= 1) {
+      total += Math.min(immediateRoom, est);
+    } else if (matchRoom > 0) {
+      // Discount bonds already projected close to cap (>= 75% of 999L) since base converters will finish them.
+      const capProximityWeight = projectedBaseEnd >= BOND_LAYER_CAP * 0.75 ? 0.5 : 1.0;
+      total += Math.min(matchRoom, est) * capProximityWeight;
+    } else {
+      // Bond is already projected to hit cap over remaining rounds; tiny tiebreak only.
+      total += 0.1 * Math.min(immediateRoom, est);
+    }
+  }
+  return total;
 }

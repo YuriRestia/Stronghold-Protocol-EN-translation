@@ -1099,6 +1099,30 @@ export function isSaleLocked(m, ps, piece) {
 }
 
 /**
+ * True when the seat currently has an active free-refresh or high-tier shop-discount deck bond engine
+ * (derived strictly from bond buff keys in data/bonds.json, never hardcoded bond IDs).
+ */
+export function hasFreeRefreshEngine(gd, ps) {
+  for (const bId of gd?.bondIds || []) {
+    const bond = gd.bond(bId);
+    if (!bond || !ps?.bonds?.[bId]?.active) continue;
+    const layers = ps?.layers?.[bId] || 0;
+    const buffs = Array.isArray(bond.buffs) ? bond.buffs : [];
+    const activeRefresh = buffs.some((bf) => {
+      const key = bf?.key;
+      if (key === 'bond_refresh_shop_next_free') return layers >= 50;
+      if (key === 'bond_multi_layer_char_goods_price_bond_discount') {
+        const at = Number(bf?.bb?.layer2 ?? bf?.bb?.layer1 ?? 150) || 150;
+        return layers >= at;
+      }
+      return false;
+    });
+    if (activeRefresh) return true;
+  }
+  return false;
+}
+
+/**
  * Shared bounded R15 banked-bond activation plan (read by both buyers and sellers so they never fight).
  * Active only on the match's final round (isLastMatchRound).
  */

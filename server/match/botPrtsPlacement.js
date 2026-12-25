@@ -61,6 +61,7 @@ import {
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
 import { classifyEngineRole, converterTargetBonds, hasEconObtainTrait, traitsOf } from './botPrtsTraits.js';
+import { marginalCopierGainOverMatch } from './botPrtsValue.js';
 import {
   buildContext,
   hitsFlyRec,
@@ -4395,16 +4396,7 @@ export function applyHyperMultiplierRig(m, ps) {
     const t = tagOf(p);
     if (t?.isConverter && t.isPrepFin && uncappedActiveConverterCount(p) > 0) addProjectedGain(p);
   }
-  const marginalUncappedGain = (p) => {
-    const { bonds, est } = converterBondGainPerCopy(p);
-    let total = 0;
-    for (const b of bonds) {
-      const cur = ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0;
-      const room = Math.max(0, BOND_LAYER_CAP - cur - (projectedAdded.get(b) || 0));
-      total += Math.min(room, est);
-    }
-    return total;
-  };
+  const marginalUncappedGain = (p) => marginalCopierGainOverMatch(m, ps, gd, p, boardPieces, projectedAdded);
   tryPairRole(finCopiers, (pool) => {
     const activeConverters = pool
       .filter((p) => {
@@ -4568,7 +4560,13 @@ export function prtsFinishLayout(m, ps, { takeOffers = null } = {}) {
   if (!ps) return;
   const gd = gdOf(m, ps);
   if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
-    prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: 35, takeOffers });
+    const isHyperSeat = prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).plannerIsHyperBattery;
+    const hasUncappedConv = isHyperSeat && ps.allChess().some((p) => {
+      const r = p?.kind === 'chess' ? gd.chess(p.id) : null;
+      return !!r && classifyEngineRole(gd, r).isConverter
+        && converterTargetBonds(gd, r).some((b) => (ps.layers?.[b] || 0) < BOND_LAYER_CAP && !!ps.bonds?.[b]?.active);
+    });
+    prtsBossItemHunt(m, ps, { sellBench: true, maxRefreshes: hasUncappedConv ? 0 : 35, takeOffers });
     fillUnusedDeploySlots(m, ps);
     applyHyperMultiplierRig(m, ps);
     return;

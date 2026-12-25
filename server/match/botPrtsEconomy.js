@@ -17,6 +17,7 @@ import {
 import { basePositionClass, countFree, freeSlot } from './board.js';
 import { fieldControlSuppressorThreshold, obtainRepeatAlliance } from './botPrtsAllianceTable.js';
 import { computeBonds, pieceBonds } from './bondsMeta.js';
+import { isRedundantConverter } from './botPrtsValue.js';
 import { HOVER_KEYS } from '../sim/content/enemies.js';
 import { planProtected } from './aiEconomy.js';
 import { planOf } from './aiPlan.js';
@@ -2636,6 +2637,9 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           }
         }
         if (dropIdx < 0 && m.round === gd.bossRound) {
+          // Lowest-contribution fallback on boss round when all 8 board slots were initially locked:
+          // prefer (0) an unmerged 1-star piece with zero active bond contribution (e.g. unmerged DIY slot),
+          // (1) a redundant lower-tier converter, (2) a duplicate non-golden copier/converter, (3) lowest standalone piece.
           let copyFinCountOnBoard = 0;
           const convBaseCounts = new Map();
           for (const q of nextSet) {
@@ -2648,15 +2652,26 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
               convBaseCounts.set(qb, (convBaseCounts.get(qb) || 0) + 1);
             }
           }
+          let bestTierRank = Infinity;
           for (let i = 0; i < nextSet.length; i++) {
             const cur = nextSet[i];
             const curRec = gd.chess(cur.id);
-            if (econPinUids.has(cur.uid) || curRec?.diyFor || gd.isGolden(cur.id) || !curRec) continue;
+            if (econPinUids.has(cur.uid) || gd.isGolden(cur.id) || !curRec) continue;
             const curTag = classifyEngineRole(gd, curRec);
             const curBase = gd.baseIdOf(cur.id);
             const isDupCopyFin = curTag.isCopyPrepFin && copyFinCountOnBoard >= 2;
             const isDupConv = curTag.isConverter && (convBaseCounts.get(curBase) || 0) >= 2;
-            if (!isDupCopyFin && !isDupConv) continue;
+            const isRedundant = isRedundantConverter(m, ps, gd, cur, nextSet);
+            const activeBondHits = pieceBonds(gd, cur, m.rules)
+              .filter((b) => gd.bond(b)?.countMode !== 'BOARD_AND_DECK' && (before.get(b)?.size ?? 0) >= (gd.bond(b)?.thresholds?.[0] ?? 99))
+              .length;
+            const zeroContrib = !curTag.isConverter && !curTag.isCopyPrepFin && activeBondHits === 0;
+            let tierRank;
+            if (zeroContrib) tierRank = 0;
+            else if (isRedundant) tierRank = 1;
+            else if (isDupCopyFin || isDupConv) tierRank = 2;
+            else if (!curTag.isConverter && !curTag.isCopyPrepFin) tierRank = 3;
+            else continue;
             const afterPieces = nextSet.slice();
             afterPieces[i] = pr;
             const after = countsOf(afterPieces);
@@ -2670,7 +2685,10 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
             }
             if (breaksEngine || lostLayers > 100) continue;
             const val = standalone.get(cur.uid) ?? 0;
-            if (lostLayers < bestRank || (lostLayers === bestRank && val < bestVal)) {
+            if (tierRank < bestTierRank
+              || (tierRank === bestTierRank && lostLayers < bestRank)
+              || (tierRank === bestTierRank && lostLayers === bestRank && val < bestVal)) {
+              bestTierRank = tierRank;
               bestRank = lostLayers;
               bestVal = val;
               dropIdx = i;
@@ -3237,7 +3255,7 @@ function sellWeakestPrtsHand(m, ps, chosenSet, ctx, {
     if (!allowPlanProtected && planProtected(m, ps, piece)) continue;
     if ((piece.items || []).length > 0) continue;
     if (!allowBenchedGolden && gd.isGolden(piece.id)) continue;
-    if (activeBoardAndDeckDrop(gd, ps, piece, { onlyMeaningful: !(allowPlanProtected || allowBenchedGolden) })) continue;
+    if (activeBoardAndDeckDrop(gd, ps, piece, { onlyMeaningful: true })) continue;
     if (keepFresh && (piece.boughtRound === m.round || unseenSincePrepEnd(ps, piece))) continue;
     const rec = gd.chess(piece.id);
     if (!rec || rec.diyFor) continue;
@@ -3601,12 +3619,23 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
     // paying while held, or an active BOARD_AND_DECK contributor. Pure fund-banking leftovers from last prep only leave
     // when none of those hold.
     const pTag = classifyEngineRole(gd, c);
-    const keepUncappedConv = pTag.isConverter
+    const isHyperSeat = prtsEffectivePolicy(m, ps, { rawRole: role }).plannerIsHyperBattery;
+    const allPieces = ps.allChess();
+    const freeHandNow = countFree(ps.hand);
+    const inHandNow = ps.hand.includes(p);
+    const redundantConv = isRedundantConverter(m, ps, gd, p, allPieces);
+    const tightBenchDup = freeHandNow <= 1 && inHandNow && (ctx.copies.get(base) || 0) >= 2;
+    const keepUncappedConv = isHyperSeat
+      && pTag.isConverter
       && !goldenBases.has(base)
+      && !redundantConv
+      && !(tightBenchDup && (gd.tierOf(p.id) || 1) <= 4)
       && converterTargetBonds(gd, c).some((b) => isBondActivatable(m, gd, ps, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP);
-    const keepCopyFin = pTag.isCopyPrepFin
+    const keepCopyFin = isHyperSeat
+      && pTag.isCopyPrepFin
       && hasConvOrPrinter
       && (ctx.copies.get(base) || 0) <= 2
+      && !tightBenchDup
       && (!isLastMatchRound(m, gd) || hasUncappedConvOnSeat);
     const useful = !soldByPlan && (
       isProtected
@@ -3617,7 +3646,7 @@ export function prtsNativeSellJunk(m, ps, { role = 'anchor' } = {}) {
       || secondKeepUids.has(p.uid)
       || strongBenchKeep
       || paysHeld
-      || activeBoardAndDeckDrop(gd, ps, p)
+      || activeBoardAndDeckDrop(gd, ps, p, { onlyMeaningful: true })
       || !!bankedKeep?.has(p.uid)
       || keepUncappedConv
       || keepCopyFin

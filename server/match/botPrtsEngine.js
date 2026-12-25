@@ -5,6 +5,7 @@
 
 import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import { requireActiveOf } from '../sim/content/garrisons/meta.js';
+import { isMeaningfulDeckBond, isRedundantConverter } from './botPrtsValue.js';
 import { countFree, freeSlot } from './board.js';
 import { prtsEquip } from './botPrtsHumanItems.js';
 import { gdOf, isAiSeat, isBondBlocked, ownedBandSummary, prtsRoleOf, prtsState, tryAction } from './botPrtsMacro.js';
@@ -849,7 +850,7 @@ export function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncom
     const isGolden = gd.isGolden(q.id);
     const rec = gd.chess(q.id);
     const qTag = rec ? classifyEngineRole(gd, rec) : null;
-    const keepsDeckBond = (rec?.bonds || []).some((id) => gd.bond(id)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[id]?.active);
+    const keepsDeckBond = (rec?.bonds || []).some((id) => isMeaningfulDeckBond(gd, ps, id));
     if (isGolden) {
       const tightHandLowGold = countFree(ps.hand) <= 1
         && (gd.tierOf(q.id) || 1) <= 4
@@ -863,12 +864,18 @@ export function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncom
     }
     const b = gd.baseIdOf(q.id);
     if (!isGolden) {
+      const freeHandNow = countFree(ps.hand);
+      const inHandNow = ps.hand.includes(q);
+      const tightDup = freeHandNow <= 1 && inHandNow && (counts.get(b) || 0) >= 2;
       const isUncappedConvCopy = !!qTag?.isConverter
         && !goldenBases.has(b)
+        && !isRedundantConverter(m, ps, gd, q, pieces)
+        && !(tightDup && (gd.tierOf(q.id) || 1) <= 4)
         && converterTargetBonds(gd, rec).some((cb) => isBondActivatable(m, gd, ps, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP);
       const keepCopyFin = !!qTag?.isCopyPrepFin
         && hasPrinterOrConv
         && (counts.get(b) || 0) <= 2
+        && !tightDup
         && (!isLastMatchRound(m, gd) || hasUncappedConv);
       if (rec?.diyFor || isUncappedConvCopy || keepCopyFin) {
         keepUids.add(q.uid);
@@ -876,8 +883,8 @@ export function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncom
       }
       if (keepsDeckBond && (counts.get(b) || 0) <= 1) {
         const dropsDeckTier = (rec?.bonds || []).some((id) => {
+          if (!isMeaningfulDeckBond(gd, ps, id)) return false;
           const bond = gd.bond(id);
-          if (!bond || bond.countMode !== 'BOARD_AND_DECK' || !ps.bonds?.[id]?.active) return false;
           const tier = ps.bonds[id].tier || 1;
           const need = Array.isArray(bond.thresholds) ? (bond.thresholds[tier - 1] ?? 1) : 1;
           return (deckBondBases.get(id)?.size || 0) <= need;
@@ -1482,8 +1489,13 @@ export function* naturalInfiniteSteps(m, ps, {
         || investHotRoll || investRoll || investPairHuntRoll || discountRoll);
 
     if (freeSlot(ps.hand) < 0) {
-      if (typeof freeHandRoom === 'function') freeHandRoom();
       crackCoinItems(ps);
+      if (freeSlot(ps.hand) < 0 && typeof freeHandRoom === 'function') freeHandRoom();
+      if (freeSlot(ps.hand) < 0) {
+        // Retry once more after coins/items/eviction so a newly popped item or merge never aborts a live spin.
+        crackCoinItems(ps);
+        if (freeSlot(ps.hand) < 0 && typeof freeHandRoom === 'function') freeHandRoom();
+      }
       if (freeSlot(ps.hand) < 0) break;
     }
     if (!free && !canPaidRoll) break;

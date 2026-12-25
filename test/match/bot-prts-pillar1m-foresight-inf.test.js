@@ -962,6 +962,8 @@ test('Pillar 1-m v7: boss/hidden rounds keep non-combat infinite, investorKeepUi
     ps.recompute();
     ps.layers.investShip = 110;
     ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+    ps.layers.visiShip = 150;
+    ps.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 150 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 20 };
 
     const bossRound = gd.bossRound ?? 14;
@@ -1145,9 +1147,11 @@ test('Pillar 1-m v15: R14-R15 cash-out preserves 20g/18g rolling bankroll floor 
     ps.recompute();
     ps.layers.investShip = 110;
     ps.bonds.investShip = { count: 3, active: true, tier: 2, layers: 110 };
+    ps.layers.visiShip = 150;
+    ps.bonds.visiShip = { count: 2, active: true, tier: 1, layers: 150 };
     ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 20 };
 
-    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'R15 below 18g must preserve rolling bankroll for cash-neutral spins');
+    assert.equal(policy.maxCycleNetSpend(m, ps, gd), 0, 'free-refresh R15 below 18g must preserve rolling bankroll for cash-neutral spins');
     ps.funds = 20;
     assert.equal(policy.maxCycleNetSpend(m, ps, gd), 1, 'R15 with active Dusk at funds=20 allows -1g converter fodder');
     const t1Id = 'chess_char_1_01_a';
