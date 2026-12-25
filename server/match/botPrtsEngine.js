@@ -39,6 +39,7 @@ import {
   HYPER_UNLOCKED_MIN_LP,
   INES_BASE,
   INVESTOR_BOND,
+  isBondActivatable,
   isCustomKeepId,
   isInfiniteViableSeed,
   isLastMatchRound,
@@ -593,7 +594,9 @@ export function shouldRunNaturalInfinite(m, ps) {
   if (visiActive && visiL >= 150 && ps.funds >= 1) return true;
   if (visiActive && visiL >= 60) return true;
   if (miraActive && miraL >= 50) return true;
-  if (investActive && (visiActive || miraActive || ps.shop.freeRefreshes >= 1 || ps.funds >= 6)) return true;
+  const hasCoins = [...(ps.hand || []), ...(ps.temp || [])]
+    .some((p) => p?.kind === 'item' && isCoinItemId(p.id));
+  if (investActive && (visiActive || miraActive || ps.shop.freeRefreshes >= 1 || ps.funds >= 6 || hasCoins)) return true;
   if (ps.funds >= 2) {
     return ps.shop.slots.some((s) => scoreCycleShopSlot(m, ps, gd, s, invMul, 0, !investActive) > 0);
   }
@@ -792,7 +795,7 @@ export function scoreCycleShopSlot(m, ps, gd, slot, invMul, reserve, profitOnly 
   return 640 + cashPriority + Math.min(610, effVal * 60);
 }
 
-function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, profitOnly = false) {
+export function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, profitOnly = false) {
   const counts = new Map();
   for (const q of ps.allChess()) {
     const b = gd.baseIdOf(q.id);
@@ -806,6 +809,31 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
   const cheapPairMode = !profitOnly && desigPolicy.holdsCheapCyclePairs(m, ps, gd);
   const bankedKeep = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd).keepUids : null;
   const pieces = ps.allChess().slice();
+  const goldenBases = new Set();
+  let hasPrinterOrConv = false;
+  let hasUncappedConv = false;
+  for (const x of pieces) {
+    if (gd.isGolden(x.id)) goldenBases.add(gd.baseIdOf(x.id));
+    const xr = gd.chess(x.id);
+    if (!xr) continue;
+    const xt = classifyEngineRole(gd, xr);
+    if (xt.isEnginePrinter) hasPrinterOrConv = true;
+    if (xt.isConverter) {
+      hasPrinterOrConv = true;
+      if (converterTargetBonds(gd, xr).some((cb) => isBondActivatable(m, gd, ps, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP)) {
+        hasUncappedConv = true;
+      }
+    }
+  }
+  const deckBondBases = new Map();
+  for (const x of pieces) {
+    const xb = gd.baseIdOf(x.id);
+    for (const id of gd.chess(x.id)?.bonds || []) {
+      if (gd.bond(id)?.countMode !== 'BOARD_AND_DECK' || !ps.bonds?.[id]?.active) continue;
+      if (!deckBondBases.has(id)) deckBondBases.set(id, new Set());
+      deckBondBases.get(id).add(xb);
+    }
+  }
   if (cheapPairMode && countFree(ps.hand) <= 3) {
     // Sell cheap singletons before breaking 2-copy pairs so merges stay live when hand space tightens.
     pieces.sort((a, b) => {
@@ -820,9 +848,9 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
     if (keepUids.has(q.uid) || saleLocked.has(q.uid) || bankedKeep?.has(q.uid)) continue;
     const isGolden = gd.isGolden(q.id);
     const rec = gd.chess(q.id);
+    const qTag = rec ? classifyEngineRole(gd, rec) : null;
+    const keepsDeckBond = (rec?.bonds || []).some((id) => gd.bond(id)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[id]?.active);
     if (isGolden) {
-      const qTag = rec ? classifyEngineRole(gd, rec) : null;
-      const keepsDeckBond = (rec?.bonds || []).some((id) => gd.bond(id)?.countMode === 'BOARD_AND_DECK' && ps.bonds?.[id]?.active);
       const tightHandLowGold = countFree(ps.hand) <= 1
         && (gd.tierOf(q.id) || 1) <= 4
         && !(q.items || []).length
@@ -834,6 +862,29 @@ function sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusIncomplete, 
       if (!(cheapPairMode && (gd.tierOf(q.id) || 1) <= 2 && countFree(ps.hand) <= 3) && !tightHandLowGold) continue;
     }
     const b = gd.baseIdOf(q.id);
+    if (!isGolden) {
+      const isUncappedConvCopy = !!qTag?.isConverter
+        && !goldenBases.has(b)
+        && converterTargetBonds(gd, rec).some((cb) => isBondActivatable(m, gd, ps, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP);
+      const keepCopyFin = !!qTag?.isCopyPrepFin
+        && hasPrinterOrConv
+        && (counts.get(b) || 0) <= 2
+        && (!isLastMatchRound(m, gd) || hasUncappedConv);
+      if (rec?.diyFor || isUncappedConvCopy || keepCopyFin) {
+        keepUids.add(q.uid);
+        continue;
+      }
+      if (keepsDeckBond && (counts.get(b) || 0) <= 1) {
+        const dropsDeckTier = (rec?.bonds || []).some((id) => {
+          const bond = gd.bond(id);
+          if (!bond || bond.countMode !== 'BOARD_AND_DECK' || !ps.bonds?.[id]?.active) return false;
+          const tier = ps.bonds[id].tier || 1;
+          const need = Array.isArray(bond.thresholds) ? (bond.thresholds[tier - 1] ?? 1) : 1;
+          return (deckBondBases.get(id)?.size || 0) <= need;
+        });
+        if (dropsDeckTier) continue;
+      }
+    }
     if (!isGolden && cheapPairMode && countFree(ps.hand) >= 4
       && gd.chessPrice(b) <= 2 && (counts.get(b) || 0) <= 2) {
       continue;
@@ -993,7 +1044,7 @@ export function* naturalInfiniteSteps(m, ps, {
       sellNaturalCycleLeftovers(m, ps, gd, keepUids, focus, focusCount < focusTop, profitOnly);
     }
 
-    if (!profitOnly) {
+    if (!profitOnly && m.round < gd.bossRound) {
       const rotated = rotateCappedTopBond(ps, gd, BOND_LAYER_CAP, saleLockedUids(m, ps));
       if (rotated) {
         keepUids.delete(rotated.uid);
@@ -1058,7 +1109,28 @@ export function* naturalInfiniteSteps(m, ps, {
 
     // Pass 1.5: high-ROI economy / stack / merge / sell-recruit items inside the infinite rolling loop.
     if (!profitOnly && typeof buyCycleItem === 'function' && freeSlot(ps.hand) >= 0) {
+      const beforeItemSpawnUids = new Set(ps.allChess().map((q) => q.uid));
       if (buyCycleItem({ takeOffers: takeTrackedOffers, floor, reserve })) {
+        const postBanked = isLastMatchRound(m, gd) ? r15BankedBondPlan(m, ps, gd).keepUids : null;
+        const allAfter = ps.allChess();
+        for (const q of allAfter) {
+          if (beforeItemSpawnUids.has(q.uid)) continue;
+          const qRec = gd.chess(q.id);
+          if (!qRec) continue;
+          const base = gd.baseIdOf(q.id);
+          const qTag = classifyEngineRole(gd, qRec);
+          const hasGoldCopy = allAfter.some(
+            (x) => x.uid !== q.uid && gd.isGolden(x.id) && gd.baseIdOf(x.id) === base,
+          );
+          const keepConv = qTag.isConverter
+            && !hasGoldCopy
+            && converterTargetBonds(gd, qRec).some((cb) => isBondActivatable(m, gd, ps, cb) && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP);
+          const keepCopyFin = qTag.isCopyPrepFin && allAfter.filter((x) => gd.baseIdOf(x.id) === base).length <= 2;
+          const keepGold = gd.isGolden(q.id) && (gd.tierOf(q.id) || 1) >= 3 && !hasGoldCopy;
+          if (qRec.diyFor || keepConv || keepCopyFin || keepGold || postBanked?.has(q.uid)) {
+            keepUids.add(q.uid);
+          }
+        }
         acts++;
         dry = 0;
         yield;

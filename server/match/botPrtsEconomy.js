@@ -117,6 +117,7 @@ import {
   hasUnlockedEngine,
   HYPER_UNLOCKED_MIN_LP,
   INES_BASE,
+  isBondActivatable,
   isCustomKeepId,
   isLastMatchRound,
   isSaleLocked,
@@ -1137,11 +1138,10 @@ export function neededPrepEndCopiersOnFinalRound(m, ps, gd, pieces, bonds = null
     if (!p || p.kind !== 'chess') continue;
     const rec = typeof gd?.chess === 'function' ? gd.chess(p.id) : null;
     if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
-    const goldMul = gd.isGolden(p.id) ? 2 : 1;
-    const estStacks = estimateConverterStacks(gd, ps, rec) * goldMul;
+    const estStacks = estimateConverterStacks(gd, ps, rec);
     if (estStacks <= 0) continue;
     const targets = converterTargetBonds(gd, rec).filter((b) => {
-      if (isBondBlocked(m, gd, b)) return false;
+      if (!isBondActivatable(m, gd, ps, b)) return false;
       if (bonds && !bonds[b]?.active) return false;
       const layer = ps?.layers?.[b] ?? bonds?.[b]?.layers ?? 0;
       return layer < BOND_LAYER_CAP;
@@ -1265,7 +1265,7 @@ function hyperEnginePieceBonus(
     if (info.copyEndBases.has(base) && info.hasInBoardPrepEndPrinter) {
       if (isFinalRound && copierPlan) {
         const marginal = copyFinRank < 2 ? (copierPlan.marginalByCopy[copyFinRank] || 0) : 0;
-        bonus += marginal >= 40 ? Math.min(210, 35 + marginal * 1.1) : 0;
+        bonus += marginal >= 40 ? Math.min(480, 35 + marginal * 1.1) : 0;
       } else {
         bonus += 90 + Math.min(120, (info.bestPrepEndCopyBonus || 0) * 0.4);
       }
@@ -2072,7 +2072,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           const rec = gd.chess(p.id);
           if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
           for (const cb of converterTargetBonds(gd, rec)) {
-            if (!isBondBlocked(m, gd, cb)
+            if (isBondActivatable(m, gd, ps, cb)
               && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP
               && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK') {
               convBonds.add(cb);
@@ -2146,7 +2146,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         const rec = gd.chess(p.id);
         if (!rec) return 0;
         return converterTargetBonds(gd, rec)
-          .filter((b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP)
+          .filter((b) => isBondActivatable(m, gd, ps, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP)
           .length;
       };
       const convs = seed
@@ -2183,7 +2183,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
           const rec = gd.chess(p.id);
           if (!rec || !classifyEngineRole(gd, rec).isConverter) continue;
           for (const cb of converterTargetBonds(gd, rec)) {
-            if (!isBondBlocked(m, gd, cb)
+            if (isBondActivatable(m, gd, ps, cb)
               && (ps.layers?.[cb] || 0) < BOND_LAYER_CAP
               && gd.bond(cb)?.countMode !== 'BOARD_AND_DECK') {
               bossConvBonds.add(cb);
@@ -2218,7 +2218,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
     }
     const bankedBonds = (gd.bondIds || [])
       .filter((b) => {
-        if (isBondBlocked(m, gd, b)) return false;
+        if (!isBondActivatable(m, gd, ps, b)) return false;
         const bond = gd.bond(b);
         if (!bond || bond.countMode === 'BOARD_AND_DECK') return false;
         return (ps.layers?.[b] || 0) >= 100;
@@ -2279,7 +2279,7 @@ export function prtsChooseLineup(m, ps, ctx = buildContext(m, ps), { fast = fals
         const est = estimateConverterStacks(gd, ps, rec);
         if (est <= 0) continue;
         const hasRoom = converterTargetBonds(gd, rec).some(
-          (b) => !isBondBlocked(m, gd, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
+          (b) => isBondActivatable(m, gd, ps, b) && (ps.layers?.[b] || 0) < BOND_LAYER_CAP,
         );
         if (!hasRoom) continue;
         const pb = gd.baseIdOf(p.id);

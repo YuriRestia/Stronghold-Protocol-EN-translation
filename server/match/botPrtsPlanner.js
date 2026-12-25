@@ -178,7 +178,7 @@ function buildPlanSnapshot(m, ps) {
   return { world, env };
 }
 
-function instantiateShadow(snapshot, m, ps) {
+function instantiateShadow(snapshot, m, ps, { isolateProbe = false } = {}) {
   const sm = new ShadowMatch(snapshot.world, snapshot.env);
   sm.rngShop = m.rngShop.clone();
   sm.rngMeta = m.rngMeta.clone();
@@ -186,7 +186,7 @@ function instantiateShadow(snapshot, m, ps) {
   sm.uidSeq = m.uidSeq;
   sm._botPrtsPlanning = true;
   // the buy probes' budget, memo and timed flag hold across the copies of one prep (botPrtsProbe.js, row 6p2)
-  inheritPrtsProbe(m, sm);
+  inheritPrtsProbe(m, sm, { isolate: isolateProbe });
   return { sm, sps: sm.order[ps.seat] };
 }
 
@@ -1122,7 +1122,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   for (let i = 0; i < branches.length; i++) {
     if (i > 0 && liveClock && Date.now() - t0 > LIVE_TIME_BUDGET_MS) break;
     const branch = branches[i];
-    const { sm, sps } = instantiateShadow(snapshot, m, ps);
+    const { sm, sps } = instantiateShadow(snapshot, m, ps, { isolateProbe: i > 0 });
     const recorder = attachTapeRecorder(sps);
     syncPrtsState(sm, sps, { stance: effRole, foresight: useForesight });
     const mimicryCands = withMimicryProbe(null, () => branch.run(sm, sps));
@@ -1165,7 +1165,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const mimicSeed = candidates.find((c) => c.mimicryCands?.length >= 2);
   if (mimicSeed && (!liveClock || Date.now() - t0 < LIVE_TIME_BUDGET_MS * 0.8)) {
     for (const altBase of mimicSeed.mimicryCands.slice(1, 3)) {
-      const { sm, sps } = instantiateShadow(snapshot, m, ps);
+      const { sm, sps } = instantiateShadow(snapshot, m, ps, { isolateProbe: true });
       const recorder = attachTapeRecorder(sps);
       syncPrtsState(sm, sps, { stance: effRole, foresight: useForesight });
       withMimicryProbe(altBase, () => mimicSeed.branchRef.run(sm, sps));
@@ -1193,7 +1193,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
 
   // True 2-ply Snapshot Beam Expansion on the designated Hyper seat before leaf combat checks.
   if (isHyperBattery && ply2Seed && (!liveClock || Date.now() - t0 < LIVE_TIME_BUDGET_MS * 0.65)) {
-    const { sm: ply2Sm, sps: ply2Sps } = instantiateShadow(ply2Seed.snapshot, ply2Seed.sm, ply2Seed.sps);
+    const { sm: ply2Sm, sps: ply2Sps } = instantiateShadow(ply2Seed.snapshot, ply2Seed.sm, ply2Seed.sps, { isolateProbe: true });
     const ply2Rec = attachTapeRecorder(ply2Sps);
     if ((ply2Sps.shop?.level || 1) < 5) {
       const up = Math.max(0, ply2Sps.shop?.upgradePrice || 0);

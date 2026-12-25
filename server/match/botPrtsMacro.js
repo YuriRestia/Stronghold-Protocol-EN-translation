@@ -1924,6 +1924,13 @@ export function prtsLevelWant(m, ps, { spare = false, role = null } = {}) {
       const invL = engineBond ? (ps.layers?.[engineBond] || 0) : 0;
       const investActive = !!engineBond && !!ps.bonds?.[engineBond]?.active;
       const investMissing = !!engineBond && !isBondBlocked(m, gd, engineBond) && !investActive;
+      const engineSpinReady = investActive
+        || (!!ps.bonds?.visiShip?.active && visiL >= 60)
+        || (!!ps.bonds?.miraShip?.active && (ps.layers?.miraShip || 0) >= 50);
+      if (!spare && r >= 10 && r < gd.bossRound && !m._botPrtsPlanning && !!m.wave
+        && effPolicy.plannerIsHyperBattery(m, ps) && engineSpinReady) {
+        return -1;
+      }
       const l6Fast = effPolicy.allowLevelSix(m, ps, {
         r,
         bossRound: gd.bossRound,

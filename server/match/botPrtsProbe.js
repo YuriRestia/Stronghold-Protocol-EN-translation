@@ -114,9 +114,25 @@ function usedOf(m, ps) {
   return ledgerOf(m).used.get(ps.seat) || 0;
 }
 
-/** A copy of the match (botPrtsPlanner.js instantiateShadow) shares its original's ledger. */
-export function inheritPrtsProbe(from, to) {
-  if (from && to && from !== to) LEDGERS.set(to, ledgerOf(from));
+/** A copy of the match (botPrtsPlanner.js instantiateShadow) shares its original's ledger unless `isolate` is set. */
+export function inheritPrtsProbe(from, to, { isolate = false } = {}) {
+  if (!from || !to || from === to) return;
+  const base = ledgerOf(from);
+  if (!isolate) {
+    LEDGERS.set(to, base);
+    return;
+  }
+  LEDGERS.set(to, {
+    root: base.root,
+    timed: base.timed,
+    feed: base.feed,
+    round: base.round,
+    used: new Map(base.used),
+    ms: new Map(base.ms),
+    changed: new Map(base.changed),
+    memo: new Map(base.memo),
+    lines: new Set(base.lines),
+  });
 }
 
 /** The rehearsal count of a prep: m.botRehearsal within 0…POOL_MAX_CANDIDATES. */

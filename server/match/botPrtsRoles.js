@@ -491,6 +491,50 @@ export function isBondBlockedSimple(m, gd, bondId) {
 }
 
 /**
+ * True when `bondId` can actually be activated in this match.
+ * Unlike `isBondBlockedSimple`, this does NOT dismiss `m.disabledBonds` blindly:
+ * pool.js only bans chess whose every bond is disabled, while bondsMeta.js only skips `gd.modeInactiveBonds`.
+ */
+export function isBondActivatable(m, gd, ps, bondId) {
+  if (!bondId || !gd || gd.modeInactiveBonds?.has(bondId)) return false;
+  if (ps?.bonds?.[bondId]?.active) return true;
+  if (!isBondBlockedSimple(m, gd, bondId)) return true;
+
+  const th0 = gd.bond(bondId)?.thresholds?.[0] ?? 99;
+  const reachableBases = new Set();
+  for (const p of ps?.allChess?.() || []) {
+    if (!p || p.kind !== 'chess') continue;
+    if (pieceBonds(gd, p, m?.rules).includes(bondId)) {
+      reachableBases.add(gd.baseIdOf(p.id));
+    }
+  }
+  if (reachableBases.size >= th0) return true;
+
+  const entries = m?.pool?.entries;
+  if (entries instanceof Map) {
+    for (const [id, entry] of entries.entries()) {
+      const left = typeof entry === 'number' ? entry : (entry?.left ?? 0);
+      if (left <= 0) continue;
+      if ((gd.chess(id)?.bonds || []).includes(bondId)) {
+        reachableBases.add(gd.baseIdOf(id));
+      }
+    }
+    return reachableBases.size >= th0;
+  }
+  if (entries && typeof entries === 'object') {
+    for (const [id, entry] of Object.entries(entries)) {
+      const left = typeof entry === 'number' ? entry : (entry?.left ?? 0);
+      if (left <= 0) continue;
+      if ((gd.chess(id)?.bonds || []).includes(bondId)) {
+        reachableBases.add(gd.baseIdOf(id));
+      }
+    }
+    return reachableBases.size >= th0;
+  }
+  return false;
+}
+
+/**
  * True when at least one primary infinite fuel bond (investShip or visiShip) is unbanned.
  */
 export function isInfiniteViableSeed(m, ps) {
@@ -1077,7 +1121,7 @@ export function r15BankedBondPlan(m, ps, gd) {
   const candidates = [];
   const ownedByBond = new Map();
   for (const bId of gd.bondIds || []) {
-    if (isBondBlockedSimple(m, gd, bId)) continue;
+    if (!isBondActivatable(m, gd, ps, bId)) continue;
     const bond = gd.bond(bId);
     if (!bond || bond.countMode === 'BOARD_AND_DECK') continue;
     if (ps.bonds?.[bId]?.active) continue;
@@ -1120,7 +1164,7 @@ export function r15BankedBondPlan(m, ps, gd) {
       continue;
     }
     if (incompleteBonds >= 2) continue;
-    if (missingSum + cand.missing > 3) continue;
+    if (missingSum + cand.missing > 4) continue;
     targetList.push(cand);
     incompleteBonds++;
     missingSum += cand.missing;

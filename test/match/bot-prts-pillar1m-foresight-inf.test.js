@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 
 import { planProtected } from '../../server/match/aiEconomy.js';
 import { buildContext, investorMultiplier, makePrtsHandRoom, neededPrepEndCopiersOnFinalRound, prtsBuyLoopSteps, prtsBuyScore, prtsChooseLineup, prtsLineupScore, prtsNativeSellJunk, prtsOfferPick, prtsSpendPlan } from '../../server/match/botPrtsEconomy.js';
-import { buildPrtsRoundPlan, prtsHoldMerge } from '../../server/match/botPrtsMacro.js';
+import { buildPrtsRoundPlan, prtsHoldMerge, prtsLevelWant } from '../../server/match/botPrtsMacro.js';
+import { inheritPrtsProbe, prtsProbeCharge } from '../../server/match/botPrtsProbe.js';
 import { buyInfiniteCycleItem, buyOneBossGearOrProjection, equipPrtsItemsFull, liquidateHiddenRoundDeadPieces, useImmediateConsumables, withMimicryProbe } from '../../server/match/botPrtsItems.js';
-import { naturalInfiniteSteps, scoreCycleShopSlot, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
+import { naturalInfiniteSteps, scoreCycleShopSlot, sellNaturalCycleLeftovers, shouldRunNaturalInfinite } from '../../server/match/botPrtsEngine.js';
 import { applyHyperMultiplierRig, prtsFinishLayout, prtsHiddenCoreArrangeSteps, prtsPrepareTwoPicks } from '../../server/match/botPrtsPlacement.js';
 import { enforceEngineLayout, prtsEngineFollowThrough, prtsEngineState, prtsEngineSync } from '../../server/match/botPrtsRetrigger.js';
 import { PrtsHyperPolicy } from '../../server/match/botPrtsRoleHyper.js';
@@ -23,6 +24,7 @@ import {
   hasRetriggerOwned,
   HYPER_WARM_MIN_LP,
   investorKeepUids,
+  isBondActivatable,
   isHyperFarmingActive,
   MOUNTAIN_BASE,
   r15BankedBondPlan,
@@ -3123,6 +3125,133 @@ test('Pillar 1-m v28: naturalInfiniteSteps with allowLevelUp=false stays at Shop
     let steps = 0;
     while (steps < 12 && !gen.next().done) steps++;
     assert.equal(ps.shop.level, 5, 'allowLevelUp=false must prevent auto-leveling L5->L6 on shop 0');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v29: isBondActivatable keeps disabledBonds reachable via unbanned pool ops and r15BankedBondPlan targets Kjerag + Siracusa', () => {
+  const { m, gd, ps } = makeHyper(177, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    m.disabledBonds = ['kjeragShip'];
+    const silver = give(m, ps, 'chess_char_5_14_a', 'hand'); // SilverAsh the Reignfrost (kjeragShip + swiftShip)
+    const vulp = give(m, ps, 'chess_char_6_18_a', 'hand');
+    assert.ok(silver);
+    ps.recompute();
+    ps.layers.kjeragShip = 355;
+    ps.layers.siracusaShip = 348;
+    ps.bonds.kjeragShip = { count: 1, active: false, tier: 0, layers: 355 };
+    ps.bonds.siracusaShip = { count: 1, active: false, tier: 0, layers: 348 };
+
+    assert.equal(isBondActivatable(m, gd, ps, 'kjeragShip'), true, 'kjeragShip with unbanned multi-bond pool ops must remain activatable');
+    const plan = r15BankedBondPlan(m, ps, gd);
+    assert.ok(plan.targets.has('kjeragShip'), 'r15BankedBondPlan must target Kjerag despite m.disabledBonds');
+    if (vulp) {
+      assert.ok(plan.targets.has('siracusaShip'), 'missingSum <= 4 allows targeting two 2-missing bonds together');
+    }
+    assert.ok(plan.keepUids.has(silver.uid), 'SilverAsh must be kept for Kjerag');
+    if (gd.modeInactiveBonds?.size) {
+      const modeOff = [...gd.modeInactiveBonds][0];
+      assert.equal(isBondActivatable(m, gd, ps, modeOff), false, 'modeInactiveBonds must remain non-activatable');
+    }
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v29: sellNaturalCycleLeftovers keeps newly spawned non-golden converters and copiers', () => {
+  const { m, gd, ps } = makeHyper(178, { round: 15, lp: 15, funds: 12, level: 6 });
+  try {
+    setInvest(m, ps, 111);
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    const ast = give(m, ps, ASTGENNE_BASE, 'hand');
+    const saria = give(m, ps, SARIA_BASE, 'hand');
+    const fodder = give(m, ps, 'chess_char_1_03_a', 'hand');
+    ps.recompute();
+    ps.layers.arcaneShip = 574;
+    ps.layers.skillfulShip = 54;
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 574 };
+    ps.bonds.skillfulShip = { count: 2, active: true, tier: 1, layers: 54 };
+
+    const keepUids = new Set([dusk.uid]);
+    sellNaturalCycleLeftovers(m, ps, gd, keepUids, null, false, false);
+    assert.ok(ps.find(ast.uid), 'non-golden uncapped Astgenne spawned outside keepUids must NOT be sold');
+    assert.ok(ps.find(saria.uid), 'non-golden Saria with uncapped converter must NOT be sold');
+    assert.ok(keepUids.has(ast.uid) && keepUids.has(saria.uid), 'protected non-golden converter/copier must be added to keepUids');
+    assert.equal(ps.find(fodder.uid), null, 'unrelated fodder must still be sold');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v29: neededPrepEndCopiersOnFinalRound does not double-count golden *Dusk', () => {
+  const { m, gd, ps } = makeHyper(179, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    const dusk = give(m, ps, gd.goldenIdOf(DUSK_BASE), 'board', legalTileFor(m, ps, gd.goldenIdOf(DUSK_BASE)));
+    ps.recompute();
+    ps.round.gainedChess = 55;
+    ps.layers.yanShip = 999;
+    ps.layers.arcaneShip = 574;
+    ps.bonds.yanShip = { count: 3, active: true, tier: 1, layers: 999 };
+    ps.bonds.arcaneShip = { count: 2, active: true, tier: 1, layers: 574 };
+
+    const plan = neededPrepEndCopiersOnFinalRound(m, ps, gd, [dusk], ps.bonds);
+    assert.equal(plan.needed, 1, 'golden *Dusk produces 220L against 425L room, so 1 copier is needed');
+    assert.equal(plan.marginalByCopy[0], 205, '1st copier marginal gain must be 205L (999 - 574 - 220)');
+    assert.equal(plan.marginalByCopy[1], 0, '2nd copier hits cap with 0 marginal gain');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v29: prtsLevelWant defers paid L5->L6 to planner on engine-ready Hyper R13 while keeping _botPrtsPlanning allowed', () => {
+  const { m, ps } = makeHyper(180, { round: 13, lp: 15, funds: 40, level: 5 });
+  try {
+    setInvest(m, ps, 161);
+    ps.shop.upgradePrice = 9;
+    m.wave = { id: 'w13', spawns: [] };
+    ps.recompute();
+    assert.equal(prtsLevelWant(m, ps, { spare: false }), -1, 'pre-planner paid L5->L6 must defer to planPrtsPrep');
+    m._botPrtsPlanning = true;
+    assert.equal(prtsLevelWant(m, ps, { spare: false }), 9, 'inside planner (_botPrtsPlanning=true) L5->L6 must remain allowed');
+    m._botPrtsPlanning = false;
+    ps.shop.upgradePrice = 0;
+    assert.equal(prtsLevelWant(m, ps, { spare: false }), 0, 'free L5->L6 upgrade must still fire immediately');
+  } finally {
+    m.dispose();
+  }
+});
+
+test('Pillar 1-m v29: inheritPrtsProbe isolate=true detaches speculative branch ledger from live match', () => {
+  const { m, ps } = makeHyper(181, { round: 10, lp: 20, funds: 20, level: 5 });
+  const { m: sm } = makeHyper(182, { round: 10, lp: 20, funds: 20, level: 5 });
+  try {
+    m.botRehearsal = 6;
+    const before = prtsProbeCharge(m, ps);
+    inheritPrtsProbe(m, sm, { isolate: true });
+    assert.equal(prtsProbeCharge(m, ps), before, 'isolating shadow ledger must leave live probe charge unchanged');
+    assert.equal(prtsProbeCharge(sm, sm.order[ps.seat]), before, 'isolated shadow starts with same count snapshot');
+  } finally {
+    m.dispose();
+    sm.dispose();
+  }
+});
+
+test('Pillar 1-m v29: equipPrtsItemsFull pairs loose banked emblem onto carrier already holding unpaired Damazti Isomorph', () => {
+  const { m, ps } = makeHyper(183, { round: 15, lp: 15, funds: 10, level: 6 });
+  try {
+    const carrier = give(m, ps, SARIA_BASE, 'board', legalTileFor(m, ps, SARIA_BASE));
+    const morph = giveItem(m, ps, 'chess_item_6_09_e_a', 'hand');
+    ps.equip(morph.uid, carrier.uid);
+    const other = give(m, ps, 'chess_char_5_12_b', 'board', legalTileFor(m, ps, 'chess_char_5_12_b'));
+    const swiftEmblem = giveItem(m, ps, 'chess_item_3_05_e_a', 'hand');
+    ps.recompute();
+    ps.layers.swiftShip = 672;
+    ps.bonds.swiftShip = { count: 0, active: false, tier: 0, layers: 672 };
+
+    equipPrtsItemsFull(m, ps);
+    assert.ok((carrier.items || []).some((it) => it.uid === swiftEmblem.uid), 'loose banked-bond emblem must pair onto carrier holding unpaired Damazti');
+    assert.equal((other.items || []).some((it) => it.uid === swiftEmblem.uid), false, 'must not strand emblem on carrier without Damazti');
   } finally {
     m.dispose();
   }
