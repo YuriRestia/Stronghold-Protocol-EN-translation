@@ -4015,7 +4015,7 @@ export function prtsTakeOffers(m, ps, { dropOnFail = true, freeHandRoom = null }
     const before = shouldSellMorph ? new Set(ps.allChess().map((p) => p.uid)) : null;
 
     if (!tryAction(() => ps.pickReward(best))) {
-      if (!dropOnFail) break;
+      if (!dropOnFail || ps._prtsNoDropOffers) break;
       ps.offers.shift();
       ps.dirty?.();
       continue;

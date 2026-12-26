@@ -7,7 +7,7 @@
 
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from './board.js';
-import { fieldModel, PLAN_DIRS } from './bot.js';
+import { fieldModel, PLAN_DIRS, rangeRec, rangeTiles } from './bot.js';
 import { frontOf } from '../sim/dir.js';
 import { naturalInfinitePass, prtsTakeOffers } from './botPrtsEconomy.js';
 import { shouldRunNaturalInfinite } from './botPrtsEngine.js';
@@ -83,13 +83,23 @@ function recordEvalBuildFailure(target, reason) {
   }
 }
 
+const nowMs = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
+const STATE_SIG_FIELDS = Object.freeze(['funds', 'hand', 'board', 'shop', 'offers']);
+
+function roundMs(n) {
+  return Math.round((Number(n) || 0) * 10) / 10;
+}
+
 /**
  * Exact shadow `O` for `board`, or `null` when `prtsPrepEndState` cannot build the requested board.
  * Amendment v2.5 Part A/C: NEVER converts `cannotBuild` into `0`.
  */
 function evalO(m, ps, board = ps?.board, stats = null) {
+  const trackMs = stats && typeof stats.evalMs === 'number';
+  const t0 = trackMs ? nowMs() : 0;
   if (stats) stats.evalCalls++;
   const res = evalPrtsPrepEndExact(m, ps, board);
+  if (trackMs) stats.evalMs += nowMs() - t0;
   if (!res || res.cannotBuild) {
     recordEvalBuildFailure(stats || ps?._prtsLastPrepLog, res?.reason || 'null');
     return null;
@@ -148,15 +158,20 @@ function emptyCdPolish() {
   return {
     budgetCap: MAX_CD_REHEARSALS,
     budgetUsed: 0,
-    partC: { tried: 0, accepted: 0, ms: 0, byLine: [] },
+    partC: { tried: 0, accepted: 0, earlyStopped: 0, ms: 0, rehMs: 0, evalOMs: 0, otherMs: 0, byLine: [] },
     partD: {
       iterations: 0,
       generated: 0,
       tried: 0,
       accepted: 0,
+      earlyStopped: 0,
       ms: 0,
+      rehMs: 0,
+      evalOMs: 0,
+      otherMs: 0,
       selectionRule: 'oRaising_half_then_power_delta_cap_20_per_iter',
     },
+    secondCandidate: null,
   };
 }
 
@@ -169,6 +184,9 @@ function serializeEval(ev) {
     reason: ev.reason ?? null,
     killed: !!ev.killed,
     killTime: Number.isFinite(ev.killTime) ? ev.killTime : null,
+    earlyStopped: !!ev.earlyStopped,
+    notBetter: !!ev.notBetter,
+    earlyStopTicks: ev.earlyStopTicks ?? null,
     ownBossDamage: Math.round(Number(ev.ownBossDamage) || 0),
     totalBossDamage: Math.round(Number(ev.totalBossDamage) || 0),
     poolMax: ev.poolMax ?? null,
@@ -271,6 +289,16 @@ export function cheapStateSig(ps) {
   return `${ps?.funds ?? 0}|${hand}|${board}|${shop}|${offers}`;
 }
 
+export function diffStateSigFields(expected, actual) {
+  const expParts = String(expected ?? '').split('|');
+  const actParts = String(actual ?? '').split('|');
+  const out = [];
+  for (let i = 0; i < STATE_SIG_FIELDS.length; i++) {
+    if (expParts[i] !== actParts[i]) out.push(STATE_SIG_FIELDS[i]);
+  }
+  return out;
+}
+
 /**
  * Wraps mutating PlayerState methods on a disposable shadow copy to record a replayable tape.
  * Supports atomic multi-op groups (relocating swaps, Stage E layouts, item reclaim) and
@@ -278,6 +306,8 @@ export function cheapStateSig(ps) {
  * and record the whole sequence as one atomic move.
  */
 function attachTapeRecorder(sps, { protectedUids = null, onMergeRepair = null, parentMergedInto = null } = {}) {
+  // Step U3 Part E: never let prtsTakeOffers mutate ps.offers off-tape on a recorded shadow seat.
+  sps._prtsNoDropOffers = true;
   const tape = [];
   const mergedInto = new Map(parentMergedInto || []);
   const knownRefs = new Map();
@@ -1716,26 +1746,90 @@ function boardChessCount(ps) {
   return n;
 }
 
+function earlyStopTicksFor(bestEval) {
+  if (!bestEval?.killed) return null;
+  const ticks = Number.isInteger(bestEval.ticks) && bestEval.ticks > 0
+    ? bestEval.ticks
+    : (Number.isFinite(bestEval.killTime) ? Math.ceil(bestEval.killTime * 30) : 0);
+  // +1 tick so a candidate tying bestEval.killTime can still win on the activeLayers tie-breaker.
+  return ticks > 0 ? ticks + 1 : null;
+}
+
+function compareCandidates(a, b) {
+  const cmp = compareUv37Outcomes(a.eval, b.eval);
+  if (cmp !== 0) return cmp;
+  return b.actionsCount - a.actionsCount;
+}
+
+function syncCandidateSummary(cand) {
+  if (!cand?.summary) return;
+  cand.summary.killed = !!cand.eval.killed;
+  cand.summary.killTime = Number.isFinite(cand.eval.killTime) ? cand.eval.killTime : null;
+  cand.summary.earlyStopped = !!cand.eval.earlyStopped;
+  cand.summary.notBetter = !!cand.eval.notBetter;
+  cand.summary.earlyStopTicks = cand.eval.earlyStopTicks ?? null;
+  cand.summary.ownBossDamage = Math.round(Number(cand.eval.ownBossDamage) || 0);
+  cand.summary.activeLayers = Number(cand.eval.activeLayers) || 0;
+  cand.summary.totalLayers = Number(cand.eval.totalLayers) || 0;
+  cand.summary.actionsCount = cand.actionsCount;
+  cand.summary.sig = cand.sig;
+}
+
+function combatFallbackDir(gd, chessRec, r, c, model) {
+  const rRec = rangeRec(gd, chessRec);
+  const laneTiles = model?.lead?.tiles;
+  const laneSet = laneTiles?.length ? new Set(laneTiles.map(([lr, lc]) => tileKey(lr, lc))) : model?.index;
+  if (!rRec || !laneSet?.size) return 'RIGHT';
+  let bestDir = 'RIGHT';
+  let bestHits = -1;
+  for (const dir of PLAN_DIRS) {
+    let hits = 0;
+    for (const [tr, tc] of rangeTiles(rRec, r, c, dir)) {
+      if (laneSet.has(tileKey(tr, tc))) hits++;
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestDir = dir;
+    }
+  }
+  return bestDir;
+}
+
 /**
- * Step U2 Part C: on a kept `start_board` candidate, while deploy cap leaves free slots,
- * greedily add hand pieces one at a time while `compareUv37Outcomes` says the result is better.
- * Shares the 40-rehearsal cap with Part D.
+ * Step U3 Part C: on a candidate whose deploy cap leaves free slots, greedily add hand pieces one at a time
+ * using `dirsForFlags` (inferred combat facing for non-positional units, all 4 `PLAN_DIRS` for positional units)
+ * and `placementEquivClass` dedup, stopping each trial deterministically at `bestSoFar` kill ticks (Part D).
+ * Records millisecond split: `rehMs`, `evalOMs`, `otherMs` (Part H).
  */
-function fillFreeSlotsByUv37(cm, cps, rec, line, cdBudget, log, timings, stats) {
-  const t0 = Date.now();
+function fillFreeSlotsByUv37(cand, cdBudget, log, timings, { evalTarget = null } = {}) {
+  const t0 = nowMs();
+  const cm = cand?.sm;
+  const cps = cand?.sps;
+  if (!cm || !cps || !(cm.botRehearsal > 0) || cdBudget.used >= cdBudget.cap) return;
   const gd = gdOf(cm, cps);
   const deployCap = cps.deployCap ?? cps.deployLimit ?? 0;
-  if (!(cm.botRehearsal > 0) || boardChessCount(cps) >= deployCap || cdBudget.used >= cdBudget.cap) {
-    return;
-  }
+  if (boardChessCount(cps) >= deployCap) return;
 
-  let curEval = rehearsePrtsBossWithPrepEnd(cm, cps, cps.board);
+  const cdPartC = log.cdPolish.partC;
+  const partCStats = { forks: 0, evalCalls: 0, evalMs: 0, evalDiag: log };
+  let rehMs = 0;
   let lineTried = 0;
   let lineAccepted = 0;
-  const cdPartC = log.cdPolish.partC;
+  let lineEarlyStopped = 0;
+  let curEval = evalTarget || cand.eval;
 
+  const model = fieldModel(cm, cps, true);
   while (boardChessCount(cps) < deployCap && cdBudget.used < cdBudget.cap) {
     const deployMap = cps.deployMap();
+    const hasGlobalSameRowRef = Array.isArray(cps?.refs) && cps.refs.some((ref) => (
+      ref?.key === 'global_special_choice_prep_finish_same_row_at_least'
+      || String(ref?.key || '').includes('same_row')
+    ));
+    const rawBoardEntries = [...cps.board.entries()].filter(([, p]) => p?.kind === 'chess');
+    const flagsByUid = new Map();
+    for (const [, p] of rawBoardEntries) flagsByUid.set(p.uid, prepEndFlagsOf(gd, p.id));
+    const addBaseCtx = buildBoardBaseContext(rawBoardEntries, flagsByUid, -1, hasGlobalSameRowRef);
+
     const seenHand = new Set();
     const trials = [];
     for (const h of cps.hand || []) {
@@ -1749,24 +1843,28 @@ function fillFreeSlotsByUv37(cm, cps, rec, line, cdBudget, log, timings, stats) 
       const freeTiles = legalTiles(deployMap, cls).filter(([r, c]) => !cps.board.has(tileKey(r, c)));
       if (!freeTiles.length) continue;
 
-      // Evaluate exact O across free tiles to pick up to 2 distinct placements per unique hand unit.
-      let bestO = -Infinity;
-      let bestTile = null;
+      const hFlags = prepEndFlagsOf(gd, h.id);
+      const tierScore = (gd.tierOf(h.id) || 1) + (gd.isGolden(h.id) ? 2 : 0) + (h.items?.length || 0);
+      const seenClass = new Set();
+      const bestByDir = new Map();
       for (const [r, c] of freeTiles) {
         const key = tileKey(r, c);
-        const dir = 'RIGHT';
-        const trial = new Map(cps.board);
-        trial.set(key, { ...h, dir });
-        const o = evalO(cm, cps, trial, stats) ?? -Infinity;
-        if (o > bestO) {
-          bestO = o;
-          bestTile = { r, c, key, dir, o, trial };
+        const fallbackDir = combatFallbackDir(gd, chessRec, r, c, model);
+        const hDirs = dirsForFlags(hFlags, fallbackDir);
+        for (const dir of hDirs) {
+          const clsKey = `${dir}|${placementEquivClass(cps.board, null, addBaseCtx, hFlags, r, c, dir, key)}`;
+          if (seenClass.has(clsKey)) continue;
+          seenClass.add(clsKey);
+          const trial = new Map(cps.board);
+          trial.set(key, { ...h, dir });
+          const o = evalO(cm, cps, trial, partCStats) ?? -Infinity;
+          const prev = bestByDir.get(dir);
+          if (!prev || o > prev.o) {
+            bestByDir.set(dir, { piece: h, r, c, key, dir, o, trial, tierScore });
+          }
         }
       }
-      if (bestTile) {
-        const tierScore = (gd.tierOf(h.id) || 1) + (gd.isGolden(h.id) ? 2 : 0) + (h.items?.length || 0);
-        trials.push({ piece: h, ...bestTile, tierScore });
-      }
+      for (const entry of bestByDir.values()) trials.push(entry);
     }
     if (!trials.length) break;
 
@@ -1775,45 +1873,87 @@ function fillFreeSlotsByUv37(cm, cps, rec, line, cdBudget, log, timings, stats) 
     const toTry = trials.slice(0, Math.min(remaining, trials.length));
 
     let bestPick = null;
-    for (const cand of toTry) {
+    for (const tCand of toTry) {
       cdBudget.used++;
       lineTried++;
       cdPartC.tried++;
-      const ev = rehearsePrtsBossWithPrepEnd(cm, cps, cand.trial);
+      const maxTicks = earlyStopTicksFor(bestPick ? bestPick.ev : curEval);
+      const rT0 = nowMs();
+      const ev = rehearsePrtsBossWithPrepEnd(cm, cps, tCand.trial, { maxTicks });
+      rehMs += nowMs() - rT0;
+      if (ev.earlyStopped) {
+        lineEarlyStopped++;
+        cdPartC.earlyStopped++;
+      }
       if (compareUv37Outcomes(ev, curEval) > 0 && (!bestPick || compareUv37Outcomes(ev, bestPick.ev) > 0)) {
-        bestPick = { cand, ev };
+        bestPick = { cand: tCand, ev };
       }
     }
     if (!bestPick) break;
 
+    const rec = attachTapeRecorder(cps);
     const ok = rec.atomic('fill_free_slot', () => (
       tryAction(() => cps.move(bestPick.cand.piece.uid, { area: 'board', row: bestPick.cand.r, col: bestPick.cand.c }, bestPick.cand.dir))
     ));
+    rec.setRecording(false);
     if (!ok) break;
+
     curEval = bestPick.ev;
+    cand.eval = bestPick.ev;
+    cand.tape = rec.tape.length > 0 ? [...cand.tape, ...rec.tape] : cand.tape;
+    cand.actionsCount = cand.tape.length;
+    cand.sig = cheapStateSig(cps);
+    syncCandidateSummary(cand);
     lineAccepted++;
     cdPartC.accepted++;
   }
 
-  const dt = Date.now() - t0;
-  cdPartC.ms += dt;
-  timings.partCMs += dt;
+  const dt = nowMs() - t0;
+  const evalOMs = partCStats.evalMs;
+  const otherMs = Math.max(0, dt - rehMs - evalOMs);
+  cdPartC.ms = roundMs(cdPartC.ms + dt);
+  cdPartC.rehMs = roundMs(cdPartC.rehMs + rehMs);
+  cdPartC.evalOMs = roundMs(cdPartC.evalOMs + evalOMs);
+  cdPartC.otherMs = roundMs(cdPartC.otherMs + otherMs);
+  timings.partCMs = roundMs(timings.partCMs + dt);
   log.cdPolish.budgetUsed = cdBudget.used;
   if (lineTried > 0 || lineAccepted > 0) {
-    cdPartC.byLine.push({ line, tried: lineTried, accepted: lineAccepted, ms: dt });
+    cdPartC.byLine.push({
+      line: cand.line,
+      board: cand.board,
+      tried: lineTried,
+      accepted: lineAccepted,
+      earlyStopped: lineEarlyStopped,
+      ms: roundMs(dt),
+      rehMs: roundMs(rehMs),
+      evalOMs: roundMs(evalOMs),
+      otherMs: roundMs(otherMs),
+    });
   }
 }
 
-function evaluateCandidateEndState(candSm, candSps, line, boardKind, tape, log, timings, extraMeta = null) {
-  const rehT0 = Date.now();
-  const ev = rehearsePrtsBossWithPrepEnd(candSm, candSps, candSps.board);
-  timings.rehearsalMs += Date.now() - rehT0;
+function evaluateCandidateEndState(
+  candSm,
+  candSps,
+  line,
+  boardKind,
+  tape,
+  log,
+  timings,
+  { maxTicks = null, extraMeta = null } = {},
+) {
+  const rehT0 = nowMs();
+  const ev = rehearsePrtsBossWithPrepEnd(candSm, candSps, candSps.board, { maxTicks });
+  timings.rehearsalMs = roundMs(timings.rehearsalMs + (nowMs() - rehT0));
   const sig = cheapStateSig(candSps);
   const summary = {
     line,
     board: boardKind,
     killed: !!ev.killed,
     killTime: Number.isFinite(ev.killTime) ? ev.killTime : null,
+    earlyStopped: !!ev.earlyStopped,
+    notBetter: !!ev.notBetter,
+    earlyStopTicks: ev.earlyStopTicks ?? null,
     ownBossDamage: Math.round(Number(ev.ownBossDamage) || 0),
     activeLayers: Number(ev.activeLayers) || 0,
     totalLayers: Number(ev.totalLayers) || 0,
@@ -1847,12 +1987,20 @@ function buildBoardCandidatesForLine(
   protectedUids,
   startBoardSnap,
   mergedIntoMap,
-  cdBudget,
   stats,
   timings,
   log,
+  bestTracker,
 ) {
   const out = [];
+  const evalAndTrack = (cSm, cSps, boardKind, tape, extraMeta = null) => {
+    const maxTicks = earlyStopTicksFor(bestTracker?.eval);
+    const cand = evaluateCandidateEndState(cSm, cSps, line, boardKind, tape, log, timings, { maxTicks, extraMeta });
+    if (bestTracker && (!bestTracker.eval || compareUv37Outcomes(cand.eval, bestTracker.eval) > 0)) {
+      bestTracker.eval = cand.eval;
+    }
+    return cand;
+  };
 
   // 1) Line's own final board.
   let ownTape = lineTape;
@@ -1867,7 +2015,7 @@ function buildBoardCandidatesForLine(
     ownSps = tps;
     ownTape = rec.tape.length > 0 ? [...lineTape, ...rec.tape] : lineTape;
   }
-  out.push(evaluateCandidateEndState(ownSm, ownSps, line, 'line_final', ownTape, log, timings));
+  out.push(evalAndTrack(ownSm, ownSps, 'line_final', ownTape));
 
   // 2) Stage E placement for this line's end state.
   {
@@ -1883,13 +2031,13 @@ function buildBoardCandidatesForLine(
     rec.setRecording(false);
     if (applied.ok) {
       const fullTape = rec.tape.length > 0 ? [...lineTape, ...rec.tape] : lineTape;
-      out.push(evaluateCandidateEndState(cm, cps, line, 'stage_e', fullTape, log, timings));
+      out.push(evalAndTrack(cm, cps, 'stage_e', fullTape));
     } else {
       log.droppedCandidates.push({ line, board: 'stage_e', reason: applied.reason || 'stage_e_layout_failed' });
     }
   }
 
-  // 3) Step U2 Part B & C: kept start-of-prep board (mapping merged pieces to their elite on the same tile/facing).
+  // 3) Step U3 Part B: kept start-of-prep board (no Part C rehearsals yet — only winner / #2 get budget).
   const startPlan = buildStartBoardPlan(lineSps, startBoardSnap, mergedIntoMap);
   if (!startPlan.ok) {
     log.droppedCandidates.push({ line, board: 'start_board', reason: startPlan.reason || 'start_board_unavailable' });
@@ -1898,22 +2046,14 @@ function buildBoardCandidatesForLine(
     const rec = attachTapeRecorder(cps, { protectedUids, parentMergedInto: mergedIntoMap });
     const applied = rec.atomic('board_layout', () => applyTargetBoardLayout(cps, startPlan.target));
     if (applied.ok && !cps.tempEmpty) tryAction(() => cps.resolveTemp());
+    rec.setRecording(false);
     if (applied.ok) {
-      fillFreeSlotsByUv37(cm, cps, rec, line, cdBudget, log, timings, stats);
-      rec.setRecording(false);
       const fullTape = rec.tape.length > 0 ? [...lineTape, ...rec.tape] : lineTape;
-      out.push(evaluateCandidateEndState(
-        cm,
-        cps,
-        line,
-        'start_board',
-        fullTape,
-        log,
-        timings,
-        { mergedStartPieces: startPlan.mergedCount, soldStartPieces: startPlan.soldMissing },
-      ));
+      out.push(evalAndTrack(cm, cps, 'start_board', fullTape, {
+        mergedStartPieces: startPlan.mergedCount,
+        soldStartPieces: startPlan.soldMissing,
+      }));
     } else {
-      rec.setRecording(false);
       log.droppedCandidates.push({ line, board: 'start_board', reason: applied.reason || 'start_board_layout_failed' });
     }
   }
@@ -1934,20 +2074,21 @@ function movePowerDelta(gd, mv) {
 }
 
 /**
- * Step U2 Part D: run judge-scored single board moves (existing generator + equivalence classes) on the winning
- * candidate, repeating until no improving move exists or the shared 40-rehearsal budget (C + D) is exhausted.
+ * Step U3 Part D & H: run judge-scored single board moves (existing generator + equivalence classes) on a candidate,
+ * stopping each trial deterministically at `bestSoFar` kill ticks and splitting ms into `rehMs`, `evalOMs`, `otherMs`.
  */
-function polishWinnerByUv37(winner, cdBudget, log, boardStats, timings) {
-  const t0 = Date.now();
+function polishWinnerByUv37(winner, cdBudget, log, boardStats, timings, { evalTarget = null } = {}) {
+  const t0 = nowMs();
   const wsm = winner?.sm;
   const wsps = winner?.sps;
   if (!wsm || !wsps || !(wsm.botRehearsal > 0) || cdBudget.used >= cdBudget.cap) return;
 
   const gd = gdOf(wsm, wsps);
-  const stats = { forks: 0, evalCalls: 0, evalDiag: log };
+  const stats = { forks: 0, evalCalls: 0, evalMs: 0, evalDiag: log };
   const rejected = new Set();
   const cdPartD = log.cdPolish.partD;
-  let curEval = winner.eval;
+  let rehMs = 0;
+  let curEval = evalTarget || winner.eval;
 
   while (cdBudget.used < cdBudget.cap) {
     const { baseO, moves } = collectSingleBoardMoveCandidates(wsm, wsps, { rejectedMoves: rejected, stats, boardStats });
@@ -1985,7 +2126,11 @@ function polishWinnerByUv37(winner, cdBudget, log, boardStats, timings) {
     for (const mv of selected) {
       cdBudget.used++;
       cdPartD.tried++;
-      const ev = rehearsePrtsBossWithPrepEnd(wsm, wsps, mv.trial);
+      const maxTicks = earlyStopTicksFor(best ? best.ev : curEval);
+      const rT0 = nowMs();
+      const ev = rehearsePrtsBossWithPrepEnd(wsm, wsps, mv.trial, { maxTicks });
+      rehMs += nowMs() - rT0;
+      if (ev.earlyStopped) cdPartD.earlyStopped++;
       if (compareUv37Outcomes(ev, curEval) > 0 && (!best || compareUv37Outcomes(ev, best.ev) > 0)) {
         best = { mv, ev };
       }
@@ -2010,22 +2155,32 @@ function polishWinnerByUv37(winner, cdBudget, log, boardStats, timings) {
     cdPartD.accepted++;
   }
 
-  const dt = Date.now() - t0;
-  cdPartD.ms += dt;
-  timings.partDMs += dt;
+  const dt = nowMs() - t0;
+  const evalOMs = stats.evalMs;
+  const otherMs = Math.max(0, dt - rehMs - evalOMs);
+  cdPartD.ms = roundMs(cdPartD.ms + dt);
+  cdPartD.rehMs = roundMs(cdPartD.rehMs + rehMs);
+  cdPartD.evalOMs = roundMs(cdPartD.evalOMs + evalOMs);
+  cdPartD.otherMs = roundMs(cdPartD.otherMs + otherMs);
+  timings.partDMs = roundMs(timings.partDMs + dt);
   log.cdPolish.budgetUsed = cdBudget.used;
-  if (winner.summary) {
-    winner.summary.killed = !!winner.eval.killed;
-    winner.summary.killTime = Number.isFinite(winner.eval.killTime) ? winner.eval.killTime : null;
-    winner.summary.ownBossDamage = Math.round(Number(winner.eval.ownBossDamage) || 0);
-    winner.summary.activeLayers = Number(winner.eval.activeLayers) || 0;
-    winner.summary.totalLayers = Number(winner.eval.totalLayers) || 0;
-    winner.summary.actionsCount = winner.actionsCount;
-    winner.summary.sig = winner.sig;
-  }
+  syncCandidateSummary(winner);
 }
 
-function runEconomyLine(m, ps, gd, line, refPrice, protectedUids, startState, liqState, boardStats, timings, evalDiag) {
+function runEconomyLine(
+  m,
+  ps,
+  gd,
+  line,
+  refPrice,
+  protectedUids,
+  startState,
+  liqState,
+  boardStats,
+  timings,
+  evalDiag,
+  { runFollowThrough = null } = {},
+) {
   const t0 = Date.now();
   const stats = { forks: 0, evalCalls: 0, evalDiag };
   const useSource = line === 'G0+liq' ? liqState : startState;
@@ -2039,6 +2194,8 @@ function runEconomyLine(m, ps, gd, line, refPrice, protectedUids, startState, li
   if (line !== 'G0+keepStart') {
     runStageEGenerator(sm, sps, gd, refPrice, protectedUids, stats, boardStats, { recorder });
   } else {
+    // Step U3 Part A: run follow-through on the G0+keepStart copy (start-of-prep board pieces remain protected).
+    if (typeof runFollowThrough === 'function') runFollowThrough(sm, sps);
     // Do not call liquidateHiddenRoundDeadPieces when protecting start-of-prep board pieces from sale.
     const safeOffers = () => safeStageETakeOffers(sm, sps, { stats, boardStats, recorder });
     useImmediateConsumables(sm, sps, { takeOffers: safeOffers });
@@ -2111,9 +2268,38 @@ function runEconomyLine(m, ps, gd, line, refPrice, protectedUids, startState, li
   };
 }
 
-function finalizeChosenWinner(winner, candidates, log, cdBudget, boardStats, timings) {
+/**
+ * Step U3 Part B: pick FIRST across all candidates, then spend the shared 40-rehearsal cap in strict order:
+ *   1. Part C (free slots) on the winner if its board has any.
+ *   2. Part D (judge-scored single board moves) on the winner.
+ *   3. Only remaining budget goes to the #2 candidate if it is a kept-board (`start_board`) candidate,
+ *      re-picking if #2 overtakes #1. Zero rehearsals spent on any candidate below #2.
+ */
+function selectAndPolishWinner(candidates, cdBudget, log, boardStats, timings) {
+  const ranked = candidates.slice().sort((a, b) => -compareCandidates(a, b));
+  let winner = ranked[0];
+  const second = ranked[1] || null;
+
+  fillFreeSlotsByUv37(winner, cdBudget, log, timings, { evalTarget: winner.eval });
+  polishWinnerByUv37(winner, cdBudget, log, boardStats, timings, { evalTarget: winner.eval });
+
+  if (second && second.board === 'start_board' && cdBudget.used < cdBudget.cap) {
+    const usedBefore = cdBudget.used;
+    let baseTarget = second.eval.earlyStopped ? winner.eval : second.eval;
+    fillFreeSlotsByUv37(second, cdBudget, log, timings, { evalTarget: baseTarget });
+    baseTarget = second.eval.earlyStopped ? winner.eval : second.eval;
+    polishWinnerByUv37(second, cdBudget, log, boardStats, timings, { evalTarget: baseTarget });
+    const overtook = compareCandidates(second, winner) > 0;
+    log.cdPolish.secondCandidate = {
+      line: second.line,
+      board: second.board,
+      budgetSpent: cdBudget.used - usedBefore,
+      overtook,
+    };
+    if (overtook) winner = second;
+  }
+
   winner.summary.chosen = true;
-  polishWinnerByUv37(winner, cdBudget, log, boardStats, timings);
   log.noRehearsal = log.noRehearsal || candidates.some((c) => !!c.eval?.noRehearsal);
   log.chosenPlan = `${winner.line}:${winner.board}`;
   log.chosenLine = winner.line;
@@ -2124,7 +2310,7 @@ function finalizeChosenWinner(winner, candidates, log, cdBudget, boardStats, tim
   return winner;
 }
 
-function chooseBestUv37Plan(m, ps, gd, log, passNum = 1) {
+function chooseBestUv37Plan(m, ps, gd, log, passNum = 1, { runFollowThrough = null } = {}) {
   const refPrice = gd.refreshPrice || 1;
   const boardStats = log.boardOptStats;
   const timings = log.timingsMs;
@@ -2133,6 +2319,7 @@ function chooseBestUv37Plan(m, ps, gd, log, passNum = 1) {
   const startBoardSnap = snapshotBoardState(ps);
   const startBoardUids = new Set(startBoardSnap.board.map((e) => e.uid));
   const candidates = [];
+  const bestTracker = { eval: null };
 
   // Part F (U1): untouched start-of-prep board ("do nothing but end the prep").
   {
@@ -2142,19 +2329,21 @@ function chooseBestUv37Plan(m, ps, gd, log, passNum = 1) {
     if (!uSps.tempEmpty) tryAction(() => uSps.resolveTemp());
     uRec.setRecording(false);
     const untouchedCand = evaluateCandidateEndState(uSm, uSps, 'untouched', 'start_board', uRec.tape, log, timings);
+    bestTracker.eval = untouchedCand.eval;
     if (passNum === 1) {
       log.startBoardEval = serializeEval(untouchedCand.eval);
     }
     candidates.push(untouchedCand);
   }
 
-  // Shared base board optimization for G0 / G0+liq (no step-wise boss checks).
+  // Shared base board optimization for G0 / G0+liq (runs follow-through first on the copy per U3 Part A).
   const baseT0 = Date.now();
   const baseStats = { forks: 0, evalCalls: 0, evalDiag: log };
   const { sm: baseSm, sps: baseSps } = trackedFork(m, ps, baseStats);
   const baseRecorder = attachTapeRecorder(baseSps, {
     onMergeRepair: createMergeRepair(baseSm, baseStats, boardStats, timings),
   });
+  if (typeof runFollowThrough === 'function') runFollowThrough(baseSm, baseSps);
   const baseOptO = optimizeBoardStep(baseSm, baseSps, {
     stats: baseStats,
     boardStats,
@@ -2208,6 +2397,7 @@ function chooseBestUv37Plan(m, ps, gd, log, passNum = 1) {
       boardStats,
       timings,
       log,
+      { runFollowThrough },
     );
     log.generatorStats.push(lineRes.stat);
     if (lineRes.stat.finalO != null && (g0O == null || lineRes.stat.finalO > g0O)) g0O = lineRes.stat.finalO;
@@ -2219,27 +2409,21 @@ function chooseBestUv37Plan(m, ps, gd, log, passNum = 1) {
       cfg.protectedUids,
       startBoardSnap,
       lineRes.mergedInto,
-      cdBudget,
       lineRes.stats,
       timings,
       log,
+      bestTracker,
     );
     for (const c of built) candidates.push(c);
   }
 
-  let winner = candidates[0];
-  for (const cand of candidates.slice(1)) {
-    const cmp = compareUv37Outcomes(cand.eval, winner.eval);
-    if (cmp > 0 || (cmp === 0 && cand.actionsCount < winner.actionsCount)) {
-      winner = cand;
-    }
-  }
   log.g0O = g0O;
-  return finalizeChosenWinner(winner, candidates, log, cdBudget, boardStats, timings);
+  return selectAndPolishWinner(candidates, cdBudget, log, boardStats, timings);
 }
 
 /**
- * Step U2 Part F: choose between untouched start board and the existing non-hyper R15 path run on a shadow copy.
+ * Step U2/U3 Part F: choose between untouched start board and the non-hyper R15 path run through the live hook sequence
+ * on a disposable shadow copy, with early stop and strict budget ordering.
  */
 function chooseBestNonHyperUv37Plan(m, ps, gd, log, runLegacyPath, passNum = 1) {
   const boardStats = log.boardOptStats;
@@ -2247,6 +2431,7 @@ function chooseBestNonHyperUv37Plan(m, ps, gd, log, runLegacyPath, passNum = 1) 
   const cdBudget = { used: log.cdPolish.budgetUsed || 0, cap: MAX_CD_REHEARSALS };
   const stats = { forks: 0, evalCalls: 0, evalDiag: log };
   const candidates = [];
+  const bestTracker = { eval: null };
 
   // 1) Untouched start-of-prep board.
   {
@@ -2255,13 +2440,14 @@ function chooseBestNonHyperUv37Plan(m, ps, gd, log, runLegacyPath, passNum = 1) 
     if (!uSps.tempEmpty) tryAction(() => uSps.resolveTemp());
     uRec.setRecording(false);
     const untouchedCand = evaluateCandidateEndState(uSm, uSps, 'untouched', 'start_board', uRec.tape, log, timings);
+    bestTracker.eval = untouchedCand.eval;
     if (passNum === 1) {
       log.startBoardEval = serializeEval(untouchedCand.eval);
     }
     candidates.push(untouchedCand);
   }
 
-  // 2) Existing non-hyper R15 path executed on a disposable shadow copy.
+  // 2) Non-hyper R15 path executed on a disposable shadow copy.
   if (typeof runLegacyPath === 'function') {
     const genT0 = Date.now();
     const { sm: lSm, sps: lSps } = trackedFork(m, ps, stats);
@@ -2270,18 +2456,12 @@ function chooseBestNonHyperUv37Plan(m, ps, gd, log, runLegacyPath, passNum = 1) 
     if (!lSps.tempEmpty) tryAction(() => lSps.resolveTemp());
     lRec.setRecording(false);
     timings.genMs += Date.now() - genT0;
-    const legacyCand = evaluateCandidateEndState(lSm, lSps, 'legacy_r15', 'line_final', lRec.tape, log, timings);
+    const maxTicks = earlyStopTicksFor(bestTracker.eval);
+    const legacyCand = evaluateCandidateEndState(lSm, lSps, 'legacy_r15', 'line_final', lRec.tape, log, timings, { maxTicks });
     candidates.push(legacyCand);
   }
 
-  let winner = candidates[0];
-  for (const cand of candidates.slice(1)) {
-    const cmp = compareUv37Outcomes(cand.eval, winner.eval);
-    if (cmp > 0 || (cmp === 0 && cand.actionsCount < winner.actionsCount)) {
-      winner = cand;
-    }
-  }
-  return finalizeChosenWinner(winner, candidates, log, cdBudget, boardStats, timings);
+  return selectAndPolishWinner(candidates, cdBudget, log, boardStats, timings);
 }
 
 function* replayWinnerTapeSteps(m, ps, winner, log, { faultAtStep = null } = {}) {
@@ -2311,7 +2491,15 @@ function* replayWinnerTapeSteps(m, ps, winner, log, { faultAtStep = null } = {})
       log.moves.push({ op: step.kind, oBefore, oAfter: evalO(m, ps) });
       if (cheapStateSig(ps) !== step.sigAfter) {
         const reason = 'sig_mismatch';
-        log.planMismatches.push({ step: i, reason, op: step.kind, expected: step.sigAfter, actual: cheapStateSig(ps) });
+        const actual = cheapStateSig(ps);
+        log.planMismatches.push({
+          step: i,
+          reason,
+          op: step.kind,
+          expected: step.sigAfter,
+          actual,
+          diffFields: diffStateSigFields(step.sigAfter, actual),
+        });
         return { ok: false, failedStep: i, reason };
       }
       yield;
@@ -2352,7 +2540,15 @@ function* replayWinnerTapeSteps(m, ps, winner, log, { faultAtStep = null } = {})
       });
       if (cheapStateSig(ps) !== lastSig) {
         const reason = 'sig_mismatch';
-        log.planMismatches.push({ step: i, reason, op, expected: lastSig, actual: cheapStateSig(ps) });
+        const actual = cheapStateSig(ps);
+        log.planMismatches.push({
+          step: i,
+          reason,
+          op,
+          expected: lastSig,
+          actual,
+          diffFields: diffStateSigFields(lastSig, actual),
+        });
         return { ok: false, failedStep: i, reason };
       }
       yield;
@@ -2371,7 +2567,15 @@ function* replayWinnerTapeSteps(m, ps, winner, log, { faultAtStep = null } = {})
     log.moves.push({ op, oBefore, oAfter: evalO(m, ps) });
     if (cheapStateSig(ps) !== step.sigAfter) {
       const reason = 'sig_mismatch';
-      log.planMismatches.push({ step: i, reason, op, expected: step.sigAfter, actual: cheapStateSig(ps) });
+      const actual = cheapStateSig(ps);
+      log.planMismatches.push({
+        step: i,
+        reason,
+        op,
+        expected: step.sigAfter,
+        actual,
+        diffFields: diffStateSigFields(step.sigAfter, actual),
+      });
       return { ok: false, failedStep: i, reason };
     }
     yield;
@@ -2400,7 +2604,8 @@ function* executeJudgedLastPrepSteps(m, ps, gd, log, seatMode, choosePlanFn, opt
     log.timingsMs.replayMs += Date.now() - replayT0;
 
     const realisedSig = cheapStateSig(ps);
-    const matched = res.ok && realisedSig === winner.sig;
+    const sigMatched = realisedSig === winner.sig;
+    const matched = res.ok && sigMatched;
     log.passHistory.push({
       pass,
       seatMode,
@@ -2408,7 +2613,8 @@ function* executeJudgedLastPrepSteps(m, ps, gd, log, seatMode, choosePlanFn, opt
       chosenSig: winner.sig,
       realisedSig,
       replayedOk: res.ok,
-      sigMatched: realisedSig === winner.sig,
+      sigMatched,
+      diffFields: sigMatched ? [] : diffStateSigFields(winner.sig, realisedSig),
       failedStep: res.failedStep,
       failReason: res.reason ?? (!matched ? 'final_sig_mismatch' : null),
     });
@@ -2429,7 +2635,7 @@ function* executeJudgedLastPrepSteps(m, ps, gd, log, seatMode, choosePlanFn, opt
  * Step U1/U2 (UV37): hyper seat last prep — evaluate end states with gained stacks via boss rehearsal,
  * choose with compareUv37Outcomes, polish with Parts C/D (40-rehearsal cap), and replay with Part E safety.
  */
-export function* runPrtsLastPrepSearchSteps(m, ps, opts = {}) {
+export function* runPrtsLastPrepSearchSteps(m, ps, { runFollowThrough = null, ...opts } = {}) {
   const gd = gdOf(m, ps);
   if (!ps || !isLastPrep(m, gd)) return;
 
@@ -2444,7 +2650,7 @@ export function* runPrtsLastPrepSearchSteps(m, ps, opts = {}) {
       gd,
       log,
       'hyper',
-      (mm, pps, ggd, llog, pass) => chooseBestUv37Plan(mm, pps, ggd, llog, pass),
+      (mm, pps, ggd, llog, pass) => chooseBestUv37Plan(mm, pps, ggd, llog, pass, { runFollowThrough }),
       opts,
     );
   } finally {

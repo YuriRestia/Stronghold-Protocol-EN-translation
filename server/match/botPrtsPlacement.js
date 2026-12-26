@@ -957,7 +957,7 @@ export function compareUv37Outcomes(a, b) {
  * Step U1 Part A (UV37): rehearse a candidate board against the boss round with the seat's
  * `onPrepEnd` layers and funds applied via a detached proxy. Never mutates the live match or seat.
  */
-export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
+export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board, { maxTicks = null } = {}) {
   const post = prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
   if (!post || post.cannotBuild) {
     return {
@@ -966,6 +966,9 @@ export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
       reason: post?.reason ?? 'no_post',
       killed: false,
       killTime: Infinity,
+      earlyStopped: false,
+      notBetter: false,
+      earlyStopTicks: null,
       ownBossDamage: 0,
       totalBossDamage: 0,
       poolMax: null,
@@ -987,6 +990,9 @@ export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
       cannotBuild: false,
       killed: false,
       killTime: Infinity,
+      earlyStopped: false,
+      notBetter: false,
+      earlyStopTicks: null,
       ownBossDamage: 0,
       totalBossDamage: 0,
       poolMax: null,
@@ -1007,6 +1013,9 @@ export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
       cannotBuild: false,
       killed: false,
       killTime: Infinity,
+      earlyStopped: false,
+      notBetter: false,
+      earlyStopTicks: null,
       ownBossDamage: 0,
       totalBossDamage: 0,
       poolMax: null,
@@ -1027,6 +1036,9 @@ export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
       cannotBuild: false,
       killed: false,
       killTime: Infinity,
+      earlyStopped: false,
+      notBetter: false,
+      earlyStopTicks: null,
       ownBossDamage: 0,
       totalBossDamage: 0,
       poolMax: null,
@@ -1080,6 +1092,9 @@ export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
       reason: 'no_boss_opts',
       killed: false,
       killTime: Infinity,
+      earlyStopped: false,
+      notBetter: false,
+      earlyStopTicks: null,
       ownBossDamage: 0,
       totalBossDamage: 0,
       poolMax: null,
@@ -1110,7 +1125,9 @@ export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
     lastBattle = m.newBattle(opts0, { preview: true });
     return lastBattle;
   };
-  const run = new RehearsalRun([factory], ps.playerId, job.cap, { order: 'boss', outcomes });
+  const hasTickCap = Number.isInteger(maxTicks) && maxTicks > 0 && maxTicks < job.cap;
+  const effectiveCap = hasTickCap ? maxTicks : job.cap;
+  const run = new RehearsalRun([factory], ps.playerId, effectiveCap, { order: 'boss', outcomes });
   run.run();
   const ms = now() - t0;
 
@@ -1120,11 +1137,15 @@ export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
     Object.values(res?.perPlayer || {}).reduce((s, pp) => s + (Number(pp?.bossDamage) || 0), 0),
   );
   const killed = Number.isFinite(keys?.time);
+  const earlyStopped = hasTickCap && !killed && run.totalTicks >= effectiveCap;
   return {
     ok: true,
     cannotBuild: false,
     killed,
     killTime: killed ? Number(keys.time.toFixed(3)) : Infinity,
+    earlyStopped,
+    notBetter: earlyStopped,
+    earlyStopTicks: earlyStopped ? effectiveCap : null,
     ownBossDamage: Math.round(keys?.boss ?? 0),
     totalBossDamage,
     poolMax: opts0.boss?.poolMax ?? null,

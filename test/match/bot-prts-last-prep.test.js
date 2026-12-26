@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 
 import {
   cheapStateSig,
+  diffStateSigFields,
   equipLastPrepByExactO,
   findBestSingleBoardMove,
   finishPrtsLastPrepBoardAndItems,
@@ -15,11 +16,14 @@ import {
   PRTS_ECONOMY,
   PRTS_ITEMS,
   PRTS_PLACEMENT,
+  runNonHyperLegacyR15OnShadow,
 } from '../../server/match/botPrts.js';
+import { prtsTakeOffers } from '../../server/match/botPrtsEconomy.js';
 import {
   compareUv37Outcomes,
   evalPrtsPrepEndExact,
   prtsHiddenCoreArrangeSteps,
+  rehearsePrtsBossWithPrepEnd,
 } from '../../server/match/botPrtsPlacement.js';
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { PLAN_DIRS } from '../../server/match/bot.js';
@@ -727,4 +731,124 @@ test('Step U2 Part F & G: non-hyper R15 seat is judged by UV37, locks after comp
   const nrCtx = { match: nr.m, player: nr.p0, params: { stance: 'auto', foresight: true }, args: [{}] };
   drain(PRTS_ECONOMY.at.buyLoopSteps(nrCtx));
   assert.equal(nr.p0._prtsLastPrepLog.noRehearsal, true, 'log.noRehearsal must be true when botRehearsal === 0');
+});
+
+test('Step U3 Part A: runFollowThrough runs inside hyper spending lines while untouched stays untouched', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 8 });
+  p0.layers.yanShip = 200;
+  p0.layers.arcaneShip = 200;
+  p0.layers.investShip = 100;
+  attachTestBossWave(m, p0);
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.recompute();
+
+  const startSig = cheapStateSig(p0);
+  const calls = [];
+  const runFollowThrough = (_sm, sps) => {
+    calls.push(sps);
+    return { kept: 0, sold: 0 };
+  };
+  drain(runPrtsLastPrepSearchSteps(m, p0, { runFollowThrough }));
+
+  assert.ok(calls.length >= 2, `expected follow-through on baseState and G0+keepStart copies (got ${calls.length})`);
+  assert.ok(calls.every((sps) => sps !== p0), 'follow-through must only run on shadow copies, never live p0');
+  const untouched = p0._prtsLastPrepLog.candidates.find((c) => c.line === 'untouched');
+  assert.equal(untouched.sig, startSig, 'untouched candidate must match live start-of-prep sig');
+});
+
+test('Step U3 Part D: rehearsePrtsBossWithPrepEnd stops deterministically at maxTicks and marks notBetter', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
+  attachTestBossWave(m, p0);
+  place(m, p0, GRAIN_BUDS, [12, 3], 'RIGHT');
+  p0.recompute();
+
+  const capped = rehearsePrtsBossWithPrepEnd(m, p0, p0.board, { maxTicks: 15 });
+  assert.equal(capped.ok, true);
+  assert.equal(capped.killed, false);
+  assert.equal(capped.killTime, Infinity);
+  assert.equal(capped.earlyStopped, true, 'must flag earlyStopped when stopped by maxTicks before kill');
+  assert.equal(capped.notBetter, true, 'must flag notBetter when stopped early');
+  assert.equal(capped.earlyStopTicks, 15, 'must record exact tick cap');
+  assert.equal(capped.ticks, 15, 'must stop at exactly maxTicks ticks');
+});
+
+test('Step U3 Part E: diffStateSigFields reports differing fields and _prtsNoDropOffers prevents off-tape offer shifts', () => {
+  const exp = '55|a,b|1:c@12,3:RIGHT[]|s1,s2|';
+  const act = '55|a,b|1:c@12,3:RIGHT[]|s1,s2|chess_char_1_04_a/chess_char_1_19_a';
+  assert.deepEqual(diffStateSigFields(exp, act), ['offers']);
+  assert.deepEqual(diffStateSigFields('10|x|b|s|o', '12|x|b|s|o'), ['funds']);
+
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_amedic', funds: 0 });
+  // Fill hand completely and disable hand-room sales so pickReward truly fails with HAND_FULL.
+  for (let i = 0; i < p0.hand.length; i++) {
+    give(m, p0, TEXAS, 'hand');
+  }
+  p0.offers = [{ slots: [{ kind: 'chess', id: PROVENCE }] }];
+  p0._prtsNoDropOffers = true;
+  prtsTakeOffers(m, p0, { freeHandRoom: () => {} });
+  assert.equal(p0.offers.length, 1, 'taped shadow seat must NEVER shift ps.offers off-tape on HAND_FULL');
+});
+
+test('Step U3 Part F: runNonHyperLegacyR15OnShadow runs via PRTS_BOT hooks without re-entering judge or leaving ready=true', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_amedic', funds: 6 });
+  p0.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', foresight: true } };
+  attachTestBossWave(m, p0);
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.recompute();
+
+  runNonHyperLegacyR15OnShadow(m, p0);
+  assert.equal(p0.ready, false, 'runNonHyperLegacyR15OnShadow must restore ready=false');
+  assert.equal(p0._prtsBypassLastPrepJudge, undefined, 'bypass flag must be cleared in finally');
+  assert.equal(p0._prtsLastPrepLog, undefined, 'bypass path must not re-enter the UV37 judge');
+});
+
+test('Step U3 Part G: sellJunk runs protectPrtsBenchDiy on last prep without altering cheapStateSig', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 10 });
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  p0.recompute();
+
+  const sigBefore = cheapStateSig(p0);
+  const ctx = { match: m, player: p0, params: { stance: 'auto', foresight: true }, args: [{}] };
+  PRTS_ECONOMY.at.sellJunk(ctx);
+  assert.equal(cheapStateSig(p0), sigBefore, 'sellJunk on last prep must not mutate game state');
+  assert.equal(p0._botSelf?.plan?.keepCustomTier, 6, 'sellJunk on last prep must set keepCustomTier protection');
+});
+
+test('Step U3 Part H: cdPolish reports numeric rehMs, evalOMs, otherMs for Parts C and D', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 8 });
+  p0.layers.yanShip = 200;
+  p0.layers.arcaneShip = 200;
+  p0.layers.investShip = 100;
+  attachTestBossWave(m, p0);
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  give(m, p0, SILVERASH, 'hand');
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  const cd = p0._prtsLastPrepLog.cdPolish;
+  for (const key of ['partC', 'partD']) {
+    const bucket = cd[key];
+    assert.equal(typeof bucket.ms, 'number');
+    assert.equal(typeof bucket.rehMs, 'number');
+    assert.equal(typeof bucket.evalOMs, 'number');
+    assert.equal(typeof bucket.otherMs, 'number');
+    assert.equal(typeof bucket.earlyStopped, 'number');
+    const sum = bucket.rehMs + bucket.evalOMs + bucket.otherMs;
+    assert.ok(Math.abs(sum - bucket.ms) <= 1.0, `${key} split (${sum}) should match total ms (${bucket.ms})`);
+  }
 });
