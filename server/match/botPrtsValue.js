@@ -21,6 +21,95 @@ export function isLastPrep(m, gd) {
   return isLastMatchRound(m, gd);
 }
 
+const PREP_HISTORY_WINDOW = 2; // [src: Spec v2 §3 — mean over last two real preps]
+
+/**
+ * Record the completed real prep's spent funds and operators obtained on
+ * `ps.botStrategyState.prts.prepHistory`, keeping only the last 2 real preps.
+ * Shadow matches (`m._botPrtsPlanning`) never write to this history.
+ */
+export function recordPrtsRealPrepInputs(m, ps) {
+  if (!m || !ps || m._botPrtsPlanning || !Number.isInteger(m.round)) return;
+  if (!ps.botStrategyState || typeof ps.botStrategyState !== 'object') {
+    ps.botStrategyState = {};
+  }
+  if (!ps.botStrategyState.prts || typeof ps.botStrategyState.prts !== 'object') {
+    ps.botStrategyState.prts = {};
+  }
+  const st = ps.botStrategyState.prts;
+  const entry = {
+    round: m.round,
+    spent: Math.max(0, Number(ps.round?.spent) || 0),
+    gainedChess: Math.max(0, Number(ps.round?.gainedChess) || 0),
+  };
+  const prev = Array.isArray(st.prepHistory) ? st.prepHistory : [];
+  const next = prev.filter((e) => e && Number.isInteger(e.round) && e.round !== m.round);
+  next.push(entry);
+  next.sort((a, b) => a.round - b.round);
+  st.prepHistory = next.slice(-PREP_HISTORY_WINDOW);
+}
+
+/**
+ * Mean `spent` and `gainedChess` over the seat's last 2 completed real preps
+ * (excluding `currentRound`). Without prior real preps, returns the current
+ * prep counters (zero assumed constants).
+ */
+export function measuredPrtsPrepInputs(ps, currentRound = null) {
+  const hist = Array.isArray(ps?.botStrategyState?.prts?.prepHistory)
+    ? ps.botStrategyState.prts.prepHistory
+    : [];
+  const prev = hist.filter((e) => e && Number.isInteger(e.round) && e.round !== currentRound);
+  if (prev.length > 0) {
+    let sumSpent = 0;
+    let sumGained = 0;
+    for (const e of prev) {
+      sumSpent += Math.max(0, Number(e.spent) || 0);
+      sumGained += Math.max(0, Number(e.gainedChess) || 0);
+    }
+    return {
+      spent: Math.round(sumSpent / prev.length),
+      gainedChess: Math.round(sumGained / prev.length),
+      samples: prev.length,
+    };
+  }
+  return {
+    spent: Math.max(0, Number(ps?.round?.spent) || 0),
+    gainedChess: Math.max(0, Number(ps?.round?.gainedChess) || 0),
+    samples: 0,
+  };
+}
+
+/**
+ * Estimate prep-end stack gain of a converter piece on its active target bonds
+ * using the current prep counters (or the seat's measured last-2-prep mean when
+ * both current counters are 0). Zero assumed floors or base rates.
+ */
+export function converterPrepEndGainEstimate(m, ps, gd, piece) {
+  const r = gd.chess(piece?.id);
+  if (!r) return { bonds: [], est: 0 };
+  const bonds = converterTargetBonds(gd, r).filter((b) => !!ps?.bonds?.[b]?.active);
+  if (!bonds.length) return { bonds, est: 0 };
+  let obtains = Math.max(0, Number(ps?.round?.gainedChess) || 0);
+  let spent = Math.max(0, Number(ps?.round?.spent) || 0);
+  if (obtains === 0 && spent === 0) {
+    const measured = measuredPrtsPrepInputs(ps, m?.round ?? null);
+    obtains = measured.gainedChess;
+    spent = measured.spent;
+  }
+  let est = 0;
+  for (const t of traitsOf(gd, r)) {
+    if (t.event !== 'prepEnd' || t.kind !== 'stacks') continue;
+    if (t.counter === 'obtained') {
+      est += obtains * (t.rate || 0);
+    } else if (t.counter === 'spent') {
+      est += Math.floor(spent / Math.max(1, t.per || 1)) * (t.rate || 0);
+    } else if (Number.isFinite(t.count) && t.count > 0) {
+      est += t.count;
+    }
+  }
+  return { bonds, est };
+}
+
 /** Exact number of preps/battles left including `m.round` (1 on the final prep). */
 export function roundsRemaining(m, gd) {
   if (!m || !gd) return 1;
@@ -441,38 +530,17 @@ export function marginalCopierGainOverMatch(m, ps, gd, converterPiece, boardPiec
   if (!rec) return 0;
   const rem = roundsRemaining(m, gd);
 
-  const estimateCopyGain = (p) => {
-    const r = gd.chess(p.id);
-    if (!r) return { bonds: [], est: 0 };
-    const bonds = converterTargetBonds(gd, r).filter((b) => !!ps?.bonds?.[b]?.active);
-    if (!bonds.length) return { bonds, est: 0 };
-    let est = 0;
-    const baseRate = gd.isGolden(p.id) ? 4 : 2;
-    for (const t of traitsOf(gd, r)) {
-      if (t.event !== 'prepEnd' || t.kind !== 'stacks') continue;
-      if (t.counter === 'obtained') {
-        est += Math.max(12, ps?.round?.gainedChess ?? 0) * (t.rate || baseRate);
-      } else if (t.counter === 'spent') {
-        est += Math.max(8, Math.floor((ps?.round?.spent ?? 0) / (t.per || 3))) * (t.rate || baseRate);
-      } else {
-        est += baseRate * 10;
-      }
-    }
-    if (!(est > 0)) est = baseRate * 10;
-    return { bonds, est };
-  };
-
   const basePerBond = new Map();
   for (const bp of boardPieces || []) {
     const bRec = gd.chess(bp?.id);
     if (!bRec || !classifyEngineRole(gd, bRec).isConverter) continue;
-    const { bonds, est } = estimateCopyGain(bp);
+    const { bonds, est } = converterPrepEndGainEstimate(m, ps, gd, bp);
     for (const b of bonds) {
       basePerBond.set(b, (basePerBond.get(b) || 0) + est);
     }
   }
 
-  const { bonds, est } = estimateCopyGain(converterPiece);
+  const { bonds, est } = converterPrepEndGainEstimate(m, ps, gd, converterPiece);
   let total = 0;
   for (const b of bonds) {
     const cur = ps?.layers?.[b] ?? ps?.bonds?.[b]?.layers ?? 0;
@@ -514,89 +582,4 @@ export function battleStackRoomWorthFarming(m, ps, gd, bondId) {
   const urgent = cur < topMilestone;
   const worth = urgent || (room >= 150 && battlesLeft >= 1);
   return { urgent, worth, room, battlesLeft, topMilestone };
-}
-
-/**
- * End-of-match capped active-stack projection (Stages B & D):
- * projects planned alliances forward over remaining preps/battles, strictly capping each at 999L
- * (overflow = 0, unplanned alliances = 0), computing uncapped converter lift and hand-deadlock penalty.
- */
-export function evaluateEndStateProjection(m, ps, gd) {
-  const endPlan = planEndBonds(m, ps, gd);
-  const rem = roundsRemaining(m, gd);
-  const battlesLeft = Math.max(0, (gd?.bossRound ?? 14) - (m?.round ?? 0));
-  const estSpend = Math.max(36, ps?.round?.spent || 0);
-  const estObtains = Math.max(18, ps?.round?.gainedChess || 0);
-
-  const owned = (ps?.allChess?.() || []).filter((p) => p?.kind === 'chess');
-  const board = ps?.board ? [...ps.board.values()].filter((p) => p?.kind === 'chess') : [];
-  let copiers = 0;
-  let hasBattleDoubler = false;
-  for (const p of owned) {
-    const rec = gd.chess(p.id);
-    if (!rec) continue;
-    const tag = classifyEngineRole(gd, rec);
-    if (tag.isCopyPrepFin) copiers++;
-    if (tag.isBattleStackDoubler) hasBattleDoubler = true;
-  }
-  const copierMul = 1 + Math.min(2, copiers) * 0.7;
-
-  let projectedActiveLayers = 0;
-  let uncappedConverterLift = 0;
-  for (const bId of endPlan.plannedBonds) {
-    const cur = ps?.layers?.[bId] || 0;
-    const room = Math.max(0, BOND_LAYER_CAP - cur);
-    let convGain = 0;
-    let battleGain = 0;
-    if (room > 0) {
-      for (const p of owned) {
-        const rec = gd.chess(p.id);
-        if (!rec) continue;
-        const tag = classifyEngineRole(gd, rec);
-        if (tag.isConverter && converterTargetBonds(gd, rec).includes(bId)) {
-          const goldMul = gd.isGolden(p.id) ? 1.5 : 1.0;
-          for (const t of traitsOf(gd, rec)) {
-            if (t.event !== 'prepEnd' || t.kind !== 'stacks') continue;
-            if (t.counter === 'spent') {
-              convGain += Math.floor(estSpend / Math.max(1, t.per || 3)) * (t.rate || 0) * goldMul;
-            } else if (t.counter === 'obtained') {
-              convGain += estObtains * (t.rate || 0) * goldMul;
-            }
-          }
-        }
-      }
-      convGain *= rem * copierMul;
-
-      if (battlesLeft > 0) {
-        for (const bp of board) {
-          const rec = gd.chess(bp.id);
-          if (!rec) continue;
-          const tag = classifyEngineRole(gd, rec);
-          if (tag.isInBattle && tag.targetEngineBonds?.includes(bId)) {
-            const perBattle = gd.isGolden(bp.id) ? 30 : 18;
-            battleGain += perBattle * battlesLeft * (hasBattleDoubler ? 1.8 : 1.0);
-          }
-        }
-      }
-    }
-    const cappedConvAdd = Math.min(room, Math.round(convGain));
-    const cappedTotalAdd = Math.min(room, Math.round(convGain + battleGain));
-    projectedActiveLayers += Math.min(BOND_LAYER_CAP, cur + cappedTotalAdd);
-    uncappedConverterLift += cappedConvAdd;
-  }
-
-  const freeHand = (ps?.hand || []).filter((x) => !x).length;
-  const keepsLeftover = Array.isArray(gd?.leftoverKeptBands) && gd.leftoverKeptBands.includes(ps?.bandId);
-  const deadlockPenalty = (!keepsLeftover && freeHand === 0 && (ps?.funds || 0) >= 2)
-    ? Math.min(450, (ps?.funds || 0) * 18)
-    : 0;
-
-  return {
-    projectedActiveLayers,
-    uncappedConverterLift,
-    deadlockPenalty,
-    endPlan,
-    rem,
-    battlesLeft,
-  };
 }

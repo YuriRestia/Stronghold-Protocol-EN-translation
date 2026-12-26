@@ -102,6 +102,13 @@ test('Stage A: marginalCopierGainOverMatch chooses *Astgenne over *Dusk on R14 w
   const duskGain = marginalCopierGainOverMatch(m, p0, gd, dusk, board);
   const astGain = marginalCopierGainOverMatch(m, p0, gd, ast, board);
   assert.ok(astGain > duskGain, `expected *Astgenne (${astGain}) > *Dusk (${duskGain}) on R14`);
+
+  // Spec v2 Step 2: with zero measured inputs and no prep history, zero assumed floor remains.
+  p0.round.spent = 0;
+  p0.round.gainedChess = 0;
+  delete p0.botStrategyState.prts.prepHistory;
+  assert.equal(marginalCopierGainOverMatch(m, p0, gd, dusk, board), 0, 'zero inputs with no history must return 0 (no floor)');
+  assert.equal(marginalCopierGainOverMatch(m, p0, gd, ast, board), 0, 'zero inputs with no history must return 0 (no floor)');
 });
 
 test('Stage A: isRedundantConverter flags lower-tier Grain Buds when *Dusk + *Astgenne cover Yan/Agile', () => {

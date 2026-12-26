@@ -79,7 +79,7 @@ import {
   runPrtsLastPrepSearchSteps,
   runPrtsNonHyperLastPrepSteps,
 } from './botPrtsLastPrep.js';
-import { isLastPrep } from './botPrtsValue.js';
+import { isLastPrep, recordPrtsRealPrepInputs } from './botPrtsValue.js';
 import {
   deckCountingBonds,
   designatedPrtsRole,
@@ -239,7 +239,7 @@ function tracePlannerOutcome(m, ps, role, reserve, planned) {
   const scores = Array.isArray(planned?.scores) ? planned.scores : [];
   const sorted = scores.slice().sort((a, b) => (b.total ?? 0) - (a.total ?? 0));
   const plannerTop = sorted.slice(0, 4).map((s) => ({
-    label: `${s.id} (L1:${s.leaks ?? 0} L2:${s.r2Leaks ?? 0} R2L:${s.r2Layers ?? 0})`,
+    label: `${s.id} (leaf:${Math.round(s.econScore ?? 0)} L1:${s.leaks ?? 0} L2:${s.r2Leaks ?? 0} R2L:${s.r2Layers ?? 0})`,
     score: Math.round(s.total ?? 0),
   }));
   const best = sorted.find((s) => s.id === planned?.bestId) || sorted[0] || null;
@@ -908,6 +908,7 @@ export const PRTS_PLACEMENT = defineTactic({
       ownHook('finishLayout', ctx, 'finish', () => {
         if (isLastPrepCompleted(m, ps)) {
           traceWhy(ctx, 'lastPrepU2Done');
+          recordPrtsRealPrepInputs(m, ps);
           prtsState(ps).seen = ps.allChess().map((p) => p.uid);
           return;
         }
@@ -919,6 +920,7 @@ export const PRTS_PLACEMENT = defineTactic({
           finishPrtsLastPrepBoardAndItems(m, ps);
           if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
           if (freeSlot(ps.hand) < 0) freeLastPrepHandSlotByExactO(m, ps);
+          recordPrtsRealPrepInputs(m, ps);
           prtsState(ps).seen = ps.allChess().map((p) => p.uid);
           return;
         }
@@ -931,6 +933,7 @@ export const PRTS_PLACEMENT = defineTactic({
         prtsLeftoverSpend(m, ps);
         if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
         if (freeSlot(ps.hand) < 0) prtsFreeHandSlot(m, ps, { isProtected: prtsKeeps });
+        recordPrtsRealPrepInputs(m, ps);
         // the seen list: what the seat owns as its prep ends (botPrtsPrepEnd.js keepFresh reads it next prep)
         prtsState(ps).seen = ps.allChess().map((p) => p.uid);
       });

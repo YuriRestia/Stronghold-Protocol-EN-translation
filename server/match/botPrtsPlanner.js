@@ -6,12 +6,14 @@
 // (botPrtsEconomy.js prtsMainBuySteps), so an alternative replaces exactly what the seat would do without a tape.
 // Pure ESM (browser Worker safe): relative imports only, no Math.random, no Node built-ins.
 
+import { BOND_LAYER_CAP } from '../../shared/constants.js';
 import {
   LAYOUT_PARAMS,
   planLayoutSteps,
   runSteps,
 } from './bot.js';
 import { countFree, freeSlot, parseKey } from './board.js';
+import { pieceBonds } from './bondsMeta.js';
 import { decode, encode, MATCH_FIELDS } from './botWorld.js';
 import { ShadowMatch } from './shadowMatch.js';
 import { EffectDispatcher } from './effectsMeta.js';
@@ -22,8 +24,8 @@ import { QUICK_CLEAR, quickClear, rehearsalCap, rehearsalLeaks } from '../sim/re
 import { createRng, deriveSeed } from '../sim/rng.js';
 import { buildNormalWave } from './waves.js';
 import { prtsLossExempt, prtsOperatorsLost } from './botPrtsKnockouts.js';
-import { prtsNoteBattleGains } from './botPrtsTraits.js';
-import { battleStackRoomWorthFarming, evaluateEndStateProjection } from './botPrtsValue.js';
+import { converterTargetBonds, prtsNoteBattleGains, traitsOf } from './botPrtsTraits.js';
+import { battleStackRoomWorthFarming, measuredPrtsPrepInputs } from './botPrtsValue.js';
 import {
   fundsReserveOf,
   gdOf,
@@ -73,7 +75,7 @@ import {
 import { foresightHasCycleHit, foresightSmartLevelSix } from './botPrtsForesight.js';
 import { prtsCombatWeights, prtsJudgeOrder, prtsLpPenalty } from './botPrtsJudge.js';
 import { prtsPublishLeakForecast } from './botPrtsLeakSignal.js';
-import { applyHyperMultiplierRig, infectionTilesOf } from './botPrtsPlacement.js';
+import { applyHyperMultiplierRig, evalPrtsPrepEndExact, infectionTilesOf } from './botPrtsPlacement.js';
 import { inheritPrtsProbe } from './botPrtsProbe.js';
 import { frontOf } from '../sim/dir.js';
 import { prtsDesignatedPolicy, prtsPolicyForRole } from './botPrtsPolicy.js';
@@ -85,7 +87,6 @@ import {
   EXECUTOR_ALTER_BASE,
   hasActiveEngineBond,
   hasUnlockedEngine,
-  HYPER_PRINTER_PRIORITY,
   HYPER_UNLOCKED_MIN_LP,
   HYPER_WARM_MIN_LP,
   INES_BASE,
@@ -847,11 +848,276 @@ function deployEvaluatedLineup(sm, sps) {
   applyHyperMultiplierRig(sm, sps);
 }
 
+/**
+ * Build a legal board (size <= sps.deployCap) prioritizing distinct-base owned
+ * pieces carrying `bondId`, then owned converters targeting `bondId`, then
+ * currently fielded pieces. Used solely to test via `evalPrtsPrepEndExact`
+ * whether an inactive alliance can be activated right now by a legal board.
+ */
+function buildLegalBoardForBond(sm, sps, gd, bondId) {
+  const deployCap = sps.deployCap || 0;
+  if (deployCap <= 0) return new Map();
+
+  const allOwned = (sps.allChess() || []).filter((p) => p && p.kind === 'chess');
+  const onBoardByUid = new Map();
+  for (const [k, p] of sps.board.entries()) {
+    if (p && p.kind === 'chess') {
+      onBoardByUid.set(p.uid, { key: k, dir: p.dir || 'RIGHT' });
+    }
+  }
+
+  const pickBest = (list) => list.sort((a, b) => (
+    (onBoardByUid.has(b.uid) ? 1 : 0) - (onBoardByUid.has(a.uid) ? 1 : 0)
+    || (gd.isGolden(b.id) ? 1 : 0) - (gd.isGolden(a.id) ? 1 : 0)
+    || (gd.tierOf(b.id) || 1) - (gd.tierOf(a.id) || 1)
+    || a.uid - b.uid
+  ))[0];
+
+  const byBase = new Map();
+  for (const p of allOwned) {
+    if (!pieceBonds(gd, p, sm.rules).includes(bondId)) continue;
+    const base = gd.baseIdOf(p.id);
+    if (!byBase.has(base)) byBase.set(base, []);
+    byBase.get(base).push(p);
+  }
+  const bondPieces = [];
+  const usedUids = new Set();
+  for (const list of byBase.values()) {
+    const rep = pickBest(list);
+    if (!rep) continue;
+    bondPieces.push(rep);
+    usedUids.add(rep.uid);
+  }
+
+  const convPieces = [];
+  for (const p of allOwned) {
+    if (usedUids.has(p.uid)) continue;
+    const rec = gd.chess(p.id);
+    if (!rec) continue;
+    if (converterTargetBonds(gd, rec).includes(bondId)) {
+      convPieces.push(p);
+      usedUids.add(p.uid);
+    }
+  }
+
+  const existingBoardPieces = [];
+  for (const p of sps.board.values()) {
+    if (!p || p.kind !== 'chess' || usedUids.has(p.uid)) continue;
+    existingBoardPieces.push(p);
+    usedUids.add(p.uid);
+  }
+
+  const chosen = [...bondPieces, ...convPieces, ...existingBoardPieces].slice(0, deployCap);
+  const allKeys = [...sps.deployMap().keys()];
+  const piecesWithTiles = chosen.map((p) => {
+    const legal = [];
+    for (const k of allKeys) {
+      const [r, c] = parseKey(k);
+      if (sps._legal(p, r, c)) legal.push(k);
+    }
+    return { p, legal };
+  });
+  piecesWithTiles.sort((a, b) => a.legal.length - b.legal.length || a.p.uid - b.p.uid);
+
+  const taken = new Set();
+  const board = new Map();
+  for (const { p, legal } of piecesWithTiles) {
+    const prev = onBoardByUid.get(p.uid);
+    const tile = (prev && !taken.has(prev.key) && legal.includes(prev.key))
+      ? prev.key
+      : (legal.find((k) => !taken.has(k)) || null);
+    if (!tile) continue;
+    taken.add(tile);
+    const clonePiece = { ...p, dir: prev?.dir || p.dir || 'RIGHT' };
+    board.set(tile, clonePiece);
+  }
+  return board;
+}
+
+/**
+ * Set of bond IDs that have at least one battle-stack source (or battle-stack
+ * trait granter) currently fielded on `sps.board`.
+ */
+function fieldedBattleSourceBonds(gd, sps) {
+  const out = new Set();
+  for (const p of sps.board.values()) {
+    if (!p || p.kind !== 'chess') continue;
+    const rec = gd.chess(p.id);
+    if (!rec) continue;
+    for (const t of traitsOf(gd, rec)) {
+      if (t.kind === 'battleStacks' && Array.isArray(t.bonds)) {
+        for (const b of t.bonds) out.add(b);
+      } else if (t.kind === 'grant' && t.grants?.kind === 'battleStacks' && Array.isArray(t.grants.bonds)) {
+        for (const b of t.grants.bonds) out.add(b);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Spec v2 Step 2 pure-stack leaf for hyper seats:
+ *   leaf = O(shadow state now) + sum over a in endSet of min(room_a, gain_a)
+ *
+ * Uses `evalPrtsPrepEndExact` for O(now), legal-board endSet activation checks,
+ * and per-round prep gains under the seat's own measured last-2-prep mean inputs.
+ * Battle stacks use the seat's last real battle `layerGains` when a source is
+ * fielded. Zero assumed inputs, zero floors, zero weights.
+ */
+export function evaluateHyperEconomyLeaf(sm, sps) {
+  const gd = gdOf(sm, sps);
+  const postNow = evalPrtsPrepEndExact(sm, sps, sps.board);
+  const okNow = !!postNow && !postNow.cannotBuild;
+  const oNow = okNow ? postNow.activeLayers : 0;
+  const postLayers = okNow ? postNow.layers : (sps.layers || {});
+  const preLayers = sps.layers || {};
+
+  const hiddenCanFollow = !!gd.hiddenRound
+    && !!sm.hiddenBossId
+    && !!gd.hiddenCore?.difficulties?.includes(gd.difficulty);
+  const endRound = hiddenCanFollow ? gd.hiddenRound : (gd.bossRound ?? sm.round);
+  const prepsLeft = Math.max(0, endRound - sm.round);
+  const lastBattleRound = hiddenCanFollow ? gd.bossRound : ((gd.bossRound ?? sm.round) - 1);
+  const battlesLeft = Math.max(0, lastBattleRound - sm.round + 1);
+
+  const endSet = new Set();
+  const activeNow = new Set();
+  const inactiveLegalBoards = new Map();
+  for (const [bId, bState] of Object.entries(postNow?.bonds || {})) {
+    if (bState?.active) {
+      endSet.add(bId);
+      activeNow.add(bId);
+    }
+  }
+
+  const owned = (sps.allChess() || []).filter((p) => p && p.kind === 'chess');
+  const ownedBondIds = new Set();
+  for (const p of owned) {
+    for (const bId of pieceBonds(gd, p, sm.rules)) ownedBondIds.add(bId);
+  }
+  for (const bId of gd.bondIds || []) {
+    if (activeNow.has(bId)) continue;
+    if (gd.bond(bId)?.countMode === 'BOARD_AND_DECK') continue;
+    if (!ownedBondIds.has(bId)) continue;
+    const candBoard = buildLegalBoardForBond(sm, sps, gd, bId);
+    if (!candBoard || candBoard.size === 0) continue;
+    const ev = evalPrtsPrepEndExact(sm, sps, candBoard);
+    if (ev && !ev.cannotBuild && ev.bonds?.[bId]?.active) {
+      endSet.add(bId);
+      inactiveLegalBoards.set(bId, candBoard);
+    }
+  }
+
+  const prepGainByBond = new Map();
+  if (prepsLeft > 0 && endSet.size > 0) {
+    const measured = measuredPrtsPrepInputs(sps, sm.round);
+    const { sm: pm, sps: pps } = forkShadow(sm, sps);
+    if (!pps.round) pps.round = { refreshes: 0, buys: 0, sells: 0, spent: 0, gainedChess: 0, arts: 0 };
+    pps.round.spent = measured.spent;
+    pps.round.gainedChess = measured.gainedChess;
+    const meanPost = evalPrtsPrepEndExact(pm, pps, pps.board);
+    const okMeanPost = !!meanPost && !meanPost.cannotBuild;
+    for (const bId of endSet) {
+      if (activeNow.has(bId)) {
+        const g = okMeanPost ? Math.max(0, (meanPost.layers[bId] || 0) - (preLayers[bId] || 0)) : 0;
+        prepGainByBond.set(bId, g);
+      } else {
+        const meanAlt = evalPrtsPrepEndExact(pm, pps, inactiveLegalBoards.get(bId));
+        const g = (meanAlt && !meanAlt.cannotBuild)
+          ? Math.max(0, (meanAlt.layers[bId] || 0) - (preLayers[bId] || 0))
+          : 0;
+        prepGainByBond.set(bId, g);
+      }
+    }
+  }
+
+  const lastBattle = sm.lastResults instanceof Map ? sm.lastResults.get(sps.playerId) : null;
+  const lastLayerGains = lastBattle?.layerGains || null;
+  const fieldedSources = battlesLeft > 0 ? fieldedBattleSourceBonds(gd, sps) : null;
+
+  let futureStacks = 0;
+  for (const bId of endSet) {
+    const room = Math.max(0, BOND_LAYER_CAP - (postLayers[bId] || 0));
+    if (room <= 0) continue;
+    const prepPerRound = prepGainByBond.get(bId) || 0;
+    const battlePerRound = (battlesLeft > 0 && fieldedSources?.has(bId) && lastLayerGains)
+      ? Math.max(0, Number(lastLayerGains[bId]) || 0)
+      : 0;
+    const gain = prepPerRound * prepsLeft + battlePerRound * battlesLeft;
+    futureStacks += Math.min(room, gain);
+  }
+
+  return {
+    leaf: oNow + futureStacks,
+    activeLayers: oNow,
+    endSet,
+    prepsLeft,
+    battlesLeft,
+  };
+}
+
 function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   const gd = gdOf(sm, sps);
   // the leaf's items as the live equipItems owner places them
   equipPrtsItemsFull(sm, sps);
   deployEvaluatedLineup(sm, sps);
+
+  if (isHyperBattery) {
+    const hyper = evaluateHyperEconomyLeaf(sm, sps);
+    sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
+    sps.recompute();
+
+    const invTier = sps.bonds?.[INVESTOR_BOND]?.active ? sps.bonds[INVESTOR_BOND].tier : 0;
+    const visiActive = sps.bonds?.[VISI_BOND]?.active ? 1 : 0;
+    const miraActive = sps.bonds?.[MIRA_BOND]?.active ? 1 : 0;
+    const ownedBases = new Set();
+    let invCnt = 0;
+    let visiCnt = 0;
+    let miraCnt = 0;
+    for (const p of sps.allChess()) {
+      if (!p || p.kind !== 'chess') continue;
+      const base = gd.baseIdOf(p.id);
+      if (ownedBases.has(base)) continue;
+      ownedBases.add(base);
+      const bonds = gd.chess(p.id)?.bonds || [];
+      if (bonds.includes(INVESTOR_BOND)) invCnt++;
+      if (bonds.includes(VISI_BOND)) visiCnt++;
+      if (bonds.includes(MIRA_BOND)) miraCnt++;
+    }
+    let elites = 0;
+    let boardValue = 0;
+    let exDeployed = 0;
+    let mtnDeployed = false;
+    let civPairsEx = false;
+    for (const [k, p] of sps.board.entries()) {
+      if (!p || p.kind !== 'chess') continue;
+      const golden = gd.isGolden(p.id);
+      if (golden) elites++;
+      const base = gd.baseIdOf(p.id);
+      boardValue += gd.chessPrice(base) * (golden ? (gd.goldenCopies || 3) : 1);
+      if (base === EXECUTOR_ALTER_BASE) exDeployed++;
+      if (base === MOUNTAIN_BASE) mtnDeployed = true;
+      if (base === CIVILIGHT_BASE) {
+        const [r, c] = parseKey(k);
+        const [fr, fc] = frontOf(r, c, p.dir || 'RIGHT');
+        const front = sps.board.get(`${fr},${fc}`);
+        if (front && gd.baseIdOf(front.id) === EXECUTOR_ALTER_BASE) civPairsEx = true;
+      }
+    }
+    const engineProgress = invCnt + visiCnt + miraCnt
+      + (invTier >= 1 ? 3 : 0) + visiActive * 2 + miraActive * 2
+      + Math.min(2, exDeployed) + (mtnDeployed ? 1 : 0) + (civPairsEx ? 1 : 0);
+    return {
+      score: hyper.leaf,
+      activeLayers: hyper.activeLayers,
+      invTier,
+      visiActive,
+      elites,
+      boardValue,
+      engineProgress,
+      nnueBonus: 0,
+    };
+  }
 
   sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
   sps.recompute();
@@ -864,9 +1130,6 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   const invTier = sps.bonds?.[INVESTOR_BOND]?.active ? sps.bonds[INVESTOR_BOND].tier : 0;
   const visiActive = sps.bonds?.[VISI_BOND]?.active ? 1 : 0;
   const miraActive = sps.bonds?.[MIRA_BOND]?.active ? 1 : 0;
-  const invL = sps.layers?.[INVESTOR_BOND] || 0;
-  const visiL = sps.layers?.[VISI_BOND] || 0;
-  const miraL = sps.layers?.[MIRA_BOND] || 0;
   const earlyHealthy = sm.round <= 12 && (sps.lp ?? 0) >= 18;
   const nextGold = (sps.pendingFunds || 0)
     + (sps.shop?.freeRefreshes || 0)
@@ -877,16 +1140,10 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   let invCnt = 0;
   let visiCnt = 0;
   let miraCnt = 0;
-  let swireNormal = 0;
-  let swireGolden = 0;
   for (const p of sps.allChess()) {
     if (!p || p.kind !== 'chess') continue;
     const base = gd.baseIdOf(p.id);
     const isG = gd.isGolden(p.id);
-    if (base === SWIRE_ALTER_BASE) {
-      if (isG) swireGolden++;
-      else swireNormal++;
-    }
     if (!isG) copyCounts.set(base, (copyCounts.get(base) || 0) + 1);
     if (ownedBases.has(base)) continue;
     ownedBases.add(base);
@@ -905,11 +1162,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   let boardItems = 0;
   let exDeployed = 0;
   let mtnDeployed = false;
-  let duskDeployed = false;
-  let astgenneDeployed = false;
   let civPairsEx = false;
-  let sariaPairsPrinter = false;
-  const printerSet = new Set(HYPER_PRINTER_PRIORITY);
   for (const [k, p] of sps.board.entries()) {
     if (!p || p.kind !== 'chess') continue;
     const golden = gd.isGolden(p.id);
@@ -919,15 +1172,11 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     const base = gd.baseIdOf(p.id);
     if (base === EXECUTOR_ALTER_BASE) exDeployed++;
     if (base === MOUNTAIN_BASE) mtnDeployed = true;
-    if (base === DUSK_BASE) duskDeployed = true;
-    if (base === ASTGENNE_BASE) astgenneDeployed = true;
-    if (base === CIVILIGHT_BASE || base === SARIA_BASE) {
+    if (base === CIVILIGHT_BASE) {
       const [r, c] = parseKey(k);
       const [fr, fc] = frontOf(r, c, p.dir || 'RIGHT');
       const front = sps.board.get(`${fr},${fc}`);
-      const frontBase = front ? gd.baseIdOf(front.id) : null;
-      if (base === CIVILIGHT_BASE && frontBase === EXECUTOR_ALTER_BASE) civPairsEx = true;
-      if (base === SARIA_BASE && frontBase && printerSet.has(frontBase)) sariaPairsPrinter = true;
+      if (front && gd.baseIdOf(front.id) === EXECUTOR_ALTER_BASE) civPairsEx = true;
     }
   }
   const bondTiers = Object.values(sps.bonds || {}).reduce((acc, b) => acc + (b?.active ? b.tier || 0 : 0), 0);
@@ -935,54 +1184,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
   const invBonus = earlyHealthy ? (invTier === 2 ? 45 : invTier === 1 ? 20 : 0) : invTier * 15;
   const cycleBonus = earlyHealthy ? visiActive * 20 + miraActive * 15 : 0;
 
-  let engineEdgeScore = invBonus + cycleBonus;
-  if (isHyperBattery && sm.round < gd.bossRound && (sps.lp ?? 0) >= 14) {
-    const invProg = invTier >= 1 ? (invL >= 100 ? 220 : 120) : invCnt === 2 ? 45 : invCnt === 1 ? 15 : 0;
-    const visiProg = visiActive ? (visiL >= 150 ? 180 : visiL >= 80 ? 95 : 45) : visiCnt === 1 ? 10 : 0;
-    const miraProg = miraActive ? (miraL >= 100 ? 90 : 30) : miraCnt === 1 ? 8 : 0;
-    const swireTotal = swireNormal + swireGolden;
-    const yanOrArcAct = !!sps.bonds?.yanShip?.active || !!sps.bonds?.arcaneShip?.active;
-    const skillOrArcAct = !!sps.bonds?.skillfulShip?.active || !!sps.bonds?.arcaneShip?.active;
-    const visiFarmLeaf = battleStackRoomWorthFarming(sm, sps, gd, VISI_BOND);
-    const endProj = evaluateEndStateProjection(sm, sps, gd);
-    let farmRigBonus = 0;
-    if (visiFarmLeaf.urgent) {
-      farmRigBonus += Math.min(2, exDeployed) * 45;
-      if (civPairsEx) farmRigBonus += 35;
-    } else if (visiFarmLeaf.worth) {
-      farmRigBonus += Math.min(2, exDeployed) * 28;
-      if (civPairsEx) farmRigBonus += 25;
-    }
-    if (mtnDeployed && invTier >= 1 && invL < 100) farmRigBonus += 45;
-    if (sm.round >= 8 && (invTier >= 1 || visiActive || swireTotal >= 2)) {
-      if (duskDeployed && yanOrArcAct) farmRigBonus += 30;
-      if (astgenneDeployed && skillOrArcAct) farmRigBonus += 35;
-    }
-    if (sariaPairsPrinter) farmRigBonus += 35;
-    if (lv >= 6 && (invL >= 100 || visiL >= 150)) farmRigBonus += 75;
-    else if (lv >= 6 && (visiL >= 80 || invTier >= 1)) farmRigBonus += 45;
-    const projLift = Math.min(420, Math.round(endProj.uncappedConverterLift * 0.25));
-    const roundScale = sm.round <= 6 ? 0.35 : sm.round === 7 ? 0.60 : 1.0;
-    const hasAnyLitEngine = invTier >= 1 || !!visiActive || !!miraActive;
-    const scaledFarmRig = hasAnyLitEngine ? farmRigBonus : Math.round(farmRigBonus * 0.5);
-    let swireBankBonus = 0;
-    if (sm.round <= 11 && (!isBondBlockedSimple(sm, gd, INVESTOR_BOND) || !isBondBlockedSimple(sm, gd, 'yanShip'))
-      && swireTotal > 0) {
-      const cappedGolden = Math.min(4, swireGolden);
-      const cappedNormal = Math.min(4 - cappedGolden, swireNormal);
-      const rawSwire = Math.min(95, cappedGolden * 36 + cappedNormal * 14);
-      swireBankBonus = Math.round(rawSwire * ((invTier >= 1 || sps.bonds?.yanShip?.active) ? 1.15 : 1.0));
-    }
-    const hotSpin = invTier >= 1 || visiL >= 80 || miraL >= 50;
-    const velBonus = hotSpin
-      ? Math.min(140, (sps.stats?.refreshes || 0) * 1.5 + (sps.stats?.buys || 0) * 1.0)
-      : (hasAnyLitEngine ? Math.min(45, (sps.stats?.refreshes || 0) * 1.0) : 0);
-    engineEdgeScore = Math.round((invProg + visiProg + miraProg + scaledFarmRig) * roundScale)
-      + swireBankBonus
-      + velBonus
-      + projLift
-      - endProj.deadlockPenalty;
-  }
+  const engineEdgeScore = invBonus + cycleBonus;
   const engineProgress = invCnt + visiCnt + miraCnt
     + (invTier >= 1 ? 3 : 0) + visiActive * 2 + miraActive * 2
     + Math.min(2, exDeployed) + (mtnDeployed ? 1 : 0) + (civPairsEx ? 1 : 0);
@@ -1178,7 +1380,7 @@ function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, vis
     ? combatTerm(order, r2.r2Sim, { layer: R2_LAYER_WEIGHT, lpPenalty, deployCap })
     : r2.r2SimLayers * R2_LAYER_WEIGHT - r2.r2Leaks * lpPenalty;
   const r2Value = r2.alive
-    ? r2.score + r2Combat + r2.r2OpeningFunds * 2
+    ? r2.score + r2Combat + (isHyperBattery ? 0 : r2.r2OpeningFunds * 2)
     : -1000;
   return r1Combat + r2Value;
 }

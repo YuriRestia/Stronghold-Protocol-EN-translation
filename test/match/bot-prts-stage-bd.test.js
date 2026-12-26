@@ -5,8 +5,12 @@ import assert from 'node:assert/strict';
 
 import {
   battleStackRoomWorthFarming,
-  evaluateEndStateProjection,
+  measuredPrtsPrepInputs,
+  recordPrtsRealPrepInputs,
 } from '../../server/match/botPrtsValue.js';
+import {
+  evaluateHyperEconomyLeaf,
+} from '../../server/match/botPrtsPlanner.js';
 import {
   equipLooseMorphForHandRoom,
   equipPrtsItemsFull,
@@ -141,22 +145,148 @@ test('Stage A.1: Doctor Hologram promotes uncapped 1-star Astgenne ahead of 1-st
   assert.ok((ast.items || []).some((it) => it.uid === holo.uid), 'Doctor Hologram must promote uncapped Astgenne over 1-star DIY');
 });
 
-test('Stage D: evaluateEndStateProjection caps at 999L, values uncapped converters, and penalizes full-hand deadlock', () => {
-  const { m, gd, p0 } = makeSeat({ round: 12, bandId: 'band_justin', funds: 15 });
+test('Spec v2 Step 2: real-prep history ignores shadows and averages last two real preps', () => {
+  const { m, p0 } = makeSeat({ round: 10, bandId: 'band_justin', funds: 15 });
+  m.round = 10;
+  p0.round.spent = 40;
+  p0.round.gainedChess = 20;
+  recordPrtsRealPrepInputs(m, p0);
+
+  m.round = 11;
+  p0.round.spent = 60;
+  p0.round.gainedChess = 30;
+  recordPrtsRealPrepInputs(m, p0);
+
+  // Shadow write must be ignored.
+  m._botPrtsPlanning = true;
+  m.round = 12;
+  p0.round.spent = 999;
+  p0.round.gainedChess = 999;
+  recordPrtsRealPrepInputs(m, p0);
+  m._botPrtsPlanning = false;
+
+  const mean = measuredPrtsPrepInputs(p0, 12);
+  assert.equal(mean.samples, 2);
+  assert.equal(mean.spent, 50);
+  assert.equal(mean.gainedChess, 25);
+
+  // Adding a third real prep keeps only the last two (R11 and R12).
+  m.round = 12;
+  p0.round.spent = 80;
+  p0.round.gainedChess = 50;
+  recordPrtsRealPrepInputs(m, p0);
+  const next = measuredPrtsPrepInputs(p0, 13);
+  assert.equal(next.samples, 2);
+  assert.equal(next.spent, 70);
+  assert.equal(next.gainedChess, 40);
+});
+
+function placeActuallyLegal(m, ps, ids) {
+  const map = ps.deployMap();
+  const keys = [...map.keys()];
+  const taken = new Set();
+  const placed = [];
+  for (const id of ids) {
+    const p = give(m, ps, id, 'hand');
+    const loc = ps.find(p.uid);
+    const tile = keys.find((k) => {
+      if (taken.has(k)) return false;
+      const [r, c] = k.split(',').map(Number);
+      return ps._legal(p, r, c);
+    });
+    assert.ok(tile, `no legal tile for ${id}`);
+    const [r, c] = tile.split(',').map(Number);
+    const mv = ps.move(p.uid, { area: 'board', row: r, col: c }, 'RIGHT');
+    assert.ok(mv?.ok !== false, `failed to place ${id} at ${tile} from ${loc?.area}`);
+    taken.add(tile);
+    placed.push(p);
+  }
+  return placed;
+}
+
+test('Spec v2 Step 2: evaluateHyperEconomyLeaf computes pure stacks capped at 999 and detects legal-board endSet', () => {
+  const { m, p0 } = makeSeat({ round: 12, bandId: 'band_justin', funds: 0 });
   p0.layers.yanShip = 950;
   p0.layers.arcaneShip = 300;
   p0.layers.skillfulShip = 100;
   p0.layers.investShip = 110;
-  placeLegal(m, p0, [DUSK_ELITE, ASTGENNE_ELITE, SARIA, SWIRE_ALTER_ELITE, AROMA, MOUNTAIN, SILVERASH]);
+  placeActuallyLegal(m, p0, [DUSK_ELITE, ASTGENNE_ELITE, SARIA, SWIRE_ALTER_ELITE, GRAIN_BUDS, MOUNTAIN, SILVERASH]);
   p0.recompute();
 
-  const open = evaluateEndStateProjection(m, p0, gd);
-  assert.ok(open.uncappedConverterLift > 0, 'uncapped converters must produce positive lift');
-  assert.ok(open.projectedActiveLayers <= 999 * open.endPlan.plannedBonds.size, 'all planned bonds capped at 999L');
-  assert.equal(open.deadlockPenalty, 0, 'open hand has zero deadlock penalty');
+  // No hidden boss -> endRound is bossRound (14), so prepsLeft = 2.
+  m.hiddenBossId = null;
+  m.round = 10;
+  p0.round.spent = 30;
+  p0.round.gainedChess = 20;
+  recordPrtsRealPrepInputs(m, p0);
+  m.round = 11;
+  p0.round.spent = 30;
+  p0.round.gainedChess = 20;
+  recordPrtsRealPrepInputs(m, p0);
+  m.round = 12;
+  p0.round.spent = 30;
+  p0.round.gainedChess = 20;
 
-  for (let i = 0; i < 10; i++) give(m, p0, GRAIN_BUDS, 'hand');
-  p0.funds = 15;
-  const locked = evaluateEndStateProjection(m, p0, gd);
-  assert.ok(locked.deadlockPenalty > 0, '10/10 full hand with 15g unspent must carry deadlock penalty');
+  const res = evaluateHyperEconomyLeaf(m, p0);
+  assert.ok(res.leaf >= res.activeLayers, 'leaf must be >= O(now)');
+  assert.equal(res.prepsLeft, m.gd.bossRound - 12);
+  assert.ok(res.endSet.has('yanShip'), 'active yanShip must be in endSet');
+  // Per-alliance cap check: yanShip starts at 950 so gain cannot push past 999.
+  assert.ok(res.leaf <= 999 * res.endSet.size, 'every alliance in endSet capped at 999');
+
+  // Inactive alliance check: move Astgenne + Dusk off board; bench still lets a legal board activate arcaneShip.
+  const { m: m2, p0: p2 } = makeSeat({ round: 12, bandId: 'band_justin', funds: 0 });
+  m2.hiddenBossId = null;
+  p2.layers.yanShip = 200;
+  p2.layers.arcaneShip = 100;
+  p2.layers.skillfulShip = 100;
+  p2.round.spent = 30;
+  p2.round.gainedChess = 20;
+  placeActuallyLegal(m2, p2, [SARIA, SWIRE_ALTER_ELITE, AROMA, MOUNTAIN, SILVERASH]);
+  give(m2, p2, DUSK_ELITE, 'hand');
+  give(m2, p2, ASTGENNE_ELITE, 'hand');
+  p2.recompute();
+  const res2 = evaluateHyperEconomyLeaf(m2, p2);
+  assert.ok(!p2.bonds.arcaneShip?.active, 'arcaneShip is inactive on current board');
+  assert.ok(res2.endSet.has('arcaneShip'), 'legal board from hand activates arcaneShip so it enters endSet');
+  assert.ok(!res2.endSet.has('lateranoShip'), 'unowned alliance must not enter endSet');
+});
+
+test('Spec v2 Step 2: evaluateHyperEconomyLeaf uses measured last-battle gains and counts boss battle when hidden follows', () => {
+  const { m, p0 } = makeSeat({ round: 14, bandId: 'band_lisa', funds: 0 });
+  p0.layers.visiShip = 200;
+  p0.round.spent = 0;
+  p0.round.gainedChess = 0;
+  // Seed a real battle result with measured visiShip gain.
+  m.lastResults = new Map([[p0.playerId, { layerGains: { visiShip: 21 } }]]);
+  placeActuallyLegal(m, p0, [EXECUTOR_ALTER, 'chess_char_4_04_a', AROMA, SARIA]);
+  p0.recompute();
+
+  // Hidden core follows -> R14 battle counts toward battlesLeft.
+  m.hiddenBossId = 'enemy_boss_test';
+  const prevDiffs = m.gd.hiddenCore?.difficulties;
+  if (m.gd.hiddenCore) m.gd.hiddenCore.difficulties = [m.gd.difficulty];
+  const withSource = evaluateHyperEconomyLeaf(m, p0);
+  assert.equal(withSource.battlesLeft, 1, 'R14 boss battle counts when hidden core follows');
+  assert.equal(withSource.prepsLeft, (m.gd.hiddenRound ?? 15) - 14);
+
+  // Without hidden core, battlesLeft=0 and prepsLeft=0 on bossRound.
+  // With hidden core following, R14 adds 1 prep (+5 from Ines) + 1 battle (+21 measured) = +26.
+  m.hiddenBossId = null;
+  const noHidden = evaluateHyperEconomyLeaf(m, p0);
+  assert.equal(noHidden.battlesLeft, 0, 'no battles remain on final boss round');
+  assert.equal(withSource.leaf - noHidden.leaf, 26, 'hidden round following adds 5 prep (Ines) + 21 measured battle gain');
+
+  // Bench the battle source: battle gain (21) drops to 0 while Ines prep gain (5) stays via legal board in endSet.
+  m.hiddenBossId = 'enemy_boss_test';
+  const ex = [...p0.board.values()].find((p) => p?.id === EXECUTOR_ALTER);
+  p0.move(ex.uid, { area: 'hand', idx: p0.hand.findIndex((x) => !x) });
+  p0.recompute();
+  const withoutSource = evaluateHyperEconomyLeaf(m, p0);
+  assert.equal(
+    withoutSource.leaf - withoutSource.activeLayers,
+    withSource.leaf - withSource.activeLayers - 21,
+    'benching source removes exact measured battle gain (21)',
+  );
+  if (m.gd.hiddenCore) m.gd.hiddenCore.difficulties = prevDiffs;
 });

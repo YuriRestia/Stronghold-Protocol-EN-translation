@@ -62,8 +62,8 @@ import {
   prtsLpDanger,
   SANTALLA_BASE,
 } from './botPrtsRoles.js';
-import { classifyEngineRole, converterTargetBonds, hasEconObtainTrait, traitsOf } from './botPrtsTraits.js';
-import { marginalCopierGainOverMatch } from './botPrtsValue.js';
+import { classifyEngineRole, converterTargetBonds, hasEconObtainTrait } from './botPrtsTraits.js';
+import { converterPrepEndGainEstimate, marginalCopierGainOverMatch } from './botPrtsValue.js';
 import {
   buildContext,
   hitsFlyRec,
@@ -4942,26 +4942,7 @@ export function applyHyperMultiplierRig(m, ps) {
       .filter((b) => !!ps.bonds?.[b]?.active && (ps.layers?.[b] ?? ps.bonds?.[b]?.layers ?? 0) < BOND_LAYER_CAP)
       .length;
   };
-  const converterBondGainPerCopy = (p) => {
-    const rec = gd.chess(p.id);
-    if (!rec) return { bonds: [], est: 0 };
-    const bonds = converterTargetBonds(gd, rec).filter((b) => !!ps.bonds?.[b]?.active);
-    if (!bonds.length) return { bonds, est: 0 };
-    let est = 0;
-    const baseRate = gd.isGolden(p.id) ? 4 : 2;
-    for (const t of traitsOf(gd, rec)) {
-      if (t.event !== 'prepEnd' || t.kind !== 'stacks') continue;
-      if (t.counter === 'obtained') {
-        est += Math.max(12, ps.round?.gainedChess ?? 0) * (t.rate || baseRate);
-      } else if (t.counter === 'spent') {
-        est += Math.max(8, Math.floor((ps.round?.spent ?? 0) / (t.per || 3))) * (t.rate || baseRate);
-      } else {
-        est += baseRate * 10;
-      }
-    }
-    if (!(est > 0)) est = baseRate * 10;
-    return { bonds, est };
-  };
+  const converterBondGainPerCopy = (p) => converterPrepEndGainEstimate(m, ps, gd, p);
   const projectedAdded = new Map();
   const addProjectedGain = (p) => {
     const { bonds, est } = converterBondGainPerCopy(p);
