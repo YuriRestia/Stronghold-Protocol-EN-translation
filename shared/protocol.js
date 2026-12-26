@@ -604,6 +604,8 @@ export const C2S = {
   'room.setOneForAll': { on: isBool },
   // (fork) the room browser of Grand Alliance rooms: rooms.watch { on } — while on, the server sends rooms.list on every change
   'rooms.watch': { on: isBool },
+  // (fork) live display of public joinable lobbies (#115): while on, the server sends publicLobbies.list on changes
+  'publicLobbies.watch': { on: isBool },
   'room.start': {},
   'room.rerollSetup': { setupRevision: (v) => isInt(v, 0, 2 ** 31) },
   'room.cancelReroll': { voteId: (v) => isInt(v, 1, 2 ** 31) },
@@ -848,6 +850,9 @@ export const S2C = [
   // (fork) rooms.list { rooms: [{ code, host, seats, capacity, difficulty, squads: [a, b], locked?, oneForAll? }] } — the open Grand
   // Alliance rooms (server/lobby.js roomList), while the page watches them (rooms.watch)
   'rooms.list',
+  // (fork) publicLobbies.list { total, rooms: [{ code, difficulty, capacity, seats, vanilla, risk?, other?, oneForAll?, version?, region? }] }
+  // — all public joinable lobbies (server/lobby.js publicLobbyList), while the page watches them (publicLobbies.watch)
+  'publicLobbies.list',
 ];
 
 /**

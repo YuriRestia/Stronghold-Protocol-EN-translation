@@ -44,7 +44,7 @@ const tierOf = (ms) => (!Number.isFinite(ms) ? 'off' : ms < 60 ? 'low' : ms < 20
  * ping shown while none is known (no ping test yet, or the operator has not turned on SP_REGION_AUTO).
  * @param {{ id: string, here: boolean, ms: number | undefined }} p
  */
-function RegionTag({ id, here, ms }) {
+export function RegionTag({ id, here, ms }) {
   // msgid 当前 — en: "Current" (the server picker's word for the server this page is on)
   return html`<span class=${`rbr-card__region${here ? ' is-here' : ''}`} data-testid="room-region" data-region=${id}
       title=${here ? `${regionLabel(id)} · ${t('当前')}` : regionLabel(id)}>
