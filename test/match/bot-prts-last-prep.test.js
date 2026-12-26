@@ -3,13 +3,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  computePrice2Ratio,
   equipLastPrepByExactO,
+  findBestSingleBoardMove,
   finishPrtsLastPrepBoardAndItems,
+  optimizeBoardStep,
+  runLiquidationPhase,
   runPrtsLastPrepSearchSteps,
 } from '../../server/match/botPrtsLastPrep.js';
 import { evalPrtsPrepEndExact, prtsHiddenCoreArrangeSteps } from '../../server/match/botPrtsPlacement.js';
-import { legalTiles } from '../../server/match/board.js';
+import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
+import { PLAN_DIRS } from '../../server/match/bot.js';
 import { DATA, give, giveItem, makeMatch } from './harness.js';
 
 const ASTGENNE_ELITE = 'chess_char_6_16_b';
@@ -113,7 +116,7 @@ function attachTestBossWave(m, p0) {
   m._sanitizeSpawns = (s) => s;
 }
 
-test('v2.1: competing generators G0-G3 run cleanly, chosenO >= g0O, 0g left, 0 loose items, 0 lowering moves', () => {
+test('v2.3: competing generators G0 and G2 run cleanly (no G1/G3), chosenO >= g0O, 0g left, 0 loose items, 0 lowering moves', () => {
   const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 14 });
   p0.layers.yanShip = 999;
   p0.layers.arcaneShip = 999;
@@ -146,21 +149,22 @@ test('v2.1: competing generators G0-G3 run cleanly, chosenO >= g0O, 0g left, 0 l
   ];
   p0.recompute();
 
-  assert.equal(computePrice2Ratio(gd), 2, 'data-derived price-2 ratio must be 2 / (2 - 1) = 2');
-
   drain(runPrtsLastPrepSearchSteps(m, p0));
   finishPrtsLastPrepBoardAndItems(m, p0);
 
   const log = p0._prtsLastPrepLog;
   assert.ok(log, 'last-prep log must be populated');
   const seenGens = new Set(log.generatorStats.map((g) => g.genId));
-  for (const gid of ['G0', 'G1', 'G2', 'G3']) {
+  for (const gid of ['G0', 'G2']) {
     assert.ok(seenGens.has(gid), `expected generator ${gid} in generatorStats`);
   }
+  assert.equal(seenGens.has('G1'), false, 'G1 must be removed under Amendment v2.3 Part F');
+  assert.equal(seenGens.has('G3'), false, 'G3 must be removed under Amendment v2.3 Part F');
   assert.ok(log.chosenO >= log.g0O, `chosenO (${log.chosenO}) must never be below g0O (${log.g0O})`);
   assert.ok(log.baseOptO != null && log.firstPricedO != null, 'baseOptO and firstPricedO must be logged');
   assert.ok(log.firstPricedO >= log.baseOptO, `firstPricedO (${log.firstPricedO}) must be >= baseOptO (${log.baseOptO})`);
   assert.ok(log.g0RawO != null, 'g0RawO telemetry must be logged');
+  assert.ok(log.timingsMs != null && log.passes >= 1, 'timingsMs and passes must be logged');
   assert.ok(log.boardOptStats?.calls > 0 && log.boardOptStats?.totalCandidates > 0, 'boardOptStats must report calls and candidates');
   assert.equal(p0.funds, 0, 'final unspent funds must be 0');
   assert.equal(p0.hand.filter((x) => x?.kind === 'item').length, 0, 'zero loose items may remain at final prep end');
@@ -384,4 +388,157 @@ test('v2.2 Part F: equips fund-granting item before spend-to-zero and finishes i
   assert.equal(p0.funds, 0, 'funds granted by item must be spent down to 0');
   assert.equal(log.planMismatches.length, 0, `expected 0 planMismatches (1 pass), got ${JSON.stringify(log.planMismatches)}`);
   assert.ok(p0.round.spent >= 1, `expected gained funds to be spent, got spent=${p0.round.spent}`);
+});
+
+test('v2.3 Part A: relocating swap benches dead unit and deploys 2nd copier on a different tile (matches brute force)', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 386;
+  p0.layers.investShip = 107;
+  p0.round.gainedChess = 10;
+  p0.round.spent = 12;
+
+  // Full board (8/8): *Astgenne at [12,3], 1st Saria at [12,4] facing LEFT; dead units far from [12,3].
+  // Free legal tile adjacent to *Astgenne is [11,3] (facing DOWN -> *Astgenne).
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [12, 6], 'RIGHT');
+  place(m, p0, AROMA, [12, 7], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [12, 8], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 6], 'RIGHT');
+  place(m, p0, SILVERASH, [11, 7], 'RIGHT');
+  place(m, p0, FLAMETAIL_ELITE, [11, 8], 'RIGHT');
+
+  const saria2 = give(m, p0, SARIA, 'hand');
+  p0.recompute();
+
+  const beforeO = evalPrtsPrepEndExact(m, p0, p0.board).activeLayers;
+
+  // Brute-force best relocating swap for saria2 across every fielded piece x legal free tile x 4 dirs.
+  let bruteBestO = beforeO;
+  const deployMap = p0.deployMap();
+  const sariaLegal = legalTiles(deployMap, placeClass(p0, m.gd.chess(SARIA)));
+  for (const [outKey] of p0.board.entries()) {
+    const baseTrial = new Map(p0.board);
+    baseTrial.delete(outKey);
+    for (const [lr, lc] of sariaLegal) {
+      const altKey = tileKey(lr, lc);
+      if (baseTrial.has(altKey)) continue;
+      for (const dir of PLAN_DIRS) {
+        const trial = new Map(baseTrial);
+        trial.set(altKey, { ...saria2, dir });
+        const o = evalPrtsPrepEndExact(m, p0, trial).activeLayers;
+        if (o > bruteBestO) bruteBestO = o;
+      }
+    }
+  }
+
+  const eqBest = findBestSingleBoardMove(m, p0, { onlyIncomingUids: new Set([saria2.uid]), curO: beforeO });
+  assert.ok(eqBest, 'equivalence-class relocating swap must find an improving move');
+  assert.equal(eqBest.oAfter, bruteBestO, `equiv-class best O (${eqBest.oAfter}) must match brute-force (${bruteBestO})`);
+
+  const afterO = optimizeBoardStep(m, p0, { allowStageECandidate: false });
+  assert.ok(afterO > beforeO, `expected relocating swap to raise O (${beforeO} -> ${afterO})`);
+  const sariaCountOnBoard = [...p0.board.values()].filter((p) => p?.id === SARIA).length;
+  assert.equal(sariaCountOnBoard, 2, 'both Sarias must be fielded after relocating swap');
+});
+
+test('v2.3 Part C: liquidation refuses to sell a hand copier when a board with it scores higher', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 386;
+  p0.layers.investShip = 107;
+  p0.round.gainedChess = 10;
+  p0.round.spent = 12;
+
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [12, 6], 'RIGHT');
+  place(m, p0, AROMA, [12, 7], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [12, 8], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 6], 'RIGHT');
+  place(m, p0, SILVERASH, [11, 7], 'RIGHT');
+  place(m, p0, FLAMETAIL_ELITE, [11, 8], 'RIGHT');
+
+  const saria2 = give(m, p0, SARIA, 'hand');
+  p0.recompute();
+
+  runLiquidationPhase(m, p0, new Set(), null, null);
+  assert.ok(p0.find(saria2.uid), 'hand copier that improves the board must NOT be liquidated');
+});
+
+test('v2.3 Part B & D: merge is recorded as one atomic move with 0 O-lowering steps', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 6 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 300;
+  p0.layers.investShip = 100;
+
+  const suz1 = place(m, p0, SUZURAN, [12, 3], 'RIGHT');
+  const suz2 = place(m, p0, SUZURAN, [12, 4], 'RIGHT');
+  place(m, p0, ASTGENNE_ELITE, [12, 5], 'RIGHT');
+  place(m, p0, SARIA_ELITE, [12, 6], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [11, 3], 'RIGHT');
+  place(m, p0, AROMA, [11, 4], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [11, 5], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 6], 'RIGHT');
+
+  const d1 = giveItem(m, p0, DAMAZTI, 'hand');
+  const d2 = giveItem(m, p0, DAMAZTI, 'hand');
+  p0.equip(d1.uid, suz1.uid);
+  p0.equip(d2.uid, suz2.uid);
+
+  p0.shop.slots = [
+    { kind: 'chess', id: SUZURAN, basePrice: gd.chessPrice(SUZURAN), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  finishPrtsLastPrepBoardAndItems(m, p0);
+
+  const log = p0._prtsLastPrepLog;
+  assert.ok(log.passes === 1, `expected 1 pass, got ${log.passes}`);
+  assert.equal(log.planMismatches.length, 0, `expected 0 planMismatches, got ${JSON.stringify(log.planMismatches)}`);
+  const lowering = log.moves.filter((mv) => Number.isFinite(mv.oBefore) && Number.isFinite(mv.oAfter) && mv.oAfter < mv.oBefore);
+  assert.equal(lowering.length, 0, `expected 0 lowering moves after Part D atomic merge, got ${JSON.stringify(lowering)}`);
+  assert.equal(p0.hand.filter((x) => x?.kind === 'item').length, 0, 'dropped merge items must be re-equipped');
+});
+
+test('v2.3 Part E: G0 handles merge offers on a full hand with 0 offers mismatches', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 8 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 200;
+  p0.layers.investShip = 100;
+
+  placeLegal(m, p0, [
+    ASTGENNE_ELITE, SARIA_ELITE, DUSK_ELITE, GRAIN_BUDS, AROMA, SWIRE_ALTER_ELITE, MOUNTAIN, SILVERASH,
+  ]);
+  for (let i = 0; i < 10; i++) {
+    give(m, p0, TEXAS, 'hand');
+  }
+  p0.pushRewardOffer('merge');
+  p0.shop.slots = [
+    { kind: 'chess', id: 'chess_char_1_01_a', basePrice: gd.chessPrice('chess_char_1_01_a'), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  finishPrtsLastPrepBoardAndItems(m, p0);
+
+  const log = p0._prtsLastPrepLog;
+  const offerMismatches = (log.planMismatches || []).filter((mm) => (
+    String(mm.expected || '').split('|')[3] !== String(mm.actual || '').split('|')[3]
+  ));
+  assert.equal(offerMismatches.length, 0, `expected 0 offers mismatches, got ${JSON.stringify(offerMismatches)}`);
+});
+
+test('v2.3 helper sanity: parseKey matches tileKey', () => {
+  const [r, c] = parseKey(tileKey(12, 3));
+  assert.equal(r, 12);
+  assert.equal(c, 3);
 });

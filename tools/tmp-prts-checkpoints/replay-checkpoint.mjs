@@ -17,6 +17,9 @@ import { prtsEngineState } from '../../server/match/botPrtsRetrigger.js';
 import { prtsJudgeOrder } from '../../server/match/botPrtsJudge.js';
 import { prtsAnchorsQuiet } from '../../server/match/botPrtsLeakSignal.js';
 import { evalPrtsPrepEndExact } from '../../server/match/botPrtsPlacement.js';
+import { equipLastPrepByExactO, findBestSingleBoardMove } from '../../server/match/botPrtsLastPrep.js';
+import { classifyEngineRole } from '../../server/match/botPrtsTraits.js';
+import { forkShadow } from '../../server/match/botPrtsPlanner.js';
 import { hasFreeEquipSlot } from '../../server/match/botPrtsItems.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 
@@ -754,22 +757,100 @@ function runCheckpoint(cfg) {
       }
       let benchedItemsWithLegalFieldedCarrier = 0;
       const benchedItemsList = [];
+      const benchedItemsReport = [];
+      let copierCheck = null;
+      const preEndShadow = evalPrtsPrepEndExact(m, tps, tps.board);
+      const preEndO = preEndShadow?.activeLayers ?? 0;
+      const freeHandNow = (tps.hand || []).filter((x) => !x).length;
       for (const bp of tps.hand || []) {
         if (!bp || bp.kind !== 'chess' || !(bp.items?.length > 0)) continue;
-        for (const it of bp.items) {
+        const legalCarried = bp.items.filter((it) => {
           const iRec = m.gd.item(it.id);
-          if (!iRec) continue;
+          if (!iRec) return false;
           const forbidsDiy = itemForbidsDiy(iRec);
-          const hasCarrier = [...tps.board.values()].some((p) => (
+          return [...tps.board.values()].some((p) => (
             p?.kind === 'chess'
             && !(forbidsDiy && chessIsDiy(m.gd.chess(p.id)))
             && hasFreeEquipSlot(m, tps, p, iRec)
           ));
-          if (hasCarrier) {
-            benchedItemsWithLegalFieldedCarrier++;
-            benchedItemsList.push(`${bp.id}:${it.id}`);
+        });
+        if (!legalCarried.length) continue;
+        for (const it of legalCarried) {
+          benchedItemsWithLegalFieldedCarrier++;
+          benchedItemsList.push(`${bp.id}:${it.id}`);
+        }
+        const itemIds = bp.items.map((x) => x.id);
+        if (freeHandNow + 1 < bp.items.length) {
+          benchedItemsReport.push({
+            pieceId: bp.id,
+            items: itemIds,
+            reason: 'no_hand_room',
+            oBefore: preEndO,
+            oAfter: null,
+            oCost: null,
+          });
+        } else {
+          const { sm: bsm, sps: bsps } = forkShadow(m, tps);
+          const itemUids = bp.items.map((x) => x.uid);
+          const sellRes = bsps.sell(bp.uid);
+          if (sellRes?.ok !== false && !sellRes?.error) {
+            equipLastPrepByExactO(bsm, bsps, { equipZeroGain: true });
+            const oAfter = evalPrtsPrepEndExact(bsm, bsps, bsps.board)?.activeLayers ?? 0;
+            const stranded = itemUids.some((iuid) => {
+              const iLoc = bsps.find(iuid);
+              if (!iLoc || (iLoc.area !== 'hand' && iLoc.area !== 'temp')) return false;
+              const iRec = m.gd.item(iLoc.piece?.id);
+              if (!iRec) return false;
+              const forbidsDiy = itemForbidsDiy(iRec);
+              return [...bsps.board.values()].some((p) => (
+                p?.kind === 'chess'
+                && !(forbidsDiy && chessIsDiy(m.gd.chess(p.id)))
+                && hasFreeEquipSlot(bsm, bsps, p, iRec)
+              ));
+            });
+            benchedItemsReport.push({
+              pieceId: bp.id,
+              items: itemIds,
+              reason: oAfter < preEndO ? 'sale_lowers_O' : (stranded ? 'item_stranded' : 'no_gain_or_other'),
+              oBefore: preEndO,
+              oAfter,
+              oCost: preEndO - oAfter,
+            });
           }
         }
+      }
+      if (r === m.gd.hiddenRound) {
+        const handCopiers = (tps.hand || []).filter((p) => {
+          if (!p || p.kind !== 'chess') return false;
+          const rec = m.gd.chess(p.id);
+          return !!rec && classifyEngineRole(m.gd, rec).isCopyPrepFin;
+        });
+        const improvingInHand = [];
+        for (const hc of handCopiers) {
+          const mv = findBestSingleBoardMove(m, tps, { onlyIncomingUids: new Set([hc.uid]), curO: preEndO });
+          if (mv && mv.oAfter > preEndO) {
+            improvingInHand.push({
+              id: hc.id,
+              uid: hc.uid,
+              oBefore: preEndO,
+              oAfter: mv.oAfter,
+              kind: mv.kind,
+              outId: mv.outPiece?.id ?? null,
+              r: mv.r,
+              c: mv.c,
+              dir: mv.dir,
+            });
+          }
+        }
+        const soldCopiers = actionLog
+          .filter((e) => e.r === r && e.a === 'sell' && e.ok !== false && e.id && classifyEngineRole(m.gd, m.gd.chess(e.id)).isCopyPrepFin)
+          .map((e) => e.id);
+        copierCheck = {
+          ok: improvingInHand.length === 0,
+          handCopiers: handCopiers.map((p) => p.id),
+          improvingInHand,
+          soldCopiers,
+        };
       }
       preEndByRound.set(r, {
         funds: tps.funds,
@@ -777,9 +858,11 @@ function runCheckpoint(cfg) {
         looseItemsWithLegalCarrier,
         benchedItemsWithLegalFieldedCarrier,
         benchedItemsList,
+        benchedItemsReport,
+        copierCheck,
         boardCount: [...tps.board.values()].filter((p) => p?.kind === 'chess').length,
       });
-      shadow = evalPrtsPrepEndExact(m, tps, tps.board);
+      shadow = preEndShadow;
     }
     origEndPrep();
     if (checkThis) {
@@ -1019,6 +1102,10 @@ function runCheckpoint(cfg) {
     looseItemsWithLegalCarrier: lastPreEnd?.looseItemsWithLegalCarrier ?? 0,
     benchedItemsWithLegalFieldedCarrier: lastPreEnd?.benchedItemsWithLegalFieldedCarrier ?? 0,
     benchedItemsList: lastPreEnd?.benchedItemsList ?? [],
+    benchedItemsReport: lastPreEnd?.benchedItemsReport ?? [],
+    copierCheck: lastPreEnd?.copierCheck ?? null,
+    timingsMs: lastPrepLog?.timingsMs ?? null,
+    passes: lastPrepLog?.passes ?? 0,
     movesLoweringO,
     movesCount: lastPrepMoves.length,
     chosenPlan: lastPrepLog?.chosenPlan ?? null,

@@ -3991,7 +3991,7 @@ function noteMergeRead(m, ps, ctx, id, ordered, via = null) {
   emitPrtsTrace(m, ps, { stage: 'MERGE', goal: 'Merge offer read ahead', reason, econGate: `${ps.funds}g` });
 }
 
-export function prtsTakeOffers(m, ps) {
+export function prtsTakeOffers(m, ps, { dropOnFail = true, freeHandRoom = null } = {}) {
   const gd = gdOf(m, ps);
   const st = prtsState(ps);
   const focus = st.focus ?? null;
@@ -4007,7 +4007,7 @@ export function prtsTakeOffers(m, ps) {
     if (wanted >= 0) prtsState(ps).mergeWant = null;
 
     if (best < 0) break;
-    if (freeSlot(ps.hand) < 0) makePrtsHandRoom(m, ps, ctx);
+    if (freeSlot(ps.hand) < 0) (freeHandRoom ? freeHandRoom() : makePrtsHandRoom(m, ps, ctx));
 
     const picked = offer.slots[best];
     const pickedRec = picked.kind === 'chess' ? gd.chess(picked.id) : null;
@@ -4015,6 +4015,7 @@ export function prtsTakeOffers(m, ps) {
     const before = shouldSellMorph ? new Set(ps.allChess().map((p) => p.uid)) : null;
 
     if (!tryAction(() => ps.pickReward(best))) {
+      if (!dropOnFail) break;
       ps.offers.shift();
       ps.dirty?.();
       continue;
@@ -6574,7 +6575,7 @@ function* foresightSnipePass(m, ps, { role, reserve, hold = null }) {
  * The natural infinite run of the main pass, its one owner in a live prep (the buy loop runs it only in the planner's
  * alternative branches): up to `maxActions` cycle actions, paid rolls checked by foresight when it is on.
  */
-export function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, hold = null }) {
+export function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxActions, hold = null, takeOffers = null }) {
   if (!shouldRunNaturalInfinite(m, ps)) return;
   const relaxForEngine = prtsDesignatedPolicy(m, ps).relaxesPlanHoldForEngine(m, ps);
   const effectiveHold = relaxForEngine ? null : hold;
@@ -6590,7 +6591,7 @@ export function* naturalInfinitePass(m, ps, { role, reserve, useForesight, maxAc
   yield* investorFirstSteps(m, ps, naturalInfiniteSteps(m, ps, {
     maxActions,
     reserve,
-    takeOffers: () => prtsTakeOffers(m, ps),
+    takeOffers: takeOffers || (() => prtsTakeOffers(m, ps)),
     freeHandRoom: () => makePrtsHandRoom(m, ps),
     checkPaidRoll,
     floor,

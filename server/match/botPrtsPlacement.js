@@ -774,7 +774,7 @@ const ORDER_SENSITIVE_PREP_END_EFFECTS = new Set([
 
 const prepEndTraitFlagsMemo = new WeakMap();
 
-function prepEndFlagsOf(gd, chessId) {
+export function prepEndFlagsOf(gd, chessId) {
   let byChess = prepEndTraitFlagsMemo.get(gd);
   if (!byChess) {
     byChess = new Map();
@@ -821,7 +821,7 @@ function prepEndFlagsOf(gd, chessId) {
  *  - Row counts for `same_row` effects / choice refs
  *  - `boardOrder` (row asc, col asc) sequence for order-sensitive `SERVER_PREP_FIN` effects
  */
-function prepEndEquivKey(gd, ps, board, placed) {
+export function prepEndEquivKey(gd, ps, board, placed) {
   const itemsSig = (p) => (p.items || []).map((it) => it.id).join('+');
   const parts = [placed.map(([, p]) => `${p.uid}[${itemsSig(p)}]`).join(',')];
   if (typeof gd?.chess !== 'function' || typeof gd?.garrison !== 'function') {
@@ -4902,6 +4902,62 @@ function fillUnusedDeploySlots(m, ps) {
     if (tryAction(() => ps.move(p.uid, { area: 'board', row: r, col: c }, plan.dirOf(p.uid)))) placed++;
   }
   return placed;
+}
+
+/**
+ * Amendment v2.3 Part B: Applies the Stage E placement pipeline (prtsChooseLineup -> prtsPlanLayoutSteps ->
+ * fillUnusedDeploySlots -> applyHyperMultiplierRig) onto an ALREADY-FORKED disposable shadow copy `(sm, sps)`
+ * so the exact evaluator can compete it against local board search. Never pass a live match or seat.
+ */
+export function applyStageEPlacementOnShadow(sm, sps) {
+  if (!sm || !sps) return { ok: false };
+  const gd = gdOf(sm, sps);
+  const chosen = prtsChooseLineup(sm, sps).set;
+  if (!Array.isArray(chosen) || !chosen.length) return { ok: false };
+  const chosenSet = new Set(chosen.map((p) => p.uid));
+
+  for (const [k, p] of [...sps.board]) {
+    if (!p || p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
+    const idx = freeSlot(sps.hand);
+    if (idx >= 0) {
+      tryAction(() => sps.move(p.uid, { area: 'hand', idx }));
+      continue;
+    }
+    const [r, c] = parseKey(k);
+    for (const inPiece of chosen) {
+      const loc = sps.find(inPiece.uid);
+      if (!loc || loc.area === 'board') continue;
+      const cls = placeClass(sps, gd.chess(inPiece.id));
+      const canSit = legalTiles(sps.deployMap(), cls).some(([lr, lc]) => lr === r && lc === c);
+      if (canSit && tryAction(() => sps.move(inPiece.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'))) {
+        break;
+      }
+    }
+  }
+
+  const leadInfo = fieldModel(sm, sps, true).lead;
+  const bodyParams = leadInfo ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT } : LAYOUT_PARAMS;
+  const steps = prtsPlanLayoutSteps(sm, sps, chosen, bodyParams);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  const plan = step.value;
+  if (plan) {
+    for (let pass = 0; pass < 2; pass++) {
+      for (const p of chosen) {
+        const key = plan.get(p.uid);
+        if (!key) continue;
+        const dir = plan.dirOf(p.uid) || 'RIGHT';
+        const loc = sps.find(p.uid);
+        if (!loc || (loc.area === 'board' && loc.key === key && (loc.piece?.dir || 'RIGHT') === dir)) continue;
+        const [r, c] = parseKey(key);
+        tryAction(() => sps.move(p.uid, { area: 'board', row: r, col: c }, dir));
+      }
+    }
+  }
+
+  fillUnusedDeploySlots(sm, sps);
+  applyHyperMultiplierRig(sm, sps);
+  return { ok: true };
 }
 
 /**

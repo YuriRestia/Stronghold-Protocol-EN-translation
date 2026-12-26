@@ -974,18 +974,62 @@ test('PRTS prep-end cache: reuses lineup-only key on non-positional boards and s
 
     const pos = give(m, ps, posId, 'hand');
     const posTiles = legalKeys(ps, gd.chess(pos.id));
-    const posBoard1 = new Map([[posTiles[0], { ...pos, dir: 'RIGHT' }]]);
-    const posBoard2 = new Map([[posTiles[1], { ...pos, dir: 'RIGHT' }]]);
-    const posBoard3 = new Map([[posTiles[1], { ...pos, dir: 'LEFT' }]]);
+    const aSet = new Set(aTiles);
+    const bSet = new Set(bTiles);
+    const posSet = new Set(posTiles);
+
+    let midKey = null;
+    let leftKey = null;
+    let rightKey = null;
+    for (const k of posTiles) {
+      const [r, c] = k.split(',').map(Number);
+      const lk = `${r},${c - 1}`;
+      const rk = `${r},${c + 1}`;
+      if (aSet.has(lk) && bSet.has(rk)) {
+        midKey = k;
+        leftKey = lk;
+        rightKey = rk;
+        break;
+      }
+      if (aSet.has(rk) && bSet.has(lk)) {
+        midKey = k;
+        leftKey = rk;
+        rightKey = lk;
+        break;
+      }
+    }
+    const apartKey = posTiles.find((k) => {
+      if (k === midKey || k === leftKey || k === rightKey) return false;
+      const [r, c] = k.split(',').map(Number);
+      const adj = [`${r},${c - 1}`, `${r},${c + 1}`, `${r - 1},${c}`, `${r + 1},${c}`];
+      return !adj.includes(leftKey) && !adj.includes(rightKey);
+    }) ?? posTiles.find((k) => k !== midKey && k !== leftKey && k !== rightKey);
+    assert.ok(midKey && leftKey && rightKey && apartKey && posSet.has(midKey), 'found adjacent neighbor tiles for positional piece');
+
+    const posBoard1 = new Map([
+      [leftKey, { ...a, dir: 'RIGHT' }],
+      [rightKey, { ...b, dir: 'RIGHT' }],
+      [apartKey, { ...pos, dir: 'RIGHT' }],
+    ]);
+    const posBoard2 = new Map([
+      [leftKey, { ...a, dir: 'RIGHT' }],
+      [rightKey, { ...b, dir: 'RIGHT' }],
+      [midKey, { ...pos, dir: 'RIGHT' }],
+    ]);
+    const posBoard3 = new Map([
+      [leftKey, { ...a, dir: 'RIGHT' }],
+      [rightKey, { ...b, dir: 'RIGHT' }],
+      [midKey, { ...pos, dir: 'LEFT' }],
+    ]);
     prtsPrepEndState(m, ps, posBoard1);
     const afterPos1 = botForCalls;
     assert.ok(afterPos1 > afterFirst, 'positional board builds its own shadow clone');
     prtsPrepEndState(m, ps, posBoard2);
     const afterPos2 = botForCalls;
-    assert.ok(afterPos2 > afterPos1, 'different tile on positional board misses cache');
+    assert.ok(afterPos2 > afterPos1, 'different neighbor target on positional board misses cache');
     prtsPrepEndState(m, ps, posBoard3);
     const afterPos3 = botForCalls;
-    assert.ok(afterPos3 > afterPos2, 'different facing on positional board misses cache');
+    assert.ok(afterPos3 > afterPos2, 'different facing relative to neighbors on positional board misses cache');
   } finally {
     h.m.dispose();
   }
