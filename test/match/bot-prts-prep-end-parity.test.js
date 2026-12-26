@@ -2,10 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { evalPrtsPrepEndExact } from '../../server/match/botPrtsPlacement.js';
+import { evalPrtsPrepEndExact, prepEndEquivKey } from '../../server/match/botPrtsPlacement.js';
+import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
 import { createRng } from '../../server/sim/rng.js';
 import { buildNormalWave } from '../../server/match/waves.js';
-import { DATA, give, giveItem, legalTileFor, makeMatch } from './harness.js';
+import { DATA, give, giveItem, makeMatch } from './harness.js';
 
 const DUSK = 'chess_char_5_12_a';
 const ASTGENNE_ELITE = 'chess_char_6_16_b';
@@ -95,13 +96,13 @@ test('evalPrtsPrepEndExact matches real endPrep on normal round with Dusk + Sari
   p0.round.gainedChess = 15;
   p0.round.spent = 24;
 
-  const t1 = legalTileFor(m, p0, DUSK);
-  const t2 = [t1[0], t1[1] - 1];
+  const t1 = [12, 4];
+  const t2 = [12, 3];
   place(m, p0, DUSK, t1, 'RIGHT');
   place(m, p0, SARIA, t2, 'RIGHT');
-  place(m, p0, SWIRE_ELITE, legalTileFor(m, p0, SWIRE_ELITE), 'RIGHT');
-  place(m, p0, GRAIN_BUDS, legalTileFor(m, p0, GRAIN_BUDS), 'RIGHT');
-  place(m, p0, AROMA, legalTileFor(m, p0, AROMA), 'RIGHT');
+  place(m, p0, SWIRE_ELITE, [12, 7], 'RIGHT');
+  place(m, p0, GRAIN_BUDS, [12, 8], 'RIGHT');
+  place(m, p0, AROMA, [11, 7], 'RIGHT');
   p0.recompute();
 
   const shadow = evalPrtsPrepEndExact(m, p0);
@@ -124,12 +125,12 @@ test('evalPrtsPrepEndExact matches real endPrep on boss and hidden rounds with *
     p0.round.gainedChess = 26;
     p0.round.spent = 92;
 
-    const t1 = legalTileFor(m, p0, ASTGENNE_ELITE);
-    const t2 = [t1[0], t1[1] - 1];
+    const t1 = [12, 4];
+    const t2 = [12, 3];
     const ast = place(m, p0, ASTGENNE_ELITE, t1, 'RIGHT');
     place(m, p0, SARIA, t2, 'RIGHT');
-    place(m, p0, GRAIN_BUDS, legalTileFor(m, p0, GRAIN_BUDS), 'RIGHT');
-    place(m, p0, AROMA, legalTileFor(m, p0, AROMA), 'RIGHT');
+    place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+    place(m, p0, AROMA, [12, 8], 'RIGHT');
     const dam = giveItem(m, p0, DAMAZTI, 'hand');
     const dag = giveItem(m, p0, YANESE_DAGGER, 'hand');
     p0.equip(dam.uid, ast.uid);
@@ -152,12 +153,12 @@ test('evalPrtsPrepEndExact invalidates memo when ps.round.spent changes', () => 
   p0.layers.arcaneShip = 200;
   p0.layers.skillfulShip = 100;
   p0.round.spent = 30;
-  const t1 = legalTileFor(m, p0, ASTGENNE_ELITE);
-  const t2 = [t1[0], t1[1] - 1];
+  const t1 = [12, 4];
+  const t2 = [12, 3];
   place(m, p0, ASTGENNE_ELITE, t1, 'RIGHT');
   place(m, p0, SARIA, t2, 'RIGHT');
-  place(m, p0, GRAIN_BUDS, legalTileFor(m, p0, GRAIN_BUDS), 'RIGHT');
-  place(m, p0, AROMA, legalTileFor(m, p0, AROMA), 'RIGHT');
+  place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+  place(m, p0, AROMA, [12, 8], 'RIGHT');
   p0.recompute();
 
   const low = evalPrtsPrepEndExact(m, p0);
@@ -167,4 +168,169 @@ test('evalPrtsPrepEndExact invalidates memo when ps.round.spent changes', () => 
   assert.ok(high.layers.skillfulShip > low.layers.skillfulShip, 'higher spent must yield strictly more Agile layers');
   assert.ok(high.layers.arcaneShip > low.layers.arcaneShip, 'higher spent must yield strictly more Arcane layers');
   assertMatchesRealPrepEnd(m, p0, high, 'memo invalidation spent=90');
+});
+
+function buildFullHandHiddenSeat() {
+  const { m, gd, p0 } = makePrepSeat({ round: 15, bossRound: true });
+  m.round = gd.hiddenRound;
+  m.wave = null;
+  p0.funds = 0;
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 200;
+  p0.layers.skillfulShip = 386;
+  p0.layers.investShip = 107;
+  p0.round.gainedChess = 10;
+  p0.round.spent = 12;
+
+  const ast = place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  const reserved = new Set(['12,3', '12,4', '11,3']);
+  const placeFree = (id) => {
+    const tiles = legalTiles(p0.deployMap(), placeClass(p0, gd.chess(id)));
+    const tile = tiles.find(([r, c]) => !reserved.has(tileKey(r, c)));
+    assert.ok(tile, `found legal free tile for ${id}`);
+    reserved.add(tileKey(tile[0], tile[1]));
+    return place(m, p0, id, tile, 'RIGHT');
+  };
+  const d1 = placeFree(GRAIN_BUDS);
+  const d2 = placeFree(AROMA);
+  const d3 = placeFree('chess_char_3_04_b');
+  const d4 = placeFree('chess_char_5_17_a');
+  const d5 = placeFree('chess_char_5_14_a');
+  const d6 = placeFree('chess_char_4_19_b');
+  const d7 = placeFree('chess_char_3_21_b');
+
+  const s1 = give(m, p0, SARIA, 'hand');
+  const s2 = give(m, p0, SARIA, 'hand');
+  for (let i = 0; i < 8; i++) {
+    give(m, p0, 'chess_char_1_08_a', 'hand');
+  }
+  p0.recompute();
+  assert.equal(p0.hand.filter(Boolean).length, 10, 'hand must be completely full (10/10)');
+  return { m, gd, p0, ast, fielded: [d1, d2, d3, d4, d5, d6, d7], s1, s2 };
+}
+
+test('v2.5 Part B(1): full hand trial benching 1 piece and fielding 1 Saria on a different tile matches real endPrep', () => {
+  const { m, p0, fielded, s1 } = buildFullHandHiddenSeat();
+  const outPiece = fielded[0];
+  const outLoc = p0.find(outPiece.uid);
+  const [outR, outC] = outLoc.key.split(',').map(Number);
+  const trial = new Map(p0.board);
+  trial.delete(outLoc.key);
+  trial.set('12,4', { ...s1, dir: 'LEFT' });
+
+  const shadow = evalPrtsPrepEndExact(m, p0, trial);
+  assert.ok(shadow && !shadow.cannotBuild, 'full-hand 1-swap trial must build cleanly');
+  assert.ok(shadow.layers.skillfulShip > 386, 'Saria facing *Astgenne must boost Agile stacks');
+
+  // Arrange real seat identically and verify exact parity.
+  assert.equal(p0.move(s1.uid, { area: 'board', row: outR, col: outC }, 'LEFT').ok, true);
+  assert.equal(p0.move(s1.uid, { area: 'board', row: 12, col: 4 }, 'LEFT').ok, true);
+  assert.equal(p0.board.has(outLoc.key), false);
+  assert.equal(p0.find(outPiece.uid)?.area, 'hand');
+  assertMatchesRealPrepEnd(m, p0, shadow, 'v2.5 B(1) full-hand 1-for-1 relocate');
+});
+
+test('v2.5 Part B(2): full hand trial benching 2 pieces and fielding 2 Sarias on different tiles matches real endPrep', () => {
+  const { m, p0, fielded, s1, s2 } = buildFullHandHiddenSeat();
+  const loc1 = p0.find(fielded[0].uid);
+  const loc2 = p0.find(fielded[1].uid);
+  const [r1, c1] = loc1.key.split(',').map(Number);
+  const [r2, c2] = loc2.key.split(',').map(Number);
+  const trial = new Map(p0.board);
+  trial.delete(loc1.key);
+  trial.delete(loc2.key);
+  trial.set('12,4', { ...s1, dir: 'LEFT' });
+  trial.set('11,3', { ...s2, dir: 'DOWN' });
+
+  const shadow = evalPrtsPrepEndExact(m, p0, trial);
+  assert.ok(shadow && !shadow.cannotBuild, 'full-hand 2-swap trial must build cleanly');
+  assert.ok(shadow.layers.skillfulShip > 386, '2 Sarias facing *Astgenne must boost Agile stacks');
+
+  assert.equal(p0.move(s1.uid, { area: 'board', row: r1, col: c1 }, 'LEFT').ok, true);
+  assert.equal(p0.move(s1.uid, { area: 'board', row: 12, col: 4 }, 'LEFT').ok, true);
+  assert.equal(p0.move(s2.uid, { area: 'board', row: r2, col: c2 }, 'DOWN').ok, true);
+  assert.equal(p0.move(s2.uid, { area: 'board', row: 11, col: 3 }, 'DOWN').ok, true);
+  assertMatchesRealPrepEnd(m, p0, shadow, 'v2.5 B(2) full-hand 2-for-2 relocate');
+});
+
+test('v2.5 Part B(3): trial with 1 piece fewer than the seat matches real endPrep (free hand and full hand)', () => {
+  // Full hand case (evicted piece overflows to temp in copy).
+  const full = buildFullHandHiddenSeat();
+  const outLoc = full.p0.find(full.fielded[0].uid);
+  const fullTrial = new Map(full.p0.board);
+  fullTrial.delete(outLoc.key);
+  const fullShadow = evalPrtsPrepEndExact(full.m, full.p0, fullTrial);
+  assert.ok(fullShadow && !fullShadow.cannotBuild, 'full-hand fewer-piece trial must build cleanly');
+  full.p0.board.delete(outLoc.key);
+  full.p0.stow(full.fielded[0], { allowTemp: true });
+  full.p0.recompute();
+  assertMatchesRealPrepEnd(full.m, full.p0, fullShadow, 'v2.5 B(3) full-hand fewer piece');
+
+  // Free hand case.
+  const free = makePrepSeat({ round: 15, bossRound: true });
+  free.m.round = free.gd.hiddenRound;
+  free.m.wave = null;
+  const p1 = place(free.m, free.p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  const p2 = place(free.m, free.p0, SARIA, [12, 4], 'LEFT');
+  free.p0.layers.skillfulShip = 200;
+  free.p0.round.spent = 12;
+  free.p0.recompute();
+  const freeTrial = new Map([[tileKey(12, 3), { ...p1, dir: 'RIGHT' }]]);
+  const freeShadow = evalPrtsPrepEndExact(free.m, free.p0, freeTrial);
+  assert.ok(freeShadow && !freeShadow.cannotBuild, 'free-hand fewer-piece trial must build cleanly');
+  assert.equal(free.p0.move(p2.uid, { area: 'hand', idx: 0 }).ok, true);
+  assertMatchesRealPrepEnd(free.m, free.p0, freeShadow, 'v2.5 B(3) free-hand fewer piece');
+});
+
+test('v2.5 Part B(4): impossible trials return cannotBuild and never pollute the memo', () => {
+  const { m, gd, p0 } = makePrepSeat({ round: 15, bossRound: true });
+  m.round = gd.hiddenRound;
+  m.wave = null;
+  p0.layers.skillfulShip = 200;
+
+  const saria = place(m, p0, SARIA, [12, 4], 'RIGHT');
+  // Tile [12, 2] is off the deployMap on seed 30301 (illegal tile for Saria).
+  const illegalTile = [12, 2];
+  assert.equal(p0._legal(saria, illegalTile[0], illegalTile[1]), false, 'tile [12,2] must be illegal for Saria');
+
+  let botForCalls = 0;
+  const origBotFor = m.botFor.bind(m);
+  m.botFor = (p) => {
+    botForCalls++;
+    return origBotFor(p);
+  };
+
+  // 1) Illegal tile for Saria.
+  const illegalBoard = new Map([[tileKey(illegalTile[0], illegalTile[1]), { ...saria, dir: 'RIGHT' }]]);
+  const rIllegal = evalPrtsPrepEndExact(m, p0, illegalBoard);
+  assert.equal(rIllegal.cannotBuild, true, 'illegal tile must return cannotBuild');
+  assert.equal(rIllegal.activeLayers, undefined, 'cannotBuild must never carry a numeric score');
+
+  // 2) Unknown UID.
+  const unknownBoard = new Map([[tileKey(12, 4), { uid: 999999, kind: 'chess', id: SARIA, dir: 'RIGHT', items: [] }]]);
+  const rUnknown = evalPrtsPrepEndExact(m, p0, unknownBoard);
+  assert.equal(rUnknown.cannotBuild, true, 'unknown uid must return cannotBuild');
+
+  // 3) Over deployCap.
+  const legalAll = legalTiles(p0.deployMap(), 'melee');
+  const overBoard = new Map();
+  overBoard.set(tileKey(legalAll[0][0], legalAll[0][1]), { ...saria, dir: 'RIGHT' });
+  for (let i = 1; i <= p0.deployCap; i++) {
+    const extra = give(m, p0, 'chess_char_1_08_a', 'hand');
+    overBoard.set(tileKey(legalAll[i][0], legalAll[i][1]), { ...extra, dir: 'RIGHT' });
+  }
+  const rOver = evalPrtsPrepEndExact(m, p0, overBoard);
+  assert.equal(rOver.cannotBuild, true, 'over deployCap must return cannotBuild');
+
+  // Memo must not have cached any failure: evaluating a valid board afterwards must run botFor fresh.
+  const callsBeforeValid = botForCalls;
+  const validBoard = new Map([[tileKey(12, 4), { ...saria, dir: 'RIGHT' }]]);
+  const rValid = evalPrtsPrepEndExact(m, p0, validBoard);
+  assert.ok(rValid && !rValid.cannotBuild, 'valid board after impossible trials must evaluate cleanly');
+  assert.ok(botForCalls > callsBeforeValid, 'valid board must compute fresh (no poisoned memo)');
+
+  // Defect 10: mutating piece.id under the same uid produces a distinct prepEndEquivKey.
+  const k1 = prepEndEquivKey(gd, p0, validBoard, [[tileKey(12, 4), { ...saria, id: SARIA }]]);
+  const k2 = prepEndEquivKey(gd, p0, validBoard, [[tileKey(12, 4), { ...saria, id: 'chess_char_5_11_b' }]]);
+  assert.notEqual(k1, k2, 'prepEndEquivKey must include piece.id');
 });

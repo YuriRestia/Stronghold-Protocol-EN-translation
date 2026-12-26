@@ -123,14 +123,15 @@ test('v2.3: competing generators G0 and G2 run cleanly (no G1/G3), chosenO >= g0
   p0.layers.skillfulShip = 145;
   p0.layers.investShip = 157;
 
-  place(m, p0, ASTGENNE_ELITE, [5, 6], 'RIGHT');
-  place(m, p0, SARIA, [5, 5], 'RIGHT');
-  place(m, p0, SARIA_ELITE, [5, 7], 'LEFT');
-  place(m, p0, GRAIN_BUDS, [4, 6], 'RIGHT');
-  place(m, p0, AROMA, [4, 7], 'RIGHT');
-  place(m, p0, SWIRE_ALTER_ELITE, [4, 5], 'RIGHT');
-  place(m, p0, MOUNTAIN, [3, 6], 'RIGHT');
-  place(m, p0, SILVERASH, [3, 5], 'RIGHT');
+  // Rows 9..12, cols 3..5 & 7..8 are legal on seed 40401's deployMap (col 6 is blocked on rows 10..12).
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  place(m, p0, SARIA_ELITE, [11, 3], 'DOWN');
+  place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+  place(m, p0, AROMA, [12, 8], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [11, 7], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 8], 'RIGHT');
+  place(m, p0, SILVERASH, [10, 7], 'RIGHT');
 
   give(m, p0, SUZURAN, 'hand');
   give(m, p0, SUZURAN, 'hand');
@@ -399,16 +400,16 @@ test('v2.3 Part A: relocating swap benches dead unit and deploys 2nd copier on a
   p0.round.gainedChess = 10;
   p0.round.spent = 12;
 
-  // Full board (8/8): *Astgenne at [12,3], 1st Saria at [12,4] facing LEFT; dead units far from [12,3].
+  // Full board (8/8): *Astgenne at [12,3], 1st Saria at [12,4] facing LEFT; dead units far from [12,3] on legal tiles.
   // Free legal tile adjacent to *Astgenne is [11,3] (facing DOWN -> *Astgenne).
   place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
   place(m, p0, SARIA, [12, 4], 'LEFT');
-  place(m, p0, GRAIN_BUDS, [12, 6], 'RIGHT');
-  place(m, p0, AROMA, [12, 7], 'RIGHT');
-  place(m, p0, SWIRE_ALTER_ELITE, [12, 8], 'RIGHT');
-  place(m, p0, MOUNTAIN, [11, 6], 'RIGHT');
-  place(m, p0, SILVERASH, [11, 7], 'RIGHT');
-  place(m, p0, FLAMETAIL_ELITE, [11, 8], 'RIGHT');
+  place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+  place(m, p0, AROMA, [12, 8], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [11, 7], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 8], 'RIGHT');
+  place(m, p0, SILVERASH, [10, 7], 'RIGHT');
+  place(m, p0, FLAMETAIL_ELITE, [10, 8], 'RIGHT');
 
   const saria2 = give(m, p0, SARIA, 'hand');
   p0.recompute();
@@ -455,12 +456,12 @@ test('v2.3 Part C: liquidation refuses to sell a hand copier when a board with i
 
   place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
   place(m, p0, SARIA, [12, 4], 'LEFT');
-  place(m, p0, GRAIN_BUDS, [12, 6], 'RIGHT');
-  place(m, p0, AROMA, [12, 7], 'RIGHT');
-  place(m, p0, SWIRE_ALTER_ELITE, [12, 8], 'RIGHT');
-  place(m, p0, MOUNTAIN, [11, 6], 'RIGHT');
-  place(m, p0, SILVERASH, [11, 7], 'RIGHT');
-  place(m, p0, FLAMETAIL_ELITE, [11, 8], 'RIGHT');
+  place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+  place(m, p0, AROMA, [12, 8], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [11, 7], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 8], 'RIGHT');
+  place(m, p0, SILVERASH, [10, 7], 'RIGHT');
+  place(m, p0, FLAMETAIL_ELITE, [10, 8], 'RIGHT');
 
   const saria2 = give(m, p0, SARIA, 'hand');
   p0.recompute();
@@ -479,11 +480,11 @@ test('v2.3 Part B & D: merge is recorded as one atomic move with 0 O-lowering st
   const suz1 = place(m, p0, SUZURAN, [12, 3], 'RIGHT');
   const suz2 = place(m, p0, SUZURAN, [12, 4], 'RIGHT');
   place(m, p0, ASTGENNE_ELITE, [12, 5], 'RIGHT');
-  place(m, p0, SARIA_ELITE, [12, 6], 'LEFT');
+  place(m, p0, SARIA_ELITE, [12, 7], 'LEFT');
   place(m, p0, GRAIN_BUDS, [11, 3], 'RIGHT');
   place(m, p0, AROMA, [11, 4], 'RIGHT');
   place(m, p0, SWIRE_ALTER_ELITE, [11, 5], 'RIGHT');
-  place(m, p0, MOUNTAIN, [11, 6], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 7], 'RIGHT');
 
   const d1 = giveItem(m, p0, DAMAZTI, 'hand');
   const d2 = giveItem(m, p0, DAMAZTI, 'hand');
@@ -532,7 +533,7 @@ test('v2.3 Part E: G0 handles merge offers on a full hand with 0 offers mismatch
 
   const log = p0._prtsLastPrepLog;
   const offerMismatches = (log.planMismatches || []).filter((mm) => (
-    String(mm.expected || '').split('|')[3] !== String(mm.actual || '').split('|')[3]
+    String(mm.expected || '').split('|').at(-1) !== String(mm.actual || '').split('|').at(-1)
   ));
   assert.equal(offerMismatches.length, 0, `expected 0 offers mismatches, got ${JSON.stringify(offerMismatches)}`);
 });

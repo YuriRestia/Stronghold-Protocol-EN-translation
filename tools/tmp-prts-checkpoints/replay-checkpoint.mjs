@@ -634,10 +634,51 @@ function runCheckpoint(cfg) {
   };
 
   const diagSells = [];
+  const soldImprovingCopiers = [];
   const origSell = tps.sell.bind(tps);
   tps.sell = (uid) => {
     const loc = tps.find?.(uid);
     const piece = loc?.piece || null;
+    // Amendment v2.5 Part F: check sold prep-end copiers using the corrected evaluator BEFORE removing them.
+    if (m.round === m.gd.hiddenRound && piece?.kind === 'chess') {
+      const rec = m.gd.chess(piece.id);
+      if (rec && classifyEngineRole(m.gd, rec).isCopyPrepFin) {
+        const curEval = evalPrtsPrepEndExact(m, tps, tps.board);
+        if (curEval && !curEval.cannotBuild) {
+          if (loc.area === 'hand' || loc.area === 'temp') {
+            const mv = findBestSingleBoardMove(m, tps, { onlyIncomingUids: new Set([piece.uid]), curO: curEval.activeLayers });
+            if (mv && mv.oAfter > curEval.activeLayers) {
+              soldImprovingCopiers.push({
+                id: piece.id,
+                uid: piece.uid,
+                area: loc.area,
+                oBefore: curEval.activeLayers,
+                oAfter: mv.oAfter,
+                r: mv.r,
+                c: mv.c,
+                dir: mv.dir,
+              });
+            }
+          } else if (loc.area === 'board') {
+            const { sm: csm, sps: csps } = forkShadow(m, tps);
+            csps.ready = false;
+            const cr = csps.sell(piece.uid);
+            if (cr?.ok !== false && !cr?.error) {
+              const afterEval = evalPrtsPrepEndExact(csm, csps, csps.board);
+              if (afterEval && !afterEval.cannotBuild && afterEval.activeLayers < curEval.activeLayers) {
+                soldImprovingCopiers.push({
+                  id: piece.id,
+                  uid: piece.uid,
+                  area: loc.area,
+                  oBefore: curEval.activeLayers,
+                  oAfter: afterEval.activeLayers,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
     const res = origSell(uid);
     if (piece?.kind === 'chess' && res?.ok !== false && diagSells.length < 150) {
       const rec = m.gd.chess(piece.id);
@@ -791,11 +832,13 @@ function runCheckpoint(cfg) {
           });
         } else {
           const { sm: bsm, sps: bsps } = forkShadow(m, tps);
+          bsps.ready = false;
           const itemUids = bp.items.map((x) => x.uid);
           const sellRes = bsps.sell(bp.uid);
           if (sellRes?.ok !== false && !sellRes?.error) {
             equipLastPrepByExactO(bsm, bsps, { equipZeroGain: true });
-            const oAfter = evalPrtsPrepEndExact(bsm, bsps, bsps.board)?.activeLayers ?? 0;
+            const oAfterEval = evalPrtsPrepEndExact(bsm, bsps, bsps.board);
+            const oAfter = (oAfterEval && !oAfterEval.cannotBuild) ? oAfterEval.activeLayers : null;
             const stranded = itemUids.some((iuid) => {
               const iLoc = bsps.find(iuid);
               if (!iLoc || (iLoc.area !== 'hand' && iLoc.area !== 'temp')) return false;
@@ -811,10 +854,19 @@ function runCheckpoint(cfg) {
             benchedItemsReport.push({
               pieceId: bp.id,
               items: itemIds,
-              reason: oAfter < preEndO ? 'sale_lowers_O' : (stranded ? 'item_stranded' : 'no_gain_or_other'),
+              reason: oAfter == null ? 'eval_cannot_build' : (oAfter < preEndO ? 'sale_lowers_O' : (stranded ? 'item_stranded' : 'no_gain_or_other')),
               oBefore: preEndO,
               oAfter,
-              oCost: preEndO - oAfter,
+              oCost: oAfter == null ? null : (preEndO - oAfter),
+            });
+          } else {
+            benchedItemsReport.push({
+              pieceId: bp.id,
+              items: itemIds,
+              reason: `sell_failed:${sellRes?.error || 'unknown'}`,
+              oBefore: preEndO,
+              oAfter: null,
+              oCost: null,
             });
           }
         }
@@ -846,10 +898,11 @@ function runCheckpoint(cfg) {
           .filter((e) => e.r === r && e.a === 'sell' && e.ok !== false && e.id && classifyEngineRole(m.gd, m.gd.chess(e.id)).isCopyPrepFin)
           .map((e) => e.id);
         copierCheck = {
-          ok: improvingInHand.length === 0,
+          ok: improvingInHand.length === 0 && soldImprovingCopiers.length === 0,
           handCopiers: handCopiers.map((p) => p.id),
           improvingInHand,
           soldCopiers,
+          soldImprovingCopiers,
         };
       }
       preEndByRound.set(r, {
@@ -1110,6 +1163,12 @@ function runCheckpoint(cfg) {
     movesCount: lastPrepMoves.length,
     chosenPlan: lastPrepLog?.chosenPlan ?? null,
     chosenO: lastPrepLog?.chosenO ?? null,
+    realisedO: prepEndChecks.at(-1)?.realActive ?? null,
+    realisedVsChosen: (lastPrepLog?.chosenO != null && prepEndChecks.length > 0)
+      ? (prepEndChecks.at(-1).realActive - lastPrepLog.chosenO)
+      : null,
+    evalBuildFailures: lastPrepLog?.evalBuildFailures ?? 0,
+    evalBuildFailureSamples: lastPrepLog?.evalBuildFailureSamples ?? [],
     g0O: lastPrepLog?.g0O ?? null,
     g0RawO: lastPrepLog?.g0RawO ?? null,
     baseOptO: lastPrepLog?.baseOptO ?? null,

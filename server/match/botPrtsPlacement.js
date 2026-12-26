@@ -24,8 +24,10 @@ import {
   FIELD,
   fieldTile,
   freeSlot,
+  inField,
   legalTiles,
   ownerRangeKeys,
+  parseDir,
   parseKey,
   placeClass,
   positionClass,
@@ -823,7 +825,8 @@ export function prepEndFlagsOf(gd, chessId) {
  */
 export function prepEndEquivKey(gd, ps, board, placed) {
   const itemsSig = (p) => (p.items || []).map((it) => it.id).join('+');
-  const parts = [placed.map(([, p]) => `${p.uid}[${itemsSig(p)}]`).join(',')];
+  // Defect 10 fix: include piece id alongside uid because promotion/transformation mutate id in place.
+  const parts = [placed.map(([, p]) => `${p.uid}:${p.id}[${itemsSig(p)}]`).join(',')];
   if (typeof gd?.chess !== 'function' || typeof gd?.garrison !== 'function') {
     return placed.map(([k, p]) => `${p.uid}@${k}:${p.dir || 'RIGHT'}[${itemsSig(p)}]`).join(' ');
   }
@@ -882,13 +885,43 @@ export function prepEndEquivKey(gd, ps, board, placed) {
   return parts.join('#');
 }
 
+function cannotBuildResult(reason) {
+  return Object.freeze({ ok: false, cannotBuild: true, reason });
+}
+
+function ownedChessMemoSig(ps) {
+  const all = [];
+  for (const [, p] of ps.board || []) {
+    if (p?.kind === 'chess') all.push(p);
+  }
+  for (const p of ps.hand || []) {
+    if (p?.kind === 'chess') all.push(p);
+  }
+  for (const p of ps.temp || []) {
+    if (p?.kind === 'chess') all.push(p);
+  }
+  all.sort((a, b) => a.uid - b.uid);
+  return all.map((p) => `${p.uid}:${p.id}[${(p.items || []).map((it) => it.id).join('+')}]`).join(',');
+}
+
 export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = false } = {}) {
   if (!m || !ps || !board || typeof m.botFor !== 'function') return null;
   if (!allowBoss && !m.wave) return null;
+
+  const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
+  // Amendment v2.5 Part A: validate requested board before lookup or construction; never cache failures.
+  if (placed.length > ps.deployCap) return cannotBuildResult('over_deploy_cap');
+  const seenUids = new Set();
+  for (const [, p] of placed) {
+    if (seenUids.has(p.uid)) return cannotBuildResult('duplicate_uid');
+    seenUids.add(p.uid);
+    if (!parseDir(p.dir || 'RIGHT')) return cannotBuildResult('bad_dir');
+  }
+
   const gained = ps.round?.gainedChess ?? 0;
   const spent = ps.round?.spent ?? 0;
-  const base = `${m.round}|${ps.funds}|${gained}|${spent}|${applyRig ? 1 : 0}|${allowBoss ? 1 : 0}|${Object.entries(ps.layers || {}).map(([b, n]) => `${b}:${n}`).join(',')}`;
-  const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
+  const ownedSig = ownedChessMemoSig(ps);
+  const base = `${m.round}|${ps.funds}|${gained}|${spent}|${applyRig ? 1 : 0}|${allowBoss ? 1 : 0}|${Object.entries(ps.layers || {}).map(([b, n]) => `${b}:${n}`).join(',')}|${ownedSig}`;
   const gd = gdOf(m, ps);
   const key = prepEndEquivKey(gd, ps, board, placed);
   let memo = prepEndMemo.get(ps);
@@ -897,31 +930,93 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
     prepEndMemo.set(ps, memo);
   }
   if (memo.posts.has(key)) return memo.posts.get(key);
+
   let post;
   try {
     const { sm, sps } = forkShadow(m, ps);
-    const want = new Set(placed.map(([, p]) => p.uid));
-    for (const [, p] of [...sps.board]) {
-      if (p.kind !== 'chess' || want.has(p.uid)) continue;
-      const idx = freeSlot(sps.hand);
-      if (idx >= 0) tryAction(() => sps.move(p.uid, { area: 'hand', idx }));
-    }
-    const matchesExact = placed.every(([k, p]) => {
-      const live = sps.board.get(k);
-      return live?.uid === p.uid && (live.dir || 'RIGHT') === (p.dir || 'RIGHT');
-    });
-    if (!matchesExact) {
-      // two passes, like the planner's own deployment: a piece whose tile was still taken gets it on the second
-      for (let pass = 0; pass < 2; pass++) {
-        for (const [k, p] of placed) {
-          const wantDir = p.dir || 'RIGHT';
-          const loc = sps.find(p.uid);
-          if (!loc || (loc.area === 'board' && loc.key === k && (loc.piece?.dir || 'RIGHT') === wantDir)) continue;
-          const [r, c] = parseKey(k);
-          tryAction(() => sps.move(p.uid, { area: 'board', row: r, col: c }, wantDir));
-        }
+    const ownedByUid = new Map();
+    const prevBoardLoc = new Map();
+    for (const [k, p] of sps.board) {
+      if (p?.kind === 'chess') {
+        ownedByUid.set(p.uid, p);
+        prevBoardLoc.set(p.uid, { key: k, dir: p.dir || 'RIGHT' });
       }
     }
+    for (const p of sps.hand || []) {
+      if (p?.kind === 'chess') ownedByUid.set(p.uid, p);
+    }
+    for (const p of sps.temp || []) {
+      if (p?.kind === 'chess') ownedByUid.set(p.uid, p);
+    }
+
+    // Validate every requested piece exists on the seat and is legal on its target tile.
+    for (const [k, p] of placed) {
+      const copyPiece = ownedByUid.get(p.uid);
+      if (!copyPiece) return cannotBuildResult('missing_uid');
+      const [r, c] = parseKey(k);
+      if (!inField(r, c) || !sps._legal(copyPiece, r, c)) {
+        return cannotBuildResult('illegal_tile');
+      }
+    }
+
+    // Build directly on the disposable copy without depending on free hand slots.
+    const wantUids = new Set(placed.map(([, p]) => p.uid));
+    const evicted = [];
+    for (const [k, p] of [...sps.board]) {
+      if (!p) continue;
+      if (p.kind === 'chess') {
+        if (!wantUids.has(p.uid)) {
+          sps.removeTokensOf(p.uid);
+          evicted.push(p);
+        }
+        sps.board.delete(k);
+      } else if (p.kind === 'token' && !wantUids.has(p.ownerUid)) {
+        sps.board.delete(k);
+      }
+    }
+    for (let i = 0; i < (sps.hand || []).length; i++) {
+      const p = sps.hand[i];
+      if (p?.kind === 'chess' && wantUids.has(p.uid)) {
+        sps.hand[i] = null;
+      }
+    }
+    for (let i = 0; i < (sps.temp || []).length; i++) {
+      const p = sps.temp[i];
+      if (p?.kind === 'chess' && wantUids.has(p.uid)) {
+        sps.temp[i] = null;
+        sps._tempDue?.delete(p.uid);
+      }
+    }
+    for (const ev of evicted) {
+      sps.stow(ev, { allowTemp: true });
+    }
+    for (const [k, p] of placed) {
+      const copyPiece = ownedByUid.get(p.uid);
+      const wantDir = parseDir(p.dir || 'RIGHT');
+      copyPiece.dir = wantDir;
+      sps.board.set(k, copyPiece);
+      const prev = prevBoardLoc.get(p.uid);
+      if (!prev) {
+        sps.grantTokensFor(copyPiece);
+      } else if (prev.key !== k) {
+        sps._liftTokensOf?.(p.uid);
+      }
+    }
+    sps.recompute();
+
+    // Mandatory post-build check: copy's board must match requested board (uids, tiles, facings).
+    const builtChessCount = [...sps.board.values()].filter((q) => q?.kind === 'chess').length;
+    if (builtChessCount !== placed.length) {
+      return cannotBuildResult('board_mismatch_count');
+    }
+    for (const [k, p] of placed) {
+      const live = sps.board.get(k);
+      const wantDir = parseDir(p.dir || 'RIGHT');
+      if (!live || live.kind !== 'chess' || live.uid !== p.uid || (live.dir || 'RIGHT') !== wantDir) {
+        return cannotBuildResult('board_mismatch');
+      }
+    }
+
     if (applyRig && hasPositionalPrepEnd(gd, placed)
       && prtsEffectivePolicy(sm, sps, { rawRole: prtsState(sps).role }).isHyperFarmingActive(sm, sps)) {
       applyHyperMultiplierRig(sm, sps);
@@ -942,9 +1037,9 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
       ? sps.activatedLayers()
       : Object.entries(sps.bonds || {}).reduce((acc, [k, b]) => acc + (b?.active ? (layers[k] || 0) : 0), 0);
     const totalLayers = Object.values(layers).reduce((acc, n) => acc + (Number(n) || 0), 0);
-    post = { layers, bonds, activeLayers, totalLayers, funds: Number(sps.funds) || 0 };
+    post = { ok: true, cannotBuild: false, layers, bonds, activeLayers, totalLayers, funds: Number(sps.funds) || 0 };
   } catch {
-    post = null;
+    return cannotBuildResult('exception');
   }
   memo.posts.set(key, post);
   return post;
@@ -990,13 +1085,13 @@ export function evalPrtsPrepEndExact(m, ps, board = ps?.board) {
  */
 export function evalPrtsPrepEndWithOptionalRig(m, ps, board = ps?.board) {
   const plain = prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
-  if (!plain || !board) return { post: plain, usedRig: false };
+  if (!plain || plain.cannotBuild || !board) return { post: plain, usedRig: false };
   const placed = [...board].filter(([, p]) => p && p.kind === 'chess');
   if (!hasPositionalPrepEnd(gdOf(m, ps), placed)) {
     return { post: plain, usedRig: false };
   }
   const rigged = prtsPrepEndState(m, ps, board, { applyRig: true, allowBoss: true });
-  if (rigged && rigged.activeLayers > plain.activeLayers) {
+  if (rigged && !rigged.cannotBuild && rigged.activeLayers > plain.activeLayers) {
     return { post: rigged, usedRig: true };
   }
   return { post: plain, usedRig: false };
@@ -1013,7 +1108,7 @@ function prepEndMatch(m, ps) {
   const patch = (opts, board) => {
     const input = opts?.players?.[0];
     const post = input ? prtsPrepEndState(m, ps, board) : null;
-    if (!post) return opts;
+    if (!post || post.cannotBuild) return opts;
     for (const [id, n] of Object.entries(post.layers)) {
       const d = n - (Number(ps.layers?.[id]) || 0);
       const b = input.bonds?.[id];

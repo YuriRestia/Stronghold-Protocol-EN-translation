@@ -61,3 +61,34 @@ jobs:
           name: ckpt-${{ matrix.id }}
           path: /tmp/ckpt-${{ matrix.id }}.json
           if-no-files-found: warn
+
+  prts-slow-tests:
+    name: prts slow & parity tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run Part B parity, last-prep, and 4 slow PRTS test files
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=2 \
+            test/match/bot-prts-prep-end-parity.test.js \
+            test/match/bot-prts-last-prep.test.js \
+            test/match/bot-prts.test.js \
+            test/match/bot-prts-split.test.js \
+            test/match/bot-prts-layout.test.js \
+            test/match/bot-prts-second-alliance.test.js 2>&1 | tee /tmp/prts-slow-tests.log
+      - name: Upload slow PRTS tests log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prts-slow-tests
+          path: /tmp/prts-slow-tests.log
+          if-no-files-found: warn
