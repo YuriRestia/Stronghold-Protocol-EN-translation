@@ -12,6 +12,11 @@ import {
   runPrtsLastPrepSearchSteps,
 } from '../../server/match/botPrtsLastPrep.js';
 import {
+  PRTS_ECONOMY,
+  PRTS_ITEMS,
+  PRTS_PLACEMENT,
+} from '../../server/match/botPrts.js';
+import {
   compareUv37Outcomes,
   evalPrtsPrepEndExact,
   prtsHiddenCoreArrangeSteps,
@@ -533,4 +538,193 @@ test('v2.3 helper sanity: parseKey matches tileKey', () => {
   const [r, c] = parseKey(tileKey(12, 3));
   assert.equal(r, 12);
   assert.equal(c, 3);
+});
+
+test('Step U2 Part A: once last-prep completes, no PRTS hook mutates the seat before endPrep', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 12 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 145;
+  p0.layers.investShip = 157;
+  attachTestBossWave(m, p0);
+
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+  place(m, p0, AROMA, [12, 8], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [11, 7], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 8], 'RIGHT');
+  place(m, p0, SILVERASH, [10, 7], 'RIGHT');
+  place(m, p0, FLAMETAIL_ELITE, [10, 8], 'RIGHT');
+
+  give(m, p0, 'chess_char_4_13_a', 'hand');
+  giveItem(m, p0, DAMAZTI, 'hand');
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    { kind: 'chess', id: PROVENCE, basePrice: gd.chessPrice(PROVENCE), frozen: false, sold: false },
+    null, null, null, null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  const log = p0._prtsLastPrepLog;
+  assert.equal(log.completed, true, 'search must complete');
+  const sigAfter = cheapStateSig(p0);
+  assert.equal(sigAfter, log.chosenSig, 'live signature must equal chosenSig after search');
+
+  const ctxBase = { match: m, player: p0, params: { stance: 'auto', foresight: true }, args: [] };
+  PRTS_ECONOMY.at.prepPreamble(ctxBase);
+  PRTS_ECONOMY.at.takeOffers(ctxBase);
+  PRTS_ECONOMY.at.sellJunk(ctxBase);
+  drain(PRTS_ECONOMY.at.buyLoopSteps({ ...ctxBase, args: [{}] }));
+  drain(PRTS_ECONOMY.at.buyLoopSteps({ ...ctxBase, args: [{ fillOnly: true }] }));
+  PRTS_ECONOMY.at.levelUp(ctxBase);
+  drain(PRTS_ECONOMY.at.planSpendSteps(ctxBase));
+  PRTS_ECONOMY.at.spendDown(ctxBase);
+  PRTS_ECONOMY.at.maybeFreeze(ctxBase);
+  PRTS_ITEMS.at.equipItems(ctxBase);
+  drain(PRTS_PLACEMENT.at.arrangeSteps({ ...ctxBase, args: [{}] }));
+  drain(PRTS_PLACEMENT.at.arrangeSteps({ ...ctxBase, args: [{ final: true }] }));
+  PRTS_PLACEMENT.at.resolveTemp(ctxBase);
+  PRTS_PLACEMENT.at.freeHandSlot(ctxBase);
+  PRTS_PLACEMENT.at.finishLayout(ctxBase);
+
+  assert.equal(cheapStateSig(p0), sigAfter, 'no PRTS hook may mutate the seat after completion');
+});
+
+test('Step U2 Part B & C: kept start_board maps merged start pieces to their elite on the same tile/facing', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 8 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 300;
+  p0.layers.investShip = 100;
+  attachTestBossWave(m, p0);
+
+  place(m, p0, SUZURAN, [12, 3], 'RIGHT');
+  place(m, p0, SUZURAN, [12, 4], 'LEFT');
+  place(m, p0, ASTGENNE_ELITE, [12, 5], 'RIGHT');
+  place(m, p0, SARIA_ELITE, [12, 7], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [11, 3], 'RIGHT');
+  place(m, p0, AROMA, [11, 4], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [11, 5], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 7], 'RIGHT');
+
+  give(m, p0, SILVERASH, 'hand');
+  p0.shop.slots = [
+    { kind: 'chess', id: SUZURAN, basePrice: gd.chessPrice(SUZURAN), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  const log = p0._prtsLastPrepLog;
+  assert.equal(log.completed, true, 'search must complete');
+  const lines = new Set(log.candidates.map((c) => c.line));
+  assert.ok(lines.has('G0'), 'G0 line must exist');
+  assert.ok(lines.has('G0+keepStart'), 'G0+keepStart line must exist');
+  for (const line of ['G0', 'G0+keepStart']) {
+    const hasStart = log.candidates.some((c) => c.line === line && c.board === 'start_board');
+    const hasDrop = log.droppedCandidates.some((d) => d.line === line && d.board === 'start_board' && d.reason);
+    assert.ok(hasStart || hasDrop, `${line} must either emit start_board or log a droppedCandidates reason`);
+  }
+  const keepStartCand = log.candidates.find((c) => c.line === 'G0+keepStart' && c.board === 'start_board');
+  assert.ok(keepStartCand, 'G0+keepStart must emit start_board even after Suzuran merges');
+  assert.ok((keepStartCand.mergedStartPieces || 0) >= 1, 'merged start Suzurans must be mapped to their elite');
+  assert.ok(log.cdPolish && log.cdPolish.budgetUsed <= log.cdPolish.budgetCap, 'Part C+D budget must respect cap 40');
+});
+
+test('Step U2 Part E: failed replay re-judges once from live state and never marks twice-failed state completed', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 8 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 145;
+  p0.layers.investShip = 157;
+  attachTestBossWave(m, p0);
+
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+  place(m, p0, AROMA, [12, 8], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [11, 7], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 8], 'RIGHT');
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.recompute();
+
+  // Pass 1 faults at step 0, pass 2 succeeds.
+  drain(runPrtsLastPrepSearchSteps(m, p0, { _testFaultAtStep: 0 }));
+  const log = p0._prtsLastPrepLog;
+  assert.equal(log.passes, 2, 'pass 1 fault must trigger pass 2 re-judge');
+  assert.equal(log.passHistory.length, 2, 'passHistory must record both passes');
+  assert.equal(log.passHistory[0].replayedOk, false, 'pass 1 must record replay failure');
+  assert.equal(log.passHistory[1].replayedOk, true, 'pass 2 must succeed');
+  assert.equal(log.completed, true, 'completed must be true only after pass 2 succeeds');
+  assert.equal(cheapStateSig(p0), log.chosenSig, 'final live state must match pass 2 chosenSig');
+
+  // If BOTH passes fault, completed must stay false.
+  const s2 = makeHiddenSeat({ bandId: 'band_lisa', funds: 8 });
+  s2.p0.layers.yanShip = 999;
+  s2.p0.layers.arcaneShip = 999;
+  s2.p0.layers.skillfulShip = 145;
+  s2.p0.layers.investShip = 157;
+  attachTestBossWave(s2.m, s2.p0);
+  place(s2.m, s2.p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(s2.m, s2.p0, SARIA, [12, 4], 'LEFT');
+  s2.p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: s2.gd.chessPrice(TEXAS), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  s2.p0.recompute();
+  drain(runPrtsLastPrepSearchSteps(s2.m, s2.p0, { _testFaultAtSteps: [0, 0] }));
+  assert.equal(s2.p0._prtsLastPrepLog.passes, 2);
+  assert.equal(s2.p0._prtsLastPrepLog.completed, false, 'twice-failed replay must NEVER be marked completed');
+});
+
+test('Step U2 Part F & G: non-hyper R15 seat is judged by UV37, locks after completion, and logs noRehearsal when botRehearsal=0', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_amedic', funds: 6 });
+  p0.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', foresight: true } };
+  attachTestBossWave(m, p0);
+
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  place(m, p0, SARIA, [12, 4], 'LEFT');
+  place(m, p0, GRAIN_BUDS, [12, 7], 'RIGHT');
+  place(m, p0, AROMA, [12, 8], 'RIGHT');
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    { kind: 'chess', id: PROVENCE, basePrice: gd.chessPrice(PROVENCE), frozen: false, sold: false },
+    null, null, null, null,
+  ];
+  p0.recompute();
+
+  const ctx = { match: m, player: p0, params: { stance: 'auto', foresight: true }, args: [{}] };
+  PRTS_ECONOMY.at.prepPreamble(ctx);
+  drain(PRTS_ECONOMY.at.buyLoopSteps(ctx));
+
+  const log = p0._prtsLastPrepLog;
+  assert.ok(log, 'non-hyper R15 must populate _prtsLastPrepLog');
+  assert.equal(log.seatMode, 'non_hyper', 'seatMode must be non_hyper');
+  assert.equal(log.completed, true, 'non-hyper judge must complete');
+  assert.ok(log.candidates.some((c) => c.line === 'untouched'), 'must evaluate untouched start board');
+  assert.ok(log.candidates.some((c) => c.line === 'legacy_r15'), 'must evaluate legacy_r15 shadow end state');
+  assert.ok(compareUv37Outcomes(log.chosenEval, log.startBoardEval) >= 0, 'winner must not lose to untouched board');
+  const sig = cheapStateSig(p0);
+  assert.equal(sig, log.chosenSig, 'non-hyper live sig must equal chosenSig');
+
+  PRTS_ITEMS.at.equipItems(ctx);
+  drain(PRTS_PLACEMENT.at.arrangeSteps({ ...ctx, args: [{ final: true }] }));
+  PRTS_PLACEMENT.at.finishLayout(ctx);
+  assert.equal(cheapStateSig(p0), sig, 'no hook may mutate non-hyper seat after completion');
+
+  // Part G: verify noRehearsal flag when m.botRehearsal === 0.
+  const nr = makeHiddenSeat({ bandId: 'band_amedic', funds: 0 });
+  nr.m.botRehearsal = 0;
+  nr.p0.botStrategyState = { prts: { role: 'anchor', designatedRole: 'anchor', foresight: true } };
+  attachTestBossWave(nr.m, nr.p0);
+  place(nr.m, nr.p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  nr.p0.recompute();
+  const nrCtx = { match: nr.m, player: nr.p0, params: { stance: 'auto', foresight: true }, args: [{}] };
+  drain(PRTS_ECONOMY.at.buyLoopSteps(nrCtx));
+  assert.equal(nr.p0._prtsLastPrepLog.noRehearsal, true, 'log.noRehearsal must be true when botRehearsal === 0');
 });

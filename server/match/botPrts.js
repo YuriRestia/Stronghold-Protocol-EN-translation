@@ -77,6 +77,7 @@ import {
   finishPrtsLastPrepBoardAndItems,
   freeLastPrepHandSlotByExactO,
   runPrtsLastPrepSearchSteps,
+  runPrtsNonHyperLastPrepSteps,
 } from './botPrtsLastPrep.js';
 import { isLastPrep } from './botPrtsValue.js';
 import {
@@ -497,20 +498,27 @@ export const PRTS_ECONOMY = defineTactic({
     prepPreamble(ctx) {
       const { match: m, player: ps } = ctx;
       return ownHook('prepPreamble', ctx, 'preamble', () => {
+        if (isLastPrepCompleted(m, ps)) {
+          traceWhy(ctx, 'lastPrepU2Done');
+          return;
+        }
         prtsPrepPreamble(m, ps, { stance: ctx.params?.stance ?? 'auto', foresight: ctx.params?.foresight !== false });
         // row 8d: the re-trigger engine's lock, then its free units (kept as merge progress or sold before the buys)
         prtsEngineSync(m, ps);
-        const follow = prtsEngineFollowThrough(m, ps, { isProtected: prtsKeeps });
-        prtsState(ps).engineFollow = { round: m.round, kept: follow.kept, sold: follow.sold };
         const gdPre = gdOf(m, ps);
-        if (m.round === gdPre.hiddenRound && m.round !== gdPre.bossRound && !isHyperLastPrepCtx(ctx)) {
-          liquidateHiddenRoundDeadPieces(m, ps);
+        // Step U2 Parts A/B/F: on the last prep, leave the start-of-prep board untouched until the judge compares it.
+        if (!isLastPrep(m, gdPre)) {
+          const follow = prtsEngineFollowThrough(m, ps, { isProtected: prtsKeeps });
+          prtsState(ps).engineFollow = { round: m.round, kept: follow.kept, sold: follow.sold };
         }
         traceFocus(m, ps);
       });
     },
     takeOffers(ctx) {
       const { match: m, player: ps } = ctx;
+      if (isLastPrepCompleted(m, ps)) {
+        return ownHook('takeOffers', ctx, 'lastPrepU2Done', () => {});
+      }
       return ownHook('takeOffers', ctx, ps.offers?.length ? 'offers' : 'no offers', () => {
         protectInvestorMembers(m, ps);
         protectPrtsBenchDiy(m, ps);
@@ -519,7 +527,8 @@ export const PRTS_ECONOMY = defineTactic({
     },
     sellJunk(ctx) {
       const { match: m, player: ps } = ctx;
-      if (isHyperLastPrepCtx(ctx)) {
+      const gd = gdOf(m, ps);
+      if (isLastPrep(m, gd) || isLastPrepCompleted(m, ps)) {
         return ownHook('sellJunk', ctx, 'lastPrep', () => {});
       }
       return ownHook('sellJunk', ctx, 'bench', () => prtsSellBench(m, ps, { role: roleOf(ctx) }));
@@ -527,9 +536,25 @@ export const PRTS_ECONOMY = defineTactic({
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       const h = opts.fillOnly ? 'buyLoopSteps:fill' : 'buyLoopSteps:main';
-      if (isHyperLastPrepCtx(ctx)) {
-        const steps = opts.fillOnly ? noSteps() : runPrtsLastPrepSearchSteps(m, ps);
-        return yield* ownSteps(h, ctx, opts.fillOnly ? 'lastPrep:fill' : 'lastPrepSearch', steps);
+      if (isLastPrepCompleted(m, ps)) {
+        return yield* ownSteps(h, ctx, 'lastPrepU2Done', noSteps());
+      }
+      const gd = gdOf(m, ps);
+      if (isLastPrep(m, gd)) {
+        if (opts.fillOnly) {
+          return yield* ownSteps(h, ctx, 'lastPrep:fill', noSteps());
+        }
+        if (isHyperLastPrepCtx(ctx)) {
+          return yield* ownSteps(h, ctx, 'lastPrepSearch', runPrtsLastPrepSearchSteps(m, ps));
+        }
+        const role = roleOf(ctx);
+        const useForesight = ctx.params?.foresight !== false;
+        const steps = runPrtsNonHyperLastPrepSteps(m, ps, {
+          role,
+          useForesight,
+          runLegacyPath: (sm, sps) => runNonHyperLegacyR15OnShadow(sm, sps, { role, useForesight }),
+        });
+        return yield* ownSteps(h, ctx, 'lastPrepNonHyper', steps);
       }
       const steps = opts.fillOnly
         ? prtsFillBuySteps(m, ps, { reserve: fundsReserveOf(m, ps), foresight: ctx.params?.foresight !== false })
@@ -539,6 +564,10 @@ export const PRTS_ECONOMY = defineTactic({
     levelUp(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       return ownHook(opts.spare ? 'levelUp:spare' : 'levelUp', ctx, 'level', () => {
+        if (isLastPrepCompleted(m, ps)) {
+          traceWhy(ctx, 'lastPrepU2Done');
+          return;
+        }
         // row 6o: a paid level-up leaves the funds the spending plan holds for its buys (the plan does not model it)
         const hold = ctx.params?.foresight !== false ? prtsPlanHold(m, ps, { foresight: true, levelUp: true }) : 0;
         prtsLevelUp(m, ps, { ...opts, role: roleOf(ctx), hold });
@@ -552,62 +581,54 @@ export const PRTS_ECONOMY = defineTactic({
     spendDown(ctx) {
       const { match: m, player: ps } = ctx;
       return ownHook('spendDown', ctx, 'spend', () => {
+        if (isLastPrepCompleted(m, ps)) {
+          traceWhy(ctx, 'lastPrepU2Done');
+          return;
+        }
         protectInvestorMembers(m, ps);
         protectPrtsBenchDiy(m, ps);
         const gd = gdOf(m, ps);
-        if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
+        if (isLastPrep(m, gd)) {
           if (isHyperLastPrepCtx(ctx)) {
-            if (ps._prtsLastPrepLog?.round === m.round && ps._prtsLastPrepLog?.completed) {
-              traceWhy(ctx, 'lastPrepU1Done');
-              return;
-            }
             if (ps.funds >= 1) {
               const lpGen = runPrtsLastPrepSearchSteps(m, ps);
               while (!lpGen.next().done) {
-                // Drain exact last-prep search to 0g.
+                // Drain exact last-prep search.
               }
             }
             traceWhy(ctx, 'lastPrepSearch');
             return;
           }
-          if (shouldRunNaturalInfinite(m, ps) && ps.funds >= 2) {
-            const infGen = naturalInfinitePass(m, ps, {
-              role: roleOf(ctx),
-              reserve: 0,
-              useForesight: ctx.params?.foresight !== false,
-              maxActions: 240,
-              hold: null,
-            });
-            while (!infGen.next().done) {
-              // Drain synchronous hidden-round infinite spin before final gear hunt.
-            }
+          const role = roleOf(ctx);
+          const useForesight = ctx.params?.foresight !== false;
+          const nhGen = runPrtsNonHyperLastPrepSteps(m, ps, {
+            role,
+            useForesight,
+            runLegacyPath: (sm, sps) => runNonHyperLegacyR15OnShadow(sm, sps, { role, useForesight }),
+          });
+          while (!nhGen.next().done) {
+            // Drain non-hyper UV37 comparison.
           }
-          const st = prtsState(ps);
-          emitPrtsTrace(m, ps, {
-            stage: 'BOSS_PREP',
-            role: st.role || 'anchor',
-            targetBond: st.focus || null,
-            econGate: `L${ps.shop?.level ?? 1} · ${ps.funds}g`,
-            goal: 'R15 Hidden Core spend-down',
-            reason: 'Rolling remaining shop gold for boss-round gear and carry items.',
-          });
-          traceWhy(ctx, 'hiddenCore');
-          prtsBossItemHunt(m, ps, {
-            sellBench: false,
-            maxRefreshes: HIDDEN_CORE_SPEND_REFRESHES,
-            checkRefresh: null,
-            takeOffers: () => prtsTakeOffers(m, ps),
-          });
+          traceWhy(ctx, 'lastPrepNonHyper');
           return;
         }
         prtsSpendDown(m, ps, { foresight: ctx.params?.foresight !== false });
       });
     },
     maybeFreeze(ctx) {
-      return ownHook('maybeFreeze', ctx, 'freeze', () => prtsMaybeFreeze(ctx.match, ctx.player));
+      const { match: m, player: ps } = ctx;
+      if (isLastPrepCompleted(m, ps)) {
+        return ownHook('maybeFreeze', ctx, 'lastPrepU2Done', () => {});
+      }
+      return ownHook('maybeFreeze', ctx, 'freeze', () => prtsMaybeFreeze(m, ps));
     },
   },
 });
+
+/** True when the current seat has already completed a judged last-prep plan on this round (Step U2 Part A). */
+function isLastPrepCompleted(m, ps) {
+  return !!(ps?._prtsLastPrepLog?.round === m?.round && ps._prtsLastPrepLog.completed);
+}
 
 /** True when the current seat is a Hyper battery on the match's final prep (Spec v2 Step 1). */
 function isHyperLastPrepCtx(ctx) {
@@ -615,6 +636,55 @@ function isHyperLastPrepCtx(ctx) {
   const gd = gdOf(m, ps);
   return isLastPrep(m, gd)
     && prtsEffectivePolicy(m, ps, { rawRole: roleOf(ctx) }).plannerIsHyperBattery(m, ps);
+}
+
+/**
+ * Step U2 Part F: runs the existing non-hyper R15 Hidden Core path synchronously on a disposable shadow copy,
+ * so the UV37 boss-rehearsal judge can compare it cleanly against the untouched start-of-prep board.
+ */
+function runNonHyperLegacyR15OnShadow(sm, sps, { role, useForesight = true } = {}) {
+  const gd = gdOf(sm, sps);
+  const takeOffers = () => {
+    protectInvestorMembers(sm, sps);
+    protectPrtsBenchDiy(sm, sps);
+    prtsTakeOffers(sm, sps);
+  };
+  const drain = (gen, cap = 600) => {
+    let i = 0;
+    while (i++ < cap && !gen.next().done) {
+      // Drain generator synchronously on shadow copy.
+    }
+  };
+  const follow = prtsEngineFollowThrough(sm, sps, { isProtected: prtsKeeps });
+  prtsState(sps).engineFollow = { round: sm.round, kept: follow.kept, sold: follow.sold };
+  liquidateHiddenRoundDeadPieces(sm, sps);
+  takeOffers();
+  prtsSellBench(sm, sps, { role });
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    useImmediateConsumables(sm, sps, { takeOffers });
+    takeOffers();
+    drain(naturalInfinitePass(sm, sps, { role, reserve: 0, useForesight, maxActions: 520, hold: null }), 520);
+  }
+  drain(hiddenCoreBuySteps(sm, sps, gd, { useForesight }), 40);
+  prtsLevelUp(sm, sps, { role, hold: 0 });
+  if (shouldRunNaturalInfinite(sm, sps) && sps.funds >= 2) {
+    drain(naturalInfinitePass(sm, sps, { role, reserve: 0, useForesight, maxActions: 240, hold: null }), 240);
+  }
+  prtsBossItemHunt(sm, sps, {
+    sellBench: false,
+    maxRefreshes: HIDDEN_CORE_SPEND_REFRESHES,
+    checkRefresh: null,
+    takeOffers,
+  });
+  equipPrtsItemsFull(sm, sps);
+  drain(prtsHiddenCoreArrangeSteps(sm, sps, { final: true, defer: false }), 240);
+  prtsFinishLayout(sm, sps, { takeOffers });
+  protectInvestorMembers(sm, sps);
+  protectPrtsBenchDiy(sm, sps);
+  prtsLeftoverSpend(sm, sps);
+  if ((sps.temp || []).some(Boolean)) prtsResolveTemp(sm, sps, { isProtected: prtsKeeps });
+  if (freeSlot(sps.hand) < 0) prtsFreeHandSlot(sm, sps, { isProtected: prtsKeeps });
+  if (!sps.tempEmpty) sps.resolveTemp();
 }
 
 /** No steps (the planSpendSteps owner). */
@@ -698,10 +768,14 @@ export const PRTS_ITEMS = defineTactic({
   describe: 'PRTS item assignment: consumables, Damazti Isomorph bridges, Doctor Projection and every carrier',
   at: {
     equipItems(ctx) {
-      if (isHyperLastPrepCtx(ctx)) {
-        return ownHook('equipItems', ctx, 'lastPrep', () => equipLastPrepByExactO(ctx.match, ctx.player));
+      const { match: m, player: ps } = ctx;
+      if (isLastPrepCompleted(m, ps)) {
+        return ownHook('equipItems', ctx, 'lastPrepU2Done', () => {});
       }
-      return ownHook('equipItems', ctx, 'items', () => equipPrtsItemsFull(ctx.match, ctx.player));
+      if (isHyperLastPrepCtx(ctx)) {
+        return ownHook('equipItems', ctx, 'lastPrep', () => equipLastPrepByExactO(m, ps));
+      }
+      return ownHook('equipItems', ctx, 'items', () => equipPrtsItemsFull(m, ps));
     },
   },
 });
@@ -760,8 +834,8 @@ export const PRTS_PLACEMENT = defineTactic({
   at: {
     *arrangeSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
-      if (isHyperLastPrepCtx(ctx) && ps._prtsLastPrepLog?.round === m.round && ps._prtsLastPrepLog?.completed) {
-        return yield* ownSteps(opts.final ? 'arrangeSteps:final' : 'arrangeSteps', ctx, 'lastPrepU1', noSteps());
+      if (isLastPrepCompleted(m, ps)) {
+        return yield* ownSteps(opts.final ? 'arrangeSteps:final' : 'arrangeSteps', ctx, 'lastPrepU2Done', noSteps());
       }
       const trace = opts.final ? prtsTraceOf(m) : null;
       const note = trace ? startArrangeTrace(trace, m, ps) : null;
@@ -781,6 +855,9 @@ export const PRTS_PLACEMENT = defineTactic({
     },
     resolveTemp(ctx) {
       const { match: m, player: ps } = ctx;
+      if (isLastPrepCompleted(m, ps)) {
+        return ownHook('resolveTemp', ctx, 'lastPrepU2Done', () => {});
+      }
       return ownHook('resolveTemp', ctx, 'temp', () => {
         protectInvestorMembers(m, ps);
         protectPrtsBenchDiy(m, ps);
@@ -789,6 +866,9 @@ export const PRTS_PLACEMENT = defineTactic({
     },
     freeHandSlot(ctx) {
       const { match: m, player: ps } = ctx;
+      if (isLastPrepCompleted(m, ps)) {
+        return ownHook('freeHandSlot', ctx, 'lastPrepU2Done', () => {});
+      }
       if (isHyperLastPrepCtx(ctx)) {
         return ownHook('freeHandSlot', ctx, 'lastPrep', () => {
           freeLastPrepHandSlotByExactO(m, ps);
@@ -801,15 +881,15 @@ export const PRTS_PLACEMENT = defineTactic({
     finishLayout(ctx) {
       const { match: m, player: ps } = ctx;
       ownHook('finishLayout', ctx, 'finish', () => {
+        if (isLastPrepCompleted(m, ps)) {
+          traceWhy(ctx, 'lastPrepU2Done');
+          prtsState(ps).seen = ps.allChess().map((p) => p.uid);
+          return;
+        }
         const gd = gdOf(m, ps);
         const hyperLast = isLastPrep(m, gd)
           && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery(m, ps);
         if (hyperLast) {
-          if (ps._prtsLastPrepLog?.round === m.round && ps._prtsLastPrepLog?.completed) {
-            if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
-            prtsState(ps).seen = ps.allChess().map((p) => p.uid);
-            return;
-          }
           finishPrtsLastPrepBoardAndItems(m, ps);
           if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
           if (freeSlot(ps.hand) < 0) freeLastPrepHandSlotByExactO(m, ps);

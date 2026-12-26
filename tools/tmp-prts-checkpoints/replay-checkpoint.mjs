@@ -28,7 +28,7 @@ import { cheapStateSig, equipLastPrepByExactO, findBestSingleBoardMove } from '.
 import { classifyEngineRole } from '../../server/match/botPrtsTraits.js';
 import { forkShadow } from '../../server/match/botPrtsPlanner.js';
 import { hasFreeEquipSlot } from '../../server/match/botPrtsItems.js';
-import { createRehearsalSteps, LayoutPlan } from '../../server/match/bot.js';
+import { createRehearsalSteps, faRehearsalSeed, LayoutPlan } from '../../server/match/bot.js';
 import { outcomeKeys, RehearsalRun } from '../../server/sim/rehearsal.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 
@@ -354,11 +354,150 @@ function runCheckpoint(cfg) {
   let settleSyncedRound = 0;
   let leaveCheckedRound = 0;
   let realR15Battle = null;
+  let r15PoolRef = null;
+  let realR14Battle = null;
+  let r14PoolRef = null;
+  let r14TeamLpBefore = null;
+  let r14OwnLpBefore = null;
+  const r14LayoutCandidates = [];
+
+  const snapshotBossPool = (poolRef, fallbackMax = null) => {
+    const poolStartHp = poolRef?.maxHp ?? fallbackMax ?? null;
+    if (!poolRef) {
+      return {
+        poolStartHp,
+        poolEndHp: null,
+        poolTotalDealt: null,
+        poolByPlayer: null,
+        poolCreditedTotal: null,
+        poolUncreditedDamage: null,
+      };
+    }
+    const poolEndHp = Math.max(0, Math.round(Number(poolRef.hp) || 0));
+    const poolTotalDealt = Math.round((Number(poolRef.maxHp) || 0) - poolEndHp);
+    const poolByPlayer = {};
+    let poolCreditedTotal = 0;
+    for (const [pidKey, dmg] of poolRef.byPlayer?.entries() || []) {
+      const pObj = m.players.get(pidKey);
+      const label = pObj ? `s${pObj.seat}` : pidKey;
+      const val = Math.round(Number(dmg) || 0);
+      poolByPlayer[label] = val;
+      poolCreditedTotal += val;
+    }
+    return {
+      poolStartHp: Math.round(Number(poolRef.maxHp) || 0),
+      poolEndHp,
+      poolTotalDealt,
+      poolByPlayer,
+      poolCreditedTotal,
+      poolUncreditedDamage: Math.round(poolTotalDealt - poolCreditedTotal),
+    };
+  };
+
+  const reconstructBoardFromInput = (playerInput, seatObj) => {
+    const board = new Map();
+    const units = Array.isArray(playerInput?.units) ? playerInput.units : [];
+    for (const u of units) {
+      if (!u || u.kind !== 'chess') continue;
+      const loc = seatObj.find(u.uid);
+      if (!loc?.piece || loc.piece.kind !== 'chess') continue;
+      const r = Number(u.row);
+      const c = Number(u.col);
+      if (!Number.isFinite(r) || !Number.isFinite(c)) continue;
+      board.set(`${r},${c}`, { ...loc.piece, dir: u.dir || loc.piece.dir || 'RIGHT' });
+    }
+    return board;
+  };
+
   const origNewBattle = m.newBattle.bind(m);
   m.newBattle = (opts, meta) => {
     const b = origNewBattle(opts, meta);
+    // Step U2 Part H (measurement only): capture target seat's R14 layout rehearsal candidates.
+    if (meta?.preview && m.round === m.gd.bossRound && m.round !== m.gd.hiddenRound && opts?.kind === 'boss') {
+      const tSeatObj = m.players.get(targetPid);
+      if (tSeatObj && opts.seed === faRehearsalSeed(m, tSeatObj) && Array.isArray(opts.players)) {
+        const myIdx = opts.players.findIndex((p) => p?.playerId === targetPid);
+        if (myIdx >= 0) {
+          const candIdx = r14LayoutCandidates.length;
+          const candBoard = reconstructBoardFromInput(opts.players[myIdx], tSeatObj);
+          const post = candBoard.size ? evalPrtsPrepEndExact(m, tSeatObj, candBoard) : null;
+          const origCandResult = b.result.bind(b);
+          let recorded = false;
+          b.result = () => {
+            const res = origCandResult();
+            if (!recorded) {
+              recorded = true;
+              const killed = res?.reason === 'cleared' && Number.isFinite(res?.time);
+              const myPp = res?.perPlayer?.[targetPid];
+              r14LayoutCandidates.push({
+                idx: candIdx,
+                killed,
+                killTime: killed ? Number(res.time.toFixed(3)) : null,
+                ownBossDamage: Math.round(Number(myPp?.bossDamage) || 0),
+                leaks: (myPp?.leaked || []).filter((l) => l && l.counted !== false).length,
+                activeLayers: post && !post.cannotBuild ? post.activeLayers : null,
+                totalLayers: post && !post.cannotBuild ? post.totalLayers : null,
+                boardSize: candBoard.size,
+              });
+            }
+            return res;
+          };
+        }
+      }
+    }
+    // Step U2 Part H (measurement only): capture real R14 Final Assault battle.
+    if (!meta?.preview && m.round === m.gd.bossRound && m.round !== m.gd.hiddenRound && opts?.kind === 'boss'
+      && Array.isArray(opts?.players) && opts.players.some((p) => p?.playerId === targetPid)) {
+      r14PoolRef = m.bossPool || null;
+      r14TeamLpBefore = m.teamLp ?? null;
+      r14OwnLpBefore = m.players.get(targetPid)?.lp ?? null;
+      const origR14Result = b.result.bind(b);
+      b.result = () => {
+        const res = origR14Result();
+        const perPlayer = {};
+        let fieldLeaks = 0;
+        for (const [pidKey, pp] of Object.entries(res?.perPlayer || {})) {
+          const pObj = m.players.get(pidKey);
+          const label = pObj ? `s${pObj.seat}` : pidKey;
+          const lk = (pp?.leaked || []).filter((l) => l && l.counted !== false).length;
+          fieldLeaks += lk;
+          perPlayer[label] = {
+            bossDamage: Math.round(Number(pp?.bossDamage) || 0),
+            leaks: lk,
+            killed: pp?.killed || 0,
+            deaths: Number(pp?.deaths) || 0,
+          };
+        }
+        const ownLeaks = (res?.perPlayer?.[targetPid]?.leaked || []).filter((l) => l && l.counted !== false).length;
+        const poolSnap = snapshotBossPool(r14PoolRef, opts.boss?.poolMax ?? null);
+        const killed = (poolSnap.poolEndHp === 0) || (res?.reason === 'cleared' && Number.isFinite(res?.time));
+        realR14Battle = {
+          round: m.round,
+          fieldId: opts.fieldId ?? null,
+          kind: opts.kind,
+          reason: res?.reason ?? null,
+          killed,
+          killTime: Number.isFinite(res?.time) ? Number(res.time.toFixed(3)) : null,
+          ownBossDamage: Math.round(Number(res?.perPlayer?.[targetPid]?.bossDamage) || 0),
+          totalBossDamage: Math.round(Object.values(perPlayer).reduce((s, x) => s + x.bossDamage, 0)),
+          leaks: ownLeaks,
+          ownLeaks,
+          fieldLeaks,
+          teamLpBefore: r14TeamLpBefore,
+          teamLpAfter: m.teamLp ?? null,
+          teamLpLost: (r14TeamLpBefore != null && m.teamLp != null) ? Math.max(0, r14TeamLpBefore - m.teamLp) : null,
+          ownLpBefore: r14OwnLpBefore,
+          ownLpAfter: m.players.get(targetPid)?.lp ?? null,
+          ownLpLost: (r14OwnLpBefore != null && m.players.get(targetPid)?.lp != null) ? Math.max(0, r14OwnLpBefore - m.players.get(targetPid).lp) : null,
+          ...poolSnap,
+          perPlayer,
+        };
+        return res;
+      };
+    }
     if (!meta?.preview && m.round === m.gd.hiddenRound && (opts?.kind === 'hidden' || opts?.kind === 'boss')
       && Array.isArray(opts?.players) && opts.players.some((p) => p?.playerId === targetPid)) {
+      r15PoolRef = m.bossPool || null;
       const origBossResult = b.result.bind(b);
       b.result = () => {
         const res = origBossResult();
@@ -374,6 +513,7 @@ function runCheckpoint(cfg) {
           };
         }
         const killed = res?.reason === 'cleared' && Number.isFinite(res?.time);
+        const poolSnap = snapshotBossPool(r15PoolRef, opts.boss?.poolMax ?? null);
         realR15Battle = {
           round: m.round,
           fieldId: opts.fieldId ?? null,
@@ -383,7 +523,8 @@ function runCheckpoint(cfg) {
           killTime: killed ? Number(res.time.toFixed(3)) : null,
           ownBossDamage: Math.round(Number(res?.perPlayer?.[targetPid]?.bossDamage) || 0),
           totalBossDamage: Math.round(Object.values(perPlayer).reduce((s, x) => s + x.bossDamage, 0)),
-          poolMax: opts.boss?.poolMax ?? null,
+          poolMax: poolSnap.poolStartHp,
+          ...poolSnap,
           leaks: (res?.perPlayer?.[targetPid]?.leaked || []).filter((l) => l && l.counted !== false).length,
           perPlayer,
         };
@@ -1404,14 +1545,37 @@ function runCheckpoint(cfg) {
   readyBefore = -1;
 
   let lastSnapRound = -1;
+  let r14Finalized = false;
   drive(() => {
     const isSnapPhase = m.phase === 'SETTLE' || m.phase === 'FINAL_ASSAULT' || m.phase === 'HIDDEN_CORE';
     if (isSnapPhase && m.round >= cfg.until && m.round !== lastSnapRound) {
       lastSnapRound = m.round;
       snapRound(m.round);
     }
+    if (realR14Battle && !r14Finalized && m.phase !== 'FINAL_ASSAULT') {
+      r14Finalized = true;
+      const poolSnap = snapshotBossPool(r14PoolRef, realR14Battle.poolStartHp);
+      realR14Battle = {
+        ...realR14Battle,
+        ...poolSnap,
+        killed: (poolSnap.poolEndHp === 0) || realR14Battle.killed,
+        teamLpAfter: m.teamLp ?? realR14Battle.teamLpAfter,
+        teamLpLost: (r14TeamLpBefore != null && m.teamLp != null) ? Math.max(0, r14TeamLpBefore - m.teamLp) : realR14Battle.teamLpLost,
+        ownLpAfter: tps.lp ?? realR14Battle.ownLpAfter,
+        ownLpLost: (r14OwnLpBefore != null && tps.lp != null) ? Math.max(0, r14OwnLpBefore - tps.lp) : realR14Battle.ownLpLost,
+      };
+    }
     return summary != null;
   }, 5e6);
+
+  if (realR15Battle && r15PoolRef) {
+    const poolSnap = snapshotBossPool(r15PoolRef, realR15Battle.poolStartHp);
+    realR15Battle = {
+      ...realR15Battle,
+      poolMax: poolSnap.poolStartHp,
+      ...poolSnap,
+    };
+  }
 
   if (m.round >= cfg.until && !roundStats.has(m.round)) {
     snapRound(m.round);
@@ -1482,6 +1646,11 @@ function runCheckpoint(cfg) {
     chosenSig: lastPrepLog?.chosenSig ?? null,
     realisedSig,
     sigMatches: lastPrepLog?.chosenSig != null ? (lastPrepLog.chosenSig === realisedSig) : null,
+    seatMode: lastPrepLog?.seatMode ?? null,
+    noRehearsal: !!lastPrepLog?.noRehearsal,
+    droppedCandidates: lastPrepLog?.droppedCandidates ?? [],
+    cdPolish: lastPrepLog?.cdPolish ?? null,
+    passHistory: lastPrepLog?.passHistory ?? [],
     startBoardEval: lastPrepLog?.startBoardEval ?? null,
     candidates: lastPrepLog?.candidates ?? [],
     realR15Battle,
@@ -1537,6 +1706,8 @@ function runCheckpoint(cfg) {
     prepEndMismatches,
     uv37BossRehearsal,
     realR15Battle,
+    realR14Battle,
+    r14LayoutCandidates,
     step1Gate,
     lastPrepLog,
     invariantsSummary,
