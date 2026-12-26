@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { performance } from 'node:perf_hooks';
 import { Match } from '../../server/match/Match.js';
 import { VirtualScheduler } from '../../server/match/scheduler.js';
 import { getData } from '../../server/data.js';
@@ -16,12 +17,196 @@ import { designatedPrtsRole, effectivePrtsRole } from '../../server/match/botPrt
 import { prtsEngineState } from '../../server/match/botPrtsRetrigger.js';
 import { prtsJudgeOrder } from '../../server/match/botPrtsJudge.js';
 import { prtsAnchorsQuiet } from '../../server/match/botPrtsLeakSignal.js';
-import { evalPrtsPrepEndExact } from '../../server/match/botPrtsPlacement.js';
+import { evalPrtsPrepEndExact, prtsPrepEndState } from '../../server/match/botPrtsPlacement.js';
 import { hasFreeEquipSlot } from '../../server/match/botPrtsItems.js';
+import { createRehearsalSteps, LayoutPlan } from '../../server/match/bot.js';
+import { outcomeKeys, RehearsalRun } from '../../server/sim/rehearsal.js';
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REC_DIR = path.join(HERE, 'records');
+
+function runStepsLocal(gen) {
+  let step = gen.next();
+  while (!step.done) step = gen.next();
+  return step.value;
+}
+
+function medianOf(nums) {
+  if (!nums.length) return null;
+  const s = nums.slice().sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+function roundMs(v) {
+  return Number.isFinite(v) ? Number(v.toFixed(2)) : null;
+}
+
+function rehearseBossBothWays(m, ps, { warmReps = 3 } = {}) {
+  const g = typeof m.bossGroupOf === 'function' ? m.bossGroupOf(ps) : null;
+  if (!g?.wave) return null;
+  const board = ps.board;
+  const placed = [...board.entries()].filter(([, p]) => p?.kind === 'chess');
+  if (!placed.length) return { error: 'empty_board' };
+  const chosen = placed.map(([, p]) => p);
+  const plan = new LayoutPlan();
+  for (const [k, p] of placed) {
+    plan.set(p.uid, k);
+    plan.dirs.set(p.uid, p.dir || 'RIGHT');
+  }
+  const dummyPlan = new LayoutPlan();
+  const groupSeats = g.players.map((id) => {
+    const p = m.players.get(id);
+    return p ? `s${p.seat}` : id;
+  });
+  const partnerSeat = groupSeats.find((s) => s !== `s${ps.seat}`) || null;
+
+  const summarizeInput = (opts) => {
+    const myIdx = g.players.indexOf(ps.playerId);
+    const myInput = myIdx >= 0 ? opts?.players?.[myIdx] : opts?.players?.[0];
+    const bonds = myInput?.bonds || {};
+    let myInputTotalLayers = 0;
+    let myInputActiveLayers = 0;
+    for (const b of Object.values(bonds)) {
+      const lv = Number(b?.layers) || 0;
+      myInputTotalLayers += lv;
+      if (b?.active) myInputActiveLayers += lv;
+    }
+    return {
+      myInputFunds: myInput?.contentInfo?.funds ?? null,
+      myInputActiveLayers,
+      myInputTotalLayers,
+      poolMax: opts?.boss?.poolMax ?? null,
+      groupSeats,
+      partnerSeat,
+    };
+  };
+
+  const runSingleBossCandidate = (matchArg, seatArg) => {
+    const rehMatch = matchArg.botRehearsal > 0
+      ? matchArg
+      : new Proxy(matchArg, {
+          get(t, k) {
+            if (k === 'botRehearsal') return 40;
+            const v = Reflect.get(t, k, t);
+            return typeof v === 'function' ? v.bind(t) : v;
+          },
+        });
+    const job = runStepsLocal(createRehearsalSteps(rehMatch, seatArg, chosen, [plan, dummyPlan], {
+      limits: { order: 'boss', outcomes: [] },
+      candidateLimit: 2,
+      maxCandidates: 2,
+    }));
+    const opts0 = job?.inputs?.[0];
+    const cap = job?.cap;
+    if (!opts0) return { error: 'no_opts' };
+
+    const runOne = () => {
+      const t0 = performance.now();
+      let lastBattle = null;
+      const outcomes = [];
+      const factory = () => {
+        lastBattle = m.newBattle(opts0, { preview: true });
+        return lastBattle;
+      };
+      const run = new RehearsalRun([factory], seatArg.playerId, cap, { order: 'boss', outcomes });
+      run.run();
+      const ms = performance.now() - t0;
+      const keys = outcomeKeys(outcomes[0], seatArg.playerId);
+      const res = lastBattle?.result?.() || null;
+      const perPlayer = {};
+      for (const [pidKey, pp] of Object.entries(res?.perPlayer || {})) {
+        const pObj = m.players.get(pidKey);
+        const label = pObj ? `s${pObj.seat}` : pidKey;
+        perPlayer[label] = {
+          bossDamage: Math.round(Number(pp?.bossDamage) || 0),
+          leaks: (pp?.leaked || []).filter((l) => l && l.counted !== false).length,
+          killed: pp?.killed || 0,
+          deaths: Number(pp?.deaths) || 0,
+        };
+      }
+      return {
+        ms,
+        ticks: run.totalTicks,
+        cap,
+        reason: res?.reason ?? null,
+        killTime: Number.isFinite(keys?.time) ? Number(keys.time.toFixed(3)) : null,
+        killed: Number.isFinite(keys?.time),
+        ownBossDamage: Math.round(keys?.boss ?? 0),
+        totalBossDamage: Math.round(Object.values(perPlayer).reduce((s, x) => s + x.bossDamage, 0)),
+        poolMax: opts0.boss?.poolMax ?? null,
+        leaks: keys?.leaks ?? null,
+        perPlayer,
+      };
+    };
+
+    const cold = runOne();
+    const warmMs = [];
+    for (let i = 0; i < warmReps; i++) {
+      warmMs.push(runOne().ms);
+    }
+    const warmMean = warmMs.length ? warmMs.reduce((s, x) => s + x, 0) / warmMs.length : null;
+    const { ms: coldMs, ...rest } = cold;
+    return {
+      ...rest,
+      coldMs: roundMs(coldMs),
+      warmMs: warmMs.map(roundMs),
+      warmMeanMs: roundMs(warmMean),
+      warmMedianMs: roundMs(medianOf(warmMs)),
+      inputSummary: summarizeInput(opts0),
+    };
+  };
+
+  const preActiveLayers = sumActiveLayers(ps.bonds, ps.layers);
+  const preTotalLayers = sumLayers(ps.layers);
+  const asToday = runSingleBossCandidate(m, ps);
+
+  const post = prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
+  let withPrepEnd;
+  let verifiedPatch = false;
+  if (!post || post.cannotBuild) {
+    withPrepEnd = { error: 'prep_end_cannot_build', reason: post?.reason ?? null };
+  } else {
+    const postPlayers = new Map(m.players);
+    const postPs = Object.create(ps);
+    postPs.layers = { ...post.layers };
+    postPs.funds = post.funds;
+    const postM = new Proxy(m, {
+      get(t, k) {
+        if (k === 'players') return postPlayers;
+        if (k === 'bossGroupOf') return (p) => t.bossGroupOf(p === postPs ? ps : p);
+        if (k === 'deployFieldOf') return (p) => t.deployFieldOf(p === postPs ? ps : p);
+        if (k === 'deployMapFor') return (p, f) => t.deployMapFor(p === postPs ? ps : p, f);
+        if (k === 'botFor') return (p) => t.botFor(p === postPs ? ps : p);
+        const v = Reflect.get(t, k, t);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    postPs.m = postM;
+    postPlayers.set(ps.playerId, postPs);
+    withPrepEnd = runSingleBossCandidate(postM, postPs);
+    const isum = withPrepEnd?.inputSummary;
+    verifiedPatch = !!isum
+      && isum.myInputTotalLayers === post.totalLayers
+      && isum.myInputFunds === post.funds;
+  }
+
+  return {
+    round: m.round,
+    seat: `s${ps.seat}`,
+    rehearsal: m.botRehearsal,
+    preActiveLayers,
+    preTotalLayers,
+    preFunds: Number(ps.funds) || 0,
+    postActiveLayers: post?.activeLayers ?? null,
+    postTotalLayers: post?.totalLayers ?? null,
+    postFunds: post?.funds ?? null,
+    verifiedPatch,
+    asToday,
+    withPrepEnd,
+  };
+}
 
 const PRESETS = {
   '5601840b': { file: '5601840b9ba2.json.gz', seat: 's1', until: 11, label: '5601840b (s1 band_cannot R11->end)' },
@@ -733,6 +918,7 @@ function runCheckpoint(cfg) {
 
   const preEndByRound = new Map();
   const prepEndChecks = [];
+  let uv37BossRehearsal = null;
   const origEndPrep = m.endPrep.bind(m);
   m.endPrep = () => {
     const r = m.round;
@@ -759,6 +945,9 @@ function runCheckpoint(cfg) {
         boardCount: [...tps.board.values()].filter((p) => p?.kind === 'chess').length,
       });
       shadow = evalPrtsPrepEndExact(m, tps, tps.board);
+      if (r === m.gd.hiddenRound && !uv37BossRehearsal) {
+        uv37BossRehearsal = rehearseBossBothWays(m, tps);
+      }
     }
     origEndPrep();
     if (checkThis) {
@@ -1035,6 +1224,7 @@ function runCheckpoint(cfg) {
     actions: actionLog,
     prepEndChecks,
     prepEndMismatches,
+    uv37BossRehearsal,
     step1Gate,
     lastPrepLog,
     invariantsSummary,

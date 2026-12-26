@@ -1,0 +1,58 @@
+name: PRTS v2.6 Slow Test History (tmp)
+
+# Temporary throwaway workflow on feature/tmp-stage-e-r15.
+# Runs the 4 slow PRTS test files on 3 historical commits (2 parallel shards each)
+# without editing any test file.
+on:
+  push:
+    branches:
+      - feature/tmp-stage-e-r15
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  slow-test-history:
+    name: slow ${{ matrix.commit.label }} (${{ matrix.shard.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - label: dec20
+            sha: 7dbf30520
+          - label: stage-e
+            sha: 5ded8079c
+          - label: pre-step1
+            sha: 60a9a77e9
+        shard:
+          - name: core
+            files: test/match/bot-prts.test.js
+          - name: suite
+            files: test/match/bot-prts-split.test.js test/match/bot-prts-layout.test.js test/match/bot-prts-second-alliance.test.js
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Checkout historical commit ${{ matrix.commit.label }}
+        run: git checkout ${{ matrix.commit.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run shard ${{ matrix.shard.name }} on ${{ matrix.commit.label }}
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=2 ${{ matrix.shard.files }} 2>&1 | tee /tmp/slow-${{ matrix.commit.label }}-${{ matrix.shard.name }}.log
+      - name: Upload historical slow test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slow-${{ matrix.commit.label }}-${{ matrix.shard.name }}
+          path: /tmp/slow-${{ matrix.commit.label }}-${{ matrix.shard.name }}.log
+          if-no-files-found: warn
