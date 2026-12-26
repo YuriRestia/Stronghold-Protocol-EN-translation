@@ -1,15 +1,13 @@
-// server/match/botPrtsLastPrep.js — Spec v2.3 Last-Prep Maximizer for PRTS Hyper seats.
-// Single objective: O(state) = evalPrtsPrepEndExact(m, ps, board).activeLayers.
-// Optimizes the board first (unpruned Part A relocating swap by exact prepEndEquivKey class,
-// competing against the Stage E placement layout), protects valuable hand pieces from liquidation,
-// competes G0 (Stage E) and G2 (cost<=0 while free refreshes, then positive-value) x {liquidateFirst: false, true}
-// on shadow copies, merges as one atomic move, reclaims items from benched carriers, enforces UV36,
-// executes the winning plan's tape directly in one pass, and replans only on a real mismatch.
+// server/match/botPrtsLastPrep.js — Step U1 (UV37) Last-Prep End-State Judge for PRTS Hyper seats.
+// Objective (UV37): killed > shorter killTime > higher ownBossDamage > higher activeLayers (with gained stacks).
+// Runs G0, G0+liq, and G0+keepStart (start-of-prep board pieces protected from sale) on shadow copies,
+// evaluates each line's { line_final, stage_e, start_board } plus the untouched start board via
+// rehearsePrtsBossWithPrepEnd, picks the winner with compareUv37Outcomes, and replays its tape directly.
 // Pure ESM, strictly P1-pure (zero hardcoded operator, item, bond, or band IDs; zero round-number literals).
 
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 import { freeSlot, legalTiles, parseKey, placeClass, tileKey } from './board.js';
-import { createRehearsalSteps, fieldModel, LayoutPlan, PLAN_DIRS, runSteps } from './bot.js';
+import { fieldModel, PLAN_DIRS } from './bot.js';
 import { frontOf } from '../sim/dir.js';
 import { naturalInfinitePass, prtsTakeOffers } from './botPrtsEconomy.js';
 import { shouldRunNaturalInfinite } from './botPrtsEngine.js';
@@ -24,21 +22,18 @@ import {
 import { gdOf, tryAction } from './botPrtsMacro.js';
 import {
   applyStageEPlacementOnShadow,
+  compareUv37Outcomes,
   evalPrtsPrepEndExact,
   evalPrtsPrepEndInPlace,
   prepEndEquivKey,
   prepEndFlagsOf,
+  rehearsePrtsBossWithPrepEnd,
 } from './botPrtsPlacement.js';
 import { forkShadow } from './botPrtsPlanner.js';
 import { isLastPrep } from './botPrtsValue.js';
-import { outcomeKeys } from '../sim/rehearsal.js';
 
 // Spend-converter trigger divisor from official garrison rules (Spec v2 §1: O with spent + 3 minus O, divided by 3).
 const SPEND_TRIGGER_DIVISOR = 3;
-// Boss rehearsal compares exactly 2 candidates: current board vs proposed board (Spec v2 §6).
-const BOSS_CHECK_CANDIDATES = 2;
-// Safety bound on real/shadow actions executed in one last-prep rollout (matches prior MAX_LAST_PREP_STEPS).
-const MAX_LAST_PREP_ACTIONS = 450;
 // Stage E hidden-round action caps (matches botPrts.js at e378fd8a1).
 const STAGE_E_INF_MAIN_MAX = 520;
 const STAGE_E_INF_SPEND_MAX = 240;
@@ -47,11 +42,10 @@ const STAGE_E_CORE_PASSES = 3;
 const STAGE_E_CORE_LOOP_CAP = 4;
 const STAGE_E_CORE_REFRESH_CAP = 2;
 const STAGE_E_CORE_FUNDS_FLOOR = 10;
-// Loop termination guards for offer/equip/tail loops and state-mismatch replans.
+// Loop termination guards for offer/equip/tail loops.
 const MAX_TAIL_PASSES = 4;
 const MAX_LOOP_GUARD = 64;
-const MAX_REPLANS = 8;
-const TAPE_OPS = ['buy', 'sell', 'refresh', 'equip', 'move', 'pickReward', 'destroy', 'useArt', 'levelUp', 'freeze'];
+const TAPE_OPS = ['buy', 'sell', 'refresh', 'equip', 'move', 'pickReward', 'destroy', 'useArt', 'levelUp', 'freeze', 'resolveTemp'];
 
 function parseTileKey(key) {
   const parts = String(key).split(',');
@@ -134,13 +128,35 @@ const MERGE_TRIGGER_OPS = new Set(['buy', 'equip', 'pickReward']);
 
 function emptyTimings() {
   return {
-    g0RawMs: 0,
     baseOptMs: 0,
     stageELayoutMs: 0,
     liqMs: 0,
+    genMs: 0,
+    rehearsalMs: 0,
     replayMs: 0,
     finishMs: 0,
     boardOptMs: 0,
+  };
+}
+
+function serializeEval(ev) {
+  if (!ev) return null;
+  return {
+    ok: !!ev.ok,
+    cannotBuild: !!ev.cannotBuild,
+    reason: ev.reason ?? null,
+    killed: !!ev.killed,
+    killTime: Number.isFinite(ev.killTime) ? ev.killTime : null,
+    ownBossDamage: Math.round(Number(ev.ownBossDamage) || 0),
+    totalBossDamage: Math.round(Number(ev.totalBossDamage) || 0),
+    poolMax: ev.poolMax ?? null,
+    leaks: ev.leaks ?? 0,
+    activeLayers: Number(ev.activeLayers) || 0,
+    totalLayers: Number(ev.totalLayers) || 0,
+    funds: Number(ev.funds) || 0,
+    ticks: ev.ticks ?? 0,
+    ms: ev.ms ?? 0,
+    verifiedPatch: !!ev.verifiedPatch,
   };
 }
 
@@ -150,21 +166,26 @@ function ensureLastPrepLog(ps, round) {
       value: {
         round,
         moves: [],
-        bossChecks: [],
-        uv35Checks: [],
         planMismatches: [],
         generatorStats: [],
+        candidates: [],
+        startBoardEval: null,
         boardOptStats: { calls: 0, totalCandidates: 0, maxCandidatesPerCall: 0, totalMs: 0 },
         timingsMs: emptyTimings(),
         passes: 0,
         evalBuildFailures: 0,
         evalBuildFailureSamples: [],
         chosenPlan: null,
+        chosenLine: null,
+        chosenBoard: null,
         chosenO: null,
+        chosenEval: null,
+        chosenSig: null,
+        realisedSigAfterSearch: null,
         g0O: null,
-        g0RawO: null,
         baseOptO: null,
         firstPricedO: null,
+        completed: false,
         elapsedMs: 0,
       },
       enumerable: false,
@@ -177,6 +198,9 @@ function ensureLastPrepLog(ps, round) {
     }
     if (!ps._prtsLastPrepLog.timingsMs) {
       ps._prtsLastPrepLog.timingsMs = emptyTimings();
+    }
+    if (!Array.isArray(ps._prtsLastPrepLog.candidates)) {
+      ps._prtsLastPrepLog.candidates = [];
     }
     if (ps._prtsLastPrepLog.passes == null) {
       ps._prtsLastPrepLog.passes = 0;
@@ -192,7 +216,7 @@ function ensureLastPrepLog(ps, round) {
 }
 
 // Amendment v2.5 Part D: full state signature covering funds, hand (with items), board (uid, id, tile, facing, items), shop, and offers.
-function cheapStateSig(ps) {
+export function cheapStateSig(ps) {
   const hand = (ps?.hand || [])
     .map((x) => (x ? `${x.id}[${(x.items || []).map((it) => it.id).join('+')}]` : ''))
     .join(',');
@@ -315,29 +339,6 @@ function attachTapeRecorder(sps, { protectedUids = null, onMergeRepair = null } 
   return recorder;
 }
 
-function boardSignature(board, ps) {
-  const pieces = [...(board?.entries() || [])]
-    .filter(([, p]) => p?.kind === 'chess')
-    .sort((a, b) => a[1].uid - b[1].uid)
-    .map(([k, p]) => `${p.uid}@${k}:${p.dir || 'RIGHT'}[${(p.items || []).map((it) => it.id).join('+')}]`)
-    .join(' ');
-  const layers = Object.entries(ps?.layers || {})
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${k}:${v}`)
-    .join(',');
-  return `${layers}|${pieces}`;
-}
-
-function boardToLayoutPlan(board) {
-  const plan = new LayoutPlan();
-  for (const [key, p] of board.entries()) {
-    if (!p || p.kind !== 'chess') continue;
-    plan.set(p.uid, key);
-    plan.dirs.set(p.uid, p.dir || 'RIGHT');
-  }
-  return plan;
-}
-
 function snapshotBoardState(ps) {
   const board = [];
   for (const [key, p] of ps.board.entries()) {
@@ -371,71 +372,6 @@ function restoreBoardState(ps, snap) {
       tryAction(() => ps.move(e.uid, { area: 'board', row: e.row, col: e.col }, e.dir));
     }
   }
-}
-
-/**
- * UV36 (Yuri 2026-12-26, "More stacks is better in my opinion"):
- * Once rehearsal shows the boss dies, a board or fielded-set change MUST NOT lower exact `O`;
- * kill time only breaks ties between changes with equal `O`.
- * A change that lowers `O` is allowed only when the boss does not die without it.
- */
-function checkBossKillTime(m, ps, curBoard, nextBoard, meta, log, cache = null) {
-  const oBefore = evalO(m, ps, curBoard, log);
-  const oAfter = evalO(m, ps, nextBoard, log);
-  if (oBefore == null || oAfter == null) {
-    if (log) log.bossChecks.push({ ...meta, oBefore, oAfter, evalFailed: true, allowed: false });
-    return false;
-  }
-  if (typeof m?.bossGroupOf !== 'function' || !m.bossGroupOf(ps)?.wave) {
-    if (log) log.bossChecks.push({ ...meta, oBefore, oAfter, skipped: 'no_boss_wave', allowed: true });
-    return true;
-  }
-  const curSig = boardSignature(curBoard, ps);
-  const nextSig = boardSignature(nextBoard, ps);
-  const cacheKey = `${curSig}=>${nextSig}`;
-  if (cache && cache.has(cacheKey)) {
-    const cached = cache.get(cacheKey);
-    if (log) log.bossChecks.push({ ...meta, ...cached, cached: true });
-    return cached.allowed;
-  }
-
-  const byUid = new Map();
-  for (const [, p] of curBoard.entries()) {
-    if (p?.kind === 'chess') byUid.set(p.uid, p);
-  }
-  for (const [, p] of nextBoard.entries()) {
-    if (p?.kind === 'chess') byUid.set(p.uid, p);
-  }
-  const unionPieces = [...byUid.values()];
-  const curPlan = boardToLayoutPlan(curBoard);
-  const nextPlan = boardToLayoutPlan(nextBoard);
-  const limits = { order: 'boss', outcomes: [] };
-  const job = runSteps(createRehearsalSteps(m, ps, unionPieces, [curPlan, nextPlan], {
-    limits,
-    candidateLimit: BOSS_CHECK_CANDIDATES,
-    maxCandidates: BOSS_CHECK_CANDIDATES,
-  }));
-  if (job) job.run();
-
-  const curKeys = outcomeKeys(limits.outcomes[0], ps.playerId);
-  const nextKeys = outcomeKeys(limits.outcomes[1], ps.playerId);
-  const curTime = curKeys?.time ?? Infinity;
-  const nextTime = nextKeys?.time ?? Infinity;
-  const curBoss = curKeys?.boss ?? 0;
-  const nextBoss = nextKeys?.boss ?? 0;
-  const curKills = Number.isFinite(curTime);
-  const nextKills = Number.isFinite(nextTime);
-  let allowed;
-  if (curKills) {
-    allowed = nextKills && (oAfter > oBefore || (oAfter === oBefore && nextTime <= curTime));
-  } else {
-    allowed = nextKills || nextBoss > curBoss || (nextBoss === curBoss && oAfter >= oBefore);
-  }
-
-  const entry = { curTime, nextTime, curBoss, nextBoss, oBefore, oAfter, allowed };
-  if (cache) cache.set(cacheKey, entry);
-  if (log) log.bossChecks.push({ ...meta, ...entry });
-  return allowed;
 }
 
 function listLegalCarriers(m, ps, gd, rec) {
@@ -499,7 +435,8 @@ function pickOffersByExactO(sm, sps, { log = null, stats = null, boardStats = nu
             .map((p) => p.uid),
         );
         if (newOfferUids.size > 0) {
-          tryBestSingleBoardMove(tm, tps, newOfferUids, stats, null, boardStats);
+          const mv = findBestSingleBoardMove(tm, tps, { onlyIncomingUids: newOfferUids, stats, boardStats });
+          if (mv) executeBoardMove(tps, mv);
         }
       }
       const funds = tps.funds ?? 0;
@@ -1141,28 +1078,10 @@ function applyTargetBoardLayout(ps, targetBoard) {
   });
 }
 
-function tryBestSingleBoardMove(m, ps, onlyIncomingUids = null, stats = null, curO = null, boardStats = null, recorder = null) {
-  const baseO = curO != null ? curO : evalO(m, ps, ps.board, stats);
-  if (baseO == null) return false;
-  const mv = findBestSingleBoardMove(m, ps, { onlyIncomingUids, stats, boardStats, curO: baseO });
-  if (!mv) return false;
-  const snap = snapshotBoardState(ps);
-  if (!executeBoardMove(ps, mv, recorder)) {
-    restoreBoardState(ps, snap);
-    return false;
-  }
-  const afterO = evalO(m, ps, ps.board, stats);
-  if (afterO == null || afterO <= baseO) {
-    restoreBoardState(ps, snap);
-    return false;
-  }
-  return true;
-}
-
 function optimizeBoardByExactO(
   m,
   ps,
-  { enforceBossKill = false, realMatch = null, realPs = null, log = null, rejectedMoves = null, bossCache = null, stats = null, boardStats = null, recorder = null } = {},
+  { log = null, rejectedMoves = null, stats = null, boardStats = null, recorder = null } = {},
 ) {
   const rejected = rejectedMoves || new Set();
   const maxIters = Math.max(4, ((ps.hand?.length || 0) + (ps.board?.size || 0)) * 2);
@@ -1174,33 +1093,6 @@ function optimizeBoardByExactO(
     if (!mv) break;
 
     const snap = snapshotBoardState(ps);
-    if (enforceBossKill && (mv.kind === 'swap' || mv.kind === 'board_tile_swap' || mv.kind === 'reposition') && realMatch && realPs) {
-      const { sps: tps } = trackedFork(m, ps, stats);
-      const tMv = {
-        ...mv,
-        incoming: mv.incoming ? tps.find(mv.incoming.uid)?.piece : null,
-        piece: mv.piece ? tps.find(mv.piece.uid)?.piece : null,
-        outPiece: mv.outPiece ? tps.find(mv.outPiece.uid)?.piece : null,
-      };
-      if (!executeBoardMove(tps, tMv)) {
-        rejected.add(mv.rejKey);
-        continue;
-      }
-      const allowed = checkBossKillTime(
-        realMatch,
-        realPs,
-        ps.board,
-        tps.board,
-        { kind: mv.kind, outId: mv.outPiece?.id ?? null, inId: mv.incoming?.id ?? mv.piece?.id ?? null },
-        log,
-        bossCache,
-      );
-      if (!allowed) {
-        rejected.add(mv.rejKey);
-        continue;
-      }
-    }
-
     if (!executeBoardMove(ps, mv, recorder)) {
       restoreBoardState(ps, snap);
       rejected.add(mv.rejKey);
@@ -1228,19 +1120,15 @@ function optimizeBoardByExactO(
 }
 
 /**
- * Amendment v2.3 Part B: Competes the local search board (Part A relocating swap) against the
- * Stage E placement pipeline (`applyStageEPlacementOnShadow`) using exact `O`, keeping the higher.
+ * Competes the local search board (relocating swap) against the Stage E placement pipeline
+ * (`applyStageEPlacementOnShadow`) using exact `O`, keeping the higher.
  */
 function optimizeBoardStep(
   m,
   ps,
   {
-    enforceBossKill = false,
-    realMatch = null,
-    realPs = null,
     log = null,
     rejectedMoves = null,
-    bossCache = null,
     stats = null,
     boardStats = null,
     recorder = null,
@@ -1248,17 +1136,7 @@ function optimizeBoardStep(
     allowStageECandidate = true,
   } = {},
 ) {
-  const searchO = optimizeBoardByExactO(m, ps, {
-    enforceBossKill,
-    realMatch,
-    realPs,
-    log,
-    rejectedMoves,
-    bossCache,
-    stats,
-    boardStats,
-    recorder,
-  });
+  const searchO = optimizeBoardByExactO(m, ps, { log, rejectedMoves, stats, boardStats, recorder });
   if (searchO == null || !allowStageECandidate) return searchO;
 
   const seT0 = Date.now();
@@ -1267,19 +1145,6 @@ function optimizeBoardStep(
   const seO = evalO(seM, sePs, sePs.board, stats);
   if (timings) timings.stageELayoutMs += Date.now() - seT0;
   if (seO == null || seO <= searchO) return searchO;
-
-  if (enforceBossKill && realMatch && realPs) {
-    const allowed = checkBossKillTime(
-      realMatch,
-      realPs,
-      ps.board,
-      sePs.board,
-      { kind: 'stage_e_layout' },
-      log,
-      bossCache,
-    );
-    if (!allowed) return searchO;
-  }
 
   const snap = snapshotBoardState(ps);
   const applyFn = () => applyTargetBoardLayout(ps, sePs.board);
@@ -1301,17 +1166,7 @@ function optimizeBoardStep(
       oAfter: verifiedO,
     });
   }
-  return optimizeBoardByExactO(m, ps, {
-    enforceBossKill,
-    realMatch,
-    realPs,
-    log,
-    rejectedMoves,
-    bossCache,
-    stats,
-    boardStats,
-    recorder,
-  });
+  return optimizeBoardByExactO(m, ps, { log, rejectedMoves, stats, boardStats, recorder });
 }
 
 /**
@@ -1480,256 +1335,6 @@ export function freeLastPrepHandSlotByExactO(m, ps, { log = null, excludeUids = 
   return freeSlot(ps.hand) >= 0;
 }
 
-function compareSlotCands(a, b) {
-  if (!a) return 1;
-  if (!b) return -1;
-  const aFree = a.cost <= 0;
-  const bFree = b.cost <= 0;
-  if (aFree !== bFree) return aFree ? -1 : 1;
-  if (aFree && bFree) {
-    if (a.cost !== b.cost) return a.cost - b.cost;
-    if (a.val !== b.val) return b.val - a.val;
-    return a.slotIdx - b.slotIdx;
-  }
-  if (a.ratio !== b.ratio) return b.ratio - a.ratio;
-  if (a.val !== b.val) return b.val - a.val;
-  return a.slotIdx - b.slotIdx;
-}
-
-function isEligibleByMode(mode, cost, val, rateNow) {
-  if (mode === 'cost0') return cost <= 0 && (val > 0 || cost < 0);
-  if (cost <= 0) return val > 0 || cost < 0;
-  if (val <= 0) return false;
-  return (val / cost) > rateNow;
-}
-
-function evaluateShopSlot(baseM, basePs, slotIdx, origFundsBefore, origSpentBefore, oNow, rateNow, mode, soldUidForRoom, freedByEquip, stats, boardStats) {
-  const slot = basePs.shop?.slots?.[slotIdx];
-  if (!slot || slot.sold) return null;
-  const price = basePs.priceOf(slot);
-  if (price > (basePs.funds ?? 0)) return null;
-
-  // Fork once from prepared base state (hand-room check already hoisted in pickBestShopBuy).
-  const { sm: bm, sps: bps } = trackedFork(baseM, basePs, stats);
-  const beforeUids = new Set(bps.allChess().map((p) => p.uid));
-  const looseBefore = new Set(looseItemsOf(bps).map((it) => it.uid));
-  const mergesBefore = bps.stats?.merges ?? 0;
-  if (!tryAction(() => bps.buy(slotIdx))) return null;
-  const merged = (bps.stats?.merges ?? 0) > mergesBefore;
-  pickOffersByExactO(bm, bps, { stats, boardStats });
-  useImmediateConsumables(bm, bps, { takeOffers: () => pickOffersByExactO(bm, bps, { stats, boardStats }) });
-
-  let keepRaw = null;
-  let sellRaw = null;
-
-  // Score sellBack branch first on a copy of post-buy state.
-  if (slot.kind === 'chess') {
-    const { sm: s2m, sps: s2ps } = trackedFork(bm, bps, stats);
-    const gained = s2ps.allChess().filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid));
-    for (const p of gained) {
-      if (!s2ps.find(p.uid) || (p.items?.length || 0) > 0) continue;
-      tryAction(() => s2ps.sell(p.uid));
-    }
-    if (merged) {
-      equipLastPrepByExactO(s2m, s2ps, { equipZeroGain: false, stats, boardStats });
-      optimizeBoardStep(s2m, s2ps, { stats, boardStats, allowStageECandidate: false });
-    }
-    const cost = origFundsBefore - (s2ps.funds ?? 0);
-    if (mode !== 'cost0' || cost <= 0) {
-      const spentAfter = s2ps.round?.spent ?? origSpentBefore;
-      const oAfter = evalInPlace(s2m, s2ps, stats);
-      if (oAfter != null) {
-        const dSpent = spentAfter - origSpentBefore;
-        const triggers = Math.floor(spentAfter / SPEND_TRIGGER_DIVISOR) - Math.floor(origSpentBefore / SPEND_TRIGGER_DIVISOR);
-        const rem = dSpent - (triggers * SPEND_TRIGGER_DIVISOR);
-        const val = (oAfter - oNow) + (rem > 0 ? rem * rateNow : 0);
-        sellRaw = {
-          slotIdx,
-          slotId: slot.id,
-          kind: slot.kind,
-          sellBack: true,
-          soldUidForRoom,
-          freedByEquip,
-          cost,
-          val,
-          ratio: cost > 0 ? val / cost : Infinity,
-          oAfter,
-        };
-      }
-    }
-  }
-
-  // Score keep branch directly in-place on bm/bps (full Part A relocating swap by equivalence class).
-  const keepCostNow = origFundsBefore - (bps.funds ?? 0);
-  if (mode !== 'cost0' || keepCostNow <= 0) {
-    const hasNewItem = merged || slot.kind === 'item' || looseItemsOf(bps).some((it) => !looseBefore.has(it.uid));
-    if (hasNewItem) equipLastPrepByExactO(bm, bps, { equipZeroGain: false, stats, boardStats });
-    const newChessUids = new Set(
-      bps.allChess()
-        .filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid) && bps.find(p.uid)?.area === 'hand')
-        .map((p) => p.uid),
-    );
-    let reusedO = null;
-    if (merged) {
-      optimizeBoardStep(bm, bps, { stats, boardStats, allowStageECandidate: false });
-    } else if (newChessUids.size > 0) {
-      const baseO = evalO(bm, bps, bps.board, stats);
-      if (baseO != null) {
-        const moved = tryBestSingleBoardMove(bm, bps, newChessUids, stats, baseO, boardStats);
-        if (!moved) reusedO = baseO;
-      }
-    }
-    const cost = origFundsBefore - (bps.funds ?? 0);
-    if (mode !== 'cost0' || cost <= 0) {
-      const spentAfter = bps.round?.spent ?? origSpentBefore;
-      const oAfter = reusedO != null ? reusedO : evalInPlace(bm, bps, stats);
-      if (oAfter != null) {
-        const dSpent = spentAfter - origSpentBefore;
-        const triggers = Math.floor(spentAfter / SPEND_TRIGGER_DIVISOR) - Math.floor(origSpentBefore / SPEND_TRIGGER_DIVISOR);
-        const rem = dSpent - (triggers * SPEND_TRIGGER_DIVISOR);
-        const val = (oAfter - oNow) + (rem > 0 ? rem * rateNow : 0);
-        keepRaw = {
-          slotIdx,
-          slotId: slot.id,
-          kind: slot.kind,
-          sellBack: false,
-          soldUidForRoom,
-          freedByEquip,
-          cost,
-          val,
-          ratio: cost > 0 ? val / cost : Infinity,
-          oAfter,
-        };
-      }
-    }
-  }
-
-  return { sellRaw, keepRaw };
-}
-
-function pickBestFromRaw(raw, slotIdx, mode, rateNow) {
-  if (!raw) return null;
-  let keepCand = null;
-  let sellCand = null;
-  if (raw.sellRaw && isEligibleByMode(mode, raw.sellRaw.cost, raw.sellRaw.val, rateNow)) {
-    sellCand = raw.sellRaw.slotIdx === slotIdx ? raw.sellRaw : { ...raw.sellRaw, slotIdx };
-  }
-  if (raw.keepRaw && isEligibleByMode(mode, raw.keepRaw.cost, raw.keepRaw.val, rateNow)) {
-    keepCand = raw.keepRaw.slotIdx === slotIdx ? raw.keepRaw : { ...raw.keepRaw, slotIdx };
-  }
-  if (!keepCand) return sellCand;
-  if (!sellCand) return keepCand;
-  return compareSlotCands(sellCand, keepCand) < 0 ? sellCand : keepCand;
-}
-
-function pickBestShopBuy(sm, sps, mode, stats, boardStats = null, firstPricedRef = null) {
-  const slots = sps.shop?.slots || [];
-  if (!slots.some((sl) => sl && !sl.sold && sps.priceOf(sl) <= (sps.funds ?? 0))) {
-    return null;
-  }
-
-  const origFundsBefore = sps.funds ?? 0;
-  const origSpentBefore = sps.round?.spent ?? 0;
-  const oNow = evalO(sm, sps, sps.board, stats);
-  if (oNow == null) return null;
-  if (firstPricedRef && firstPricedRef.value == null) firstPricedRef.value = oNow;
-  const rateNow = measureSpendRate(sm, sps, sps.board, stats, oNow);
-
-  // Hoist hand-room preparation once per shop scan instead of repeating it on every slot.
-  let baseM = sm;
-  let basePs = sps;
-  let soldUidForRoom = null;
-  let freedByEquip = false;
-  if (freeSlot(sps.hand) < 0) {
-    const { sm: rm, sps: rps } = trackedFork(sm, sps, stats);
-    equipLastPrepByExactO(rm, rps, { equipZeroGain: false, stats, boardStats });
-    if (freeSlot(rps.hand) >= 0) {
-      freedByEquip = true;
-    } else {
-      const roomCands = findLiquidablePieces(rm, rps, { onlyBench: true, stats, boardStats });
-      if (!roomCands.length || !tryAction(() => rps.sell(roomCands[0].uid))) {
-        return null;
-      }
-      soldUidForRoom = roomCands[0].uid;
-      equipLastPrepByExactO(rm, rps, { equipZeroGain: true, stats, boardStats });
-    }
-    baseM = rm;
-    basePs = rps;
-  }
-
-  const slotCache = new Map();
-  let best = null;
-  for (let i = 0; i < slots.length; i++) {
-    const sl = slots[i];
-    if (!sl || sl.sold) continue;
-    const price = basePs.priceOf(sl);
-    if (price > (basePs.funds ?? 0)) continue;
-    const cacheKey = `${sl.kind}:${sl.id}:${price}`;
-    let raw;
-    if (slotCache.has(cacheKey)) {
-      raw = slotCache.get(cacheKey);
-    } else {
-      raw = evaluateShopSlot(
-        baseM,
-        basePs,
-        i,
-        origFundsBefore,
-        origSpentBefore,
-        oNow,
-        rateNow,
-        mode,
-        soldUidForRoom,
-        freedByEquip,
-        stats,
-        boardStats,
-      );
-      slotCache.set(cacheKey, raw);
-    }
-    const cand = pickBestFromRaw(raw, i, mode, rateNow);
-    if (cand && compareSlotCands(cand, best) < 0) best = cand;
-  }
-  return best;
-}
-
-function applySlotAction(sm, sps, cand, stats, boardStats = null, recorder = null) {
-  if (cand.freedByEquip && freeSlot(sps.hand) < 0) {
-    equipLastPrepByExactO(sm, sps, { equipZeroGain: false, stats, boardStats, recorder });
-  }
-  if (cand.soldUidForRoom != null && sps.find(cand.soldUidForRoom)) {
-    const doRoom = () => {
-      if (freeSlot(sps.hand) < 0) equipLastPrepByExactO(sm, sps, { equipZeroGain: false, stats, boardStats, recorder });
-      if (tryAction(() => sps.sell(cand.soldUidForRoom))) {
-        equipLastPrepByExactO(sm, sps, { equipZeroGain: true, stats, boardStats, recorder });
-      }
-    };
-    if (recorder) recorder.atomic('sell_and_reequip', doRoom);
-    else doRoom();
-  }
-  const beforeUids = new Set(sps.allChess().map((p) => p.uid));
-  const looseBefore = new Set(looseItemsOf(sps).map((it) => it.uid));
-  const mergesBefore = sps.stats?.merges ?? 0;
-  if (!tryAction(() => sps.buy(cand.slotIdx))) return false;
-  const merged = (sps.stats?.merges ?? 0) > mergesBefore;
-  pickOffersByExactO(sm, sps, { stats, boardStats, recorder });
-  useImmediateConsumables(sm, sps, { takeOffers: () => pickOffersByExactO(sm, sps, { stats, boardStats, recorder }) });
-  if (cand.sellBack) {
-    for (const p of sps.allChess()) {
-      if (!p || p.kind !== 'chess' || beforeUids.has(p.uid) || !sps.find(p.uid)) continue;
-      if ((p.items?.length || 0) > 0) continue;
-      tryAction(() => sps.sell(p.uid));
-    }
-    if (merged) optimizeBoardStep(sm, sps, { stats, boardStats, recorder, allowStageECandidate: false });
-  } else {
-    const hasNewItem = cand.kind === 'item' || looseItemsOf(sps).some((it) => !looseBefore.has(it.uid));
-    if (hasNewItem) equipLastPrepByExactO(sm, sps, { equipZeroGain: false, stats, boardStats, recorder });
-    // Part A: re-optimize board after any kept buy or merge that changes the fielded set or hand.
-    if (cand.kind === 'chess' || merged) {
-      optimizeBoardStep(sm, sps, { stats, boardStats, recorder, allowStageECandidate: false });
-    }
-  }
-  return true;
-}
-
 function spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats = null, boardStats = null, recorder = null) {
   if (keepsLeftoverFunds(gd, sps)) return;
   for (let guard = 0; guard < MAX_LOOP_GUARD && (sps.funds ?? 0) >= 1; guard++) {
@@ -1738,8 +1343,6 @@ function spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats = null
       pickOffersByExactO(sm, sps, { stats, boardStats, recorder });
       continue;
     }
-    const cand = pickBestShopBuy(sm, sps, 'pos', stats, boardStats);
-    if (cand && applySlotAction(sm, sps, cand, stats, boardStats, recorder)) continue;
 
     let bought = false;
     const slots = sps.shop?.slots || [];
@@ -1766,12 +1369,12 @@ function spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats = null
 function runLiquidationPhase(
   sm,
   sps,
-  bossProtectedUids,
+  protectedUids,
   stats,
   boardStats,
-  { realMatch = null, realPs = null, bossCache = null, log = null, recorder = null } = {},
+  { recorder = null } = {},
 ) {
-  const liquidable = findLiquidablePieces(sm, sps, { excludeUids: bossProtectedUids, stats, boardStats });
+  const liquidable = findLiquidablePieces(sm, sps, { excludeUids: protectedUids, stats, boardStats });
   let soldFielded = false;
   for (const entry of liquidable) {
     const loc = sps.find(entry.uid);
@@ -1811,21 +1414,6 @@ function runLiquidationPhase(
     }
     if (loc.area === 'board') {
       optimizeBoardByExactO(tm, tps, { stats, boardStats });
-      if (realMatch && realPs) {
-        const allowed = checkBossKillTime(
-          realMatch,
-          realPs,
-          sps.board,
-          tps.board,
-          { kind: 'sell_fielded', outId: loc.piece?.id ?? null },
-          log,
-          bossCache,
-        );
-        if (!allowed) {
-          bossProtectedUids.add(entry.uid);
-          continue;
-        }
-      }
     }
     const oAfter = evalInPlace(tm, tps, stats);
     if (oAfter == null || oAfter < oBefore) continue;
@@ -1852,29 +1440,6 @@ function hasLiveHighTierPair(gd, ps) {
     counts.set(p.id, (counts.get(p.id) || 0) + 1);
   }
   return [...counts.values()].some((n) => n >= 2);
-}
-
-function runSearchGenerator(sm, sps, gd, genId, refPrice, protectedUids, stats, boardStats, firstPricedRef, recorder = null) {
-  for (let step = 0; step < MAX_LAST_PREP_ACTIONS; step++) {
-    useImmediateConsumables(sm, sps, { takeOffers: () => pickOffersByExactO(sm, sps, { stats, boardStats, recorder }) });
-    if (sps.offers?.length > 0) {
-      pickOffersByExactO(sm, sps, { stats, boardStats, recorder });
-      continue;
-    }
-
-    const mode = (genId === 'G2' && (sps.shop?.freeRefreshes || 0) > 0) ? 'cost0' : 'pos';
-    const cand = pickBestShopBuy(sm, sps, mode, stats, boardStats, firstPricedRef);
-    if (cand && applySlotAction(sm, sps, cand, stats, boardStats, recorder)) continue;
-
-    if ((sps.shop?.freeRefreshes || 0) > 0) {
-      if (tryAction(() => sps.refresh())) continue;
-    }
-    if ((sps.funds ?? 0) >= refPrice) {
-      if (tryAction(() => sps.refresh())) continue;
-    }
-    break;
-  }
-  spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats, boardStats, recorder);
 }
 
 function drainStageEInfinite(sm, sps, maxActions, takeOffers) {
@@ -1962,44 +1527,148 @@ function createMergeRepair(sm, stats, boardStats, timings) {
   };
 }
 
-function runOneGenerator(
-  m,
-  ps,
-  gd,
-  genId,
-  liquidateFirst,
-  refPrice,
-  bossProtectedUids,
-  baseState,
-  liqBase = null,
-  includeLiqStats = false,
-  boardStats = null,
-  timings = null,
-  evalDiag = null,
-) {
-  const t0 = Date.now();
-  const stats = {
-    forks: includeLiqStats && liqBase ? liqBase.stats.forks : 0,
-    evalCalls: includeLiqStats && liqBase ? liqBase.stats.evalCalls : 0,
-    evalDiag,
-  };
-  const { sm, sps } = liqBase
-    ? trackedFork(liqBase.sm, liqBase.sps, stats)
-    : trackedFork(baseState.sm, baseState.sps, stats);
-  const recorder = attachTapeRecorder(sps, {
-    protectedUids: bossProtectedUids,
-    onMergeRepair: createMergeRepair(sm, stats, boardStats, timings),
-  });
-  const firstPricedRef = { value: null };
+function buildStartBoardMap(sps, startBoardSnap) {
+  const target = new Map();
+  for (const e of startBoardSnap.board) {
+    const loc = sps.find(e.uid);
+    if (!loc || loc.piece?.kind !== 'chess') return null;
+    target.set(tileKey(e.row, e.col), { ...loc.piece, dir: e.dir });
+  }
+  return target;
+}
 
-  if (genId === 'G0') {
-    firstPricedRef.value = evalO(sm, sps, sps.board, stats);
-    runStageEGenerator(sm, sps, gd, refPrice, bossProtectedUids, stats, boardStats, { recorder });
-  } else {
-    runSearchGenerator(sm, sps, gd, genId, refPrice, bossProtectedUids, stats, boardStats, firstPricedRef, recorder);
+function evaluateCandidateEndState(candSm, candSps, line, boardKind, tape, log, timings) {
+  const rehT0 = Date.now();
+  const ev = rehearsePrtsBossWithPrepEnd(candSm, candSps, candSps.board);
+  timings.rehearsalMs += Date.now() - rehT0;
+  const sig = cheapStateSig(candSps);
+  const summary = {
+    line,
+    board: boardKind,
+    killed: !!ev.killed,
+    killTime: Number.isFinite(ev.killTime) ? ev.killTime : null,
+    ownBossDamage: Math.round(Number(ev.ownBossDamage) || 0),
+    activeLayers: Number(ev.activeLayers) || 0,
+    totalLayers: Number(ev.totalLayers) || 0,
+    funds: Number(ev.funds) || 0,
+    ticks: ev.ticks ?? 0,
+    ms: ev.ms ?? 0,
+    actionsCount: tape.length,
+    sig,
+    chosen: false,
+  };
+  log.candidates.push(summary);
+  return { line, board: boardKind, eval: ev, sig, tape, actionsCount: tape.length, summary };
+}
+
+function buildBoardCandidatesForLine(lineSm, lineSps, line, lineTape, protectedUids, startBoardSnap, stats, timings, log) {
+  const out = [];
+
+  // 1) Line's own final board.
+  let ownTape = lineTape;
+  let ownSm = lineSm;
+  let ownSps = lineSps;
+  if (!ownSps.tempEmpty) {
+    const { sm: tm, sps: tps } = trackedFork(lineSm, lineSps, stats);
+    const rec = attachTapeRecorder(tps, { protectedUids });
+    tryAction(() => tps.resolveTemp());
+    rec.setRecording(false);
+    ownSm = tm;
+    ownSps = tps;
+    ownTape = rec.tape.length > 0 ? [...lineTape, ...rec.tape] : lineTape;
+  }
+  out.push(evaluateCandidateEndState(ownSm, ownSps, line, 'line_final', ownTape, log, timings));
+
+  // 2) Stage E placement for this line's end state.
+  {
+    const seT0 = Date.now();
+    const { sm: seScratchM, sps: seScratchPs } = trackedFork(lineSm, lineSps, stats);
+    applyStageEPlacementOnShadow(seScratchM, seScratchPs);
+    timings.stageELayoutMs += Date.now() - seT0;
+
+    const { sm: cm, sps: cps } = trackedFork(lineSm, lineSps, stats);
+    const rec = attachTapeRecorder(cps, { protectedUids });
+    const applied = rec.atomic('board_layout', () => applyTargetBoardLayout(cps, seScratchPs.board));
+    if (applied && !cps.tempEmpty) tryAction(() => cps.resolveTemp());
+    rec.setRecording(false);
+    if (applied) {
+      const fullTape = rec.tape.length > 0 ? [...lineTape, ...rec.tape] : lineTape;
+      out.push(evaluateCandidateEndState(cm, cps, line, 'stage_e', fullTape, log, timings));
+    }
   }
 
-  finalizeGeneratorTail(sm, sps, gd, refPrice, bossProtectedUids, stats, boardStats, recorder, timings);
+  // 3) Start-of-prep board if all of its pieces are still owned.
+  const canKeepStart = startBoardSnap.board.every((e) => lineSps.find(e.uid));
+  if (canKeepStart) {
+    const { sm: cm, sps: cps } = trackedFork(lineSm, lineSps, stats);
+    const targetMap = buildStartBoardMap(cps, startBoardSnap);
+    if (targetMap) {
+      const rec = attachTapeRecorder(cps, { protectedUids });
+      const applied = rec.atomic('board_layout', () => applyTargetBoardLayout(cps, targetMap));
+      if (applied && !cps.tempEmpty) tryAction(() => cps.resolveTemp());
+      rec.setRecording(false);
+      if (applied) {
+        const fullTape = rec.tape.length > 0 ? [...lineTape, ...rec.tape] : lineTape;
+        out.push(evaluateCandidateEndState(cm, cps, line, 'start_board', fullTape, log, timings));
+      }
+    }
+  }
+
+  return out;
+}
+
+function runEconomyLine(m, ps, gd, line, refPrice, protectedUids, startState, liqState, boardStats, timings, evalDiag) {
+  const t0 = Date.now();
+  const stats = { forks: 0, evalCalls: 0, evalDiag };
+  const useSource = line === 'G0+liq' ? liqState : startState;
+  const { sm, sps } = trackedFork(useSource.sm, useSource.sps, stats);
+  const recorder = attachTapeRecorder(sps, {
+    protectedUids,
+    onMergeRepair: createMergeRepair(sm, stats, boardStats, timings),
+  });
+
+  if (line !== 'G0+keepStart') {
+    runStageEGenerator(sm, sps, gd, refPrice, protectedUids, stats, boardStats, { recorder });
+  } else {
+    // Do not call liquidateHiddenRoundDeadPieces when protecting start-of-prep board pieces from sale.
+    const safeOffers = () => safeStageETakeOffers(sm, sps, { stats, boardStats, recorder });
+    useImmediateConsumables(sm, sps, { takeOffers: safeOffers });
+    safeOffers();
+    drainStageEInfinite(sm, sps, STAGE_E_INF_MAIN_MAX, safeOffers);
+    useImmediateConsumables(sm, sps, { takeOffers: safeOffers });
+    let coreRefreshes = 0;
+    for (let pass = 0; pass < STAGE_E_CORE_PASSES; pass++) {
+      for (let guard = 0; guard < STAGE_E_CORE_LOOP_CAP; guard++) {
+        if (freeSlot(sps.hand) < 0) break;
+        const mergeIdx = sps.shop.slots.findIndex((sl) => (
+          sl && !sl.sold && sl.kind === 'chess' && sps.completesChessMerge(sl.id) && sps.priceOf(sl) <= sps.funds
+        ));
+        if (mergeIdx < 0 || !tryAction(() => sps.buy(mergeIdx))) break;
+        safeOffers();
+      }
+      for (let guard = 0; guard < STAGE_E_CORE_LOOP_CAP; guard++) {
+        if (!buyOneBossGearOrProjection(sm, sps, fieldModel(sm, sps, true), { takeOffers: safeOffers })) break;
+      }
+      const nextMax = Math.max(1, STAGE_E_CORE_REFRESH_CAP - coreRefreshes);
+      const hasHit = !!foresightBestHiddenCoreTarget(sm, sps, { maxDepth: nextMax, reserve: 0 });
+      if (coreRefreshes >= STAGE_E_CORE_REFRESH_CAP || freeSlot(sps.hand) < 0 || (!hasLiveHighTierPair(gd, sps) && !hasHit)) break;
+      const refCost = (sps.shop?.freeRefreshes || 0) > 0 ? 0 : (gd.refreshPrice || 1);
+      if ((sps.funds ?? 0) < refCost + STAGE_E_CORE_FUNDS_FLOOR || !tryAction(() => sps.refresh())) break;
+      coreRefreshes++;
+    }
+    if ((sps.funds ?? 0) >= 2) {
+      drainStageEInfinite(sm, sps, STAGE_E_INF_SPEND_MAX, safeOffers);
+    }
+    prtsBossItemHunt(sm, sps, {
+      sellBench: false,
+      maxRefreshes: STAGE_E_HIDDEN_REFRESHES,
+      checkRefresh: null,
+      takeOffers: safeOffers,
+    });
+    spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats, boardStats, recorder);
+  }
+
+  finalizeGeneratorTail(sm, sps, gd, refPrice, protectedUids, stats, boardStats, recorder, timings);
   recorder.setRecording(false);
 
   const finalEval = evalPrtsPrepEndExact(sm, sps, sps.board);
@@ -2008,70 +1677,59 @@ function runOneGenerator(
     recordEvalBuildFailure(evalDiag, finalEval?.reason || 'final_null');
   }
   const finalO = (finalEval && !finalEval.cannotBuild) ? finalEval.activeLayers : null;
-  const finalFunds = sps.funds ?? 0;
-  const prefix = liqBase && liqBase.tape.length > 0
-    ? [...baseState.tape, ...liqBase.tape]
-    : baseState.tape;
-  const tape = prefix.length > 0 ? [...prefix, ...recorder.tape] : recorder.tape;
-  const ms = (Date.now() - t0) + (includeLiqStats && liqBase ? liqBase.ms : 0);
+  const tape = useSource.tape.length > 0 ? [...useSource.tape, ...recorder.tape] : recorder.tape;
+  const ms = Date.now() - t0;
+  timings.genMs += ms;
 
   return {
-    id: `${genId}${liquidateFirst ? '+liq' : ''}`,
-    genId,
-    liquidateFirst,
-    finalO,
-    finalFunds,
-    firstPricedO: firstPricedRef.value,
-    actionsCount: tape.length,
+    line,
+    sm,
+    sps,
     tape,
+    stats,
     stat: {
-      id: `${genId}${liquidateFirst ? '+liq' : ''}`,
-      genId,
-      liquidateFirst,
+      id: line,
+      genId: line,
+      liquidateFirst: line === 'G0+liq',
       ms,
       forks: stats.forks,
       evalCalls: stats.evalCalls,
       finalO,
-      finalFunds,
+      finalFunds: sps.funds ?? 0,
       actionsCount: tape.length,
     },
   };
 }
 
-function chooseBestPlan(m, ps, gd, bossProtectedUids, log, bossCache) {
+function chooseBestUv37Plan(m, ps, gd, log) {
   const refPrice = gd.refreshPrice || 1;
   const boardStats = log.boardOptStats;
   const timings = log.timingsMs;
 
-  // Part E telemetry: raw Stage E run from unmodified start state (before base board optimization).
-  if (log.g0RawO == null) {
-    const rawT0 = Date.now();
-    const rawStats = { forks: 0, evalCalls: 0, evalDiag: log };
-    const { sm: rawSm, sps: rawSps } = trackedFork(m, ps, rawStats);
-    runStageEGenerator(rawSm, rawSps, gd, refPrice, bossProtectedUids, rawStats, null, { runTail: false });
-    const rawEval = evalPrtsPrepEndExact(rawSm, rawSps, rawSps.board);
-    if (!rawEval || rawEval.cannotBuild) {
-      recordEvalBuildFailure(log, rawEval?.reason || 'g0_raw_null');
-      log.g0RawO = null;
-    } else {
-      log.g0RawO = rawEval.activeLayers;
-    }
-    timings.g0RawMs += Date.now() - rawT0;
+  const startBoardSnap = snapshotBoardState(ps);
+  const startBoardUids = new Set(startBoardSnap.board.map((e) => e.uid));
+  const candidates = [];
+
+  // Part F: untouched start-of-prep board ("do nothing but end the prep").
+  {
+    const uStats = { forks: 0, evalCalls: 0, evalDiag: log };
+    const { sm: uSm, sps: uSps } = trackedFork(m, ps, uStats);
+    const uRec = attachTapeRecorder(uSps);
+    if (!uSps.tempEmpty) tryAction(() => uSps.resolveTemp());
+    uRec.setRecording(false);
+    const untouchedCand = evaluateCandidateEndState(uSm, uSps, 'untouched', 'start_board', uRec.tape, log, timings);
+    log.startBoardEval = serializeEval(untouchedCand.eval);
+    candidates.push(untouchedCand);
   }
 
-  // Part A & B: optimize board FIRST on shared base shadow copy (competing search vs Stage E layout).
+  // Shared base board optimization for G0 / G0+liq (no step-wise boss checks).
   const baseT0 = Date.now();
   const baseStats = { forks: 0, evalCalls: 0, evalDiag: log };
   const { sm: baseSm, sps: baseSps } = trackedFork(m, ps, baseStats);
   const baseRecorder = attachTapeRecorder(baseSps, {
-    protectedUids: bossProtectedUids,
     onMergeRepair: createMergeRepair(baseSm, baseStats, boardStats, timings),
   });
   const baseOptO = optimizeBoardStep(baseSm, baseSps, {
-    enforceBossKill: true,
-    realMatch: m,
-    realPs: ps,
-    bossCache,
     stats: baseStats,
     boardStats,
     recorder: baseRecorder,
@@ -2080,89 +1738,89 @@ function chooseBestPlan(m, ps, gd, bossProtectedUids, log, bossCache) {
   });
   baseRecorder.setRecording(false);
   timings.baseOptMs += Date.now() - baseT0;
-  if (log.baseOptO == null && baseOptO != null) log.baseOptO = baseOptO;
-  const baseState = { sm: baseSm, sps: baseSps, tape: baseRecorder.tape, stats: baseStats };
+  log.baseOptO = baseOptO;
+  log.firstPricedO = baseOptO;
+  const baseState = { sm: baseSm, sps: baseSps, tape: baseRecorder.tape };
 
-  // Part C: run liquidation ONLY after Parts A & B, protecting hand pieces that raise board O.
+  // Liquidation prefix for G0+liq.
   const liqT0 = Date.now();
   const liqStats = { forks: 0, evalCalls: 0, evalDiag: log };
   const { sm: liqSm, sps: liqSps } = trackedFork(baseSm, baseSps, liqStats);
   const liqRecorder = attachTapeRecorder(liqSps, {
-    protectedUids: bossProtectedUids,
     onMergeRepair: createMergeRepair(liqSm, liqStats, boardStats, timings),
   });
-  runLiquidationPhase(liqSm, liqSps, bossProtectedUids, liqStats, boardStats, {
-    realMatch: m,
-    realPs: ps,
-    bossCache,
-    log,
-    recorder: liqRecorder,
-  });
+  runLiquidationPhase(liqSm, liqSps, null, liqStats, boardStats, { recorder: liqRecorder });
   liqRecorder.setRecording(false);
-  const liqMs = Date.now() - liqT0;
-  timings.liqMs += liqMs;
+  timings.liqMs += Date.now() - liqT0;
   const hasLiquidation = liqRecorder.tape.length > 0;
-  const liqBase = hasLiquidation
-    ? { sm: liqSm, sps: liqSps, tape: liqRecorder.tape, stats: liqStats, ms: liqMs }
+  const liqState = hasLiquidation
+    ? { sm: liqSm, sps: liqSps, tape: [...baseState.tape, ...liqRecorder.tape] }
     : null;
-  const variants = hasLiquidation ? [false, true] : [false];
-  // Amendment v2.3 Part F: drop G1 and G3; compete only G0 and G2 x {false, true}.
-  const genIds = ['G0', 'G2'];
 
-  const plans = [];
+  // Protected start-of-prep board state for G0+keepStart.
+  const keepStartBase = { sm: m, sps: ps, tape: [] };
+  const lines = [
+    { id: 'G0', source: baseState, protectedUids: null },
+    ...(hasLiquidation ? [{ id: 'G0+liq', source: liqState, protectedUids: null }] : []),
+    { id: 'G0+keepStart', source: keepStartBase, protectedUids: startBoardUids },
+  ];
+
   let g0O = null;
-  let reportedLiqStats = false;
-
-  for (const genId of genIds) {
-    for (const liq of variants) {
-      const includeLiq = liq && !reportedLiqStats;
-      if (includeLiq) reportedLiqStats = true;
-      const plan = runOneGenerator(
-        m,
-        ps,
-        gd,
-        genId,
-        liq,
-        refPrice,
-        bossProtectedUids,
-        baseState,
-        liq ? liqBase : null,
-        includeLiq,
-        boardStats,
-        timings,
-        log,
-      );
-      plans.push(plan);
-      log.generatorStats.push(plan.stat);
-      if (genId === 'G0' && plan.finalO != null && (g0O == null || plan.finalO > g0O)) g0O = plan.finalO;
-    }
+  for (const cfg of lines) {
+    const lineRes = runEconomyLine(
+      m,
+      ps,
+      gd,
+      cfg.id,
+      refPrice,
+      cfg.protectedUids,
+      cfg.source,
+      liqState,
+      boardStats,
+      timings,
+      log,
+    );
+    log.generatorStats.push(lineRes.stat);
+    if (lineRes.stat.finalO != null && (g0O == null || lineRes.stat.finalO > g0O)) g0O = lineRes.stat.finalO;
+    const built = buildBoardCandidatesForLine(
+      lineRes.sm,
+      lineRes.sps,
+      cfg.id,
+      lineRes.tape,
+      cfg.protectedUids,
+      startBoardSnap,
+      lineRes.stats,
+      timings,
+      log,
+    );
+    for (const c of built) candidates.push(c);
   }
 
-  let best = plans[0];
-  for (const p of plans.slice(1)) {
-    const pHasO = p.finalO != null;
-    const bHasO = best.finalO != null;
-    if (pHasO && !bHasO) {
-      best = p;
-    } else if (pHasO === bHasO && (
-      (pHasO && p.finalO > best.finalO)
-      || (p.finalO === best.finalO && p.finalFunds > best.finalFunds)
-      || (p.finalO === best.finalO && p.finalFunds === best.finalFunds && p.actionsCount < best.actionsCount)
-    )) {
-      best = p;
+  // Pick winner across ALL candidates (including untouched) using single UV37 comparator.
+  let winner = candidates[0];
+  for (const cand of candidates.slice(1)) {
+    const cmp = compareUv37Outcomes(cand.eval, winner.eval);
+    if (cmp > 0) {
+      winner = cand;
+    } else if (cmp === 0 && cand.actionsCount < winner.actionsCount) {
+      winner = cand;
     }
   }
+  winner.summary.chosen = true;
 
-  log.chosenPlan = best.id;
-  log.chosenO = best.finalO;
+  log.chosenPlan = `${winner.line}:${winner.board}`;
+  log.chosenLine = winner.line;
+  log.chosenBoard = winner.board;
+  log.chosenO = winner.eval.activeLayers;
+  log.chosenEval = serializeEval(winner.eval);
+  log.chosenSig = winner.sig;
   log.g0O = g0O;
-  if (log.firstPricedO == null) log.firstPricedO = best.firstPricedO ?? baseOptO;
-  return best;
+  return winner;
 }
 
 /**
- * Execute winning generator's tape on the real seat, replanning only on a state-signature mismatch
- * or UV36 refusal (Amendment v2.3 A–F).
+ * Step U1 (UV37): evaluate end states with gained stacks via boss rehearsal,
+ * choose the winner with compareUv37Outcomes, and replay its tape directly on the live seat.
  */
 export function* runPrtsLastPrepSearchSteps(m, ps) {
   const gd = gdOf(m, ps);
@@ -2170,252 +1828,107 @@ export function* runPrtsLastPrepSearchSteps(m, ps) {
 
   const t0 = Date.now();
   const log = ensureLastPrepLog(ps, m.round);
-  const bossProtectedUids = new Set();
-  const bossCache = new Map();
 
   try {
-    for (let replan = 0; replan <= MAX_REPLANS; replan++) {
-      log.passes++;
-      const plan = chooseBestPlan(m, ps, gd, bossProtectedUids, log, bossCache);
-      const replayT0 = Date.now();
-      let mismatched = false;
+    log.passes++;
+    const winner = chooseBestUv37Plan(m, ps, gd, log);
+    const replayT0 = Date.now();
 
-      for (let i = 0; i < plan.tape.length; i++) {
-        const step = plan.tape[i];
+    for (let i = 0; i < winner.tape.length; i++) {
+      const step = winner.tape[i];
 
-        if (step.atomic) {
-          const ops = step.ops || [];
-          if (!ops.length) continue;
-
-          // Check UV36 once over the combined final board of the atomic group if any op sells/benches a fielded piece.
-          const touchedFieldedUids = [];
-          for (const sub of ops) {
-            if (sub.op === 'sell' || (sub.op === 'move' && sub.args[1]?.area === 'hand')) {
-              const loc = ps.find(sub.args[0]);
-              if (loc?.area === 'board') touchedFieldedUids.push(sub.args[0]);
-            }
-          }
-          if (touchedFieldedUids.length > 0) {
-            const { sps: tps } = forkShadow(m, ps);
-            let simOk = true;
-            for (const sub of ops) {
-              const fn = tps[sub.op];
-              if (typeof fn !== 'function') continue;
-              if (!tryAction(() => fn.apply(tps, sub.args))) {
-                simOk = false;
-                break;
-              }
-            }
-            if (simOk) {
-              const allowed = checkBossKillTime(
-                m,
-                ps,
-                ps.board,
-                tps.board,
-                { kind: step.kind, outUids: touchedFieldedUids },
-                log,
-                bossCache,
-              );
-              if (!allowed) {
-                for (const u of touchedFieldedUids) bossProtectedUids.add(u);
-                log.planMismatches.push({ replan, step: i, reason: 'uv36_refused', op: step.kind, uids: touchedFieldedUids });
-                mismatched = true;
-                break;
-              }
-            }
-          }
-
-          const oBefore = evalO(m, ps);
-          let failed = false;
-          for (let j = 0; j < ops.length; j++) {
-            const sub = ops[j];
-            const fn = ps[sub.op];
-            if (typeof fn !== 'function') continue;
-            const res = fn.apply(ps, sub.args);
-            if (res?.error || res?.ok === false) {
-              log.planMismatches.push({ replan, step: i, subStep: j, reason: res?.error || `${sub.op}_failed`, op: `${step.kind}:${sub.op}` });
-              failed = true;
-              break;
-            }
-          }
-          if (failed) {
-            mismatched = true;
-            break;
-          }
-          log.moves.push({ op: step.kind, oBefore, oAfter: evalO(m, ps) });
-          if (cheapStateSig(ps) !== step.sigAfter) {
-            log.planMismatches.push({ replan, step: i, reason: 'sig_mismatch', op: step.kind, expected: step.sigAfter, actual: cheapStateSig(ps) });
-            mismatched = true;
-            break;
-          }
-          yield;
-          continue;
-        }
-
-        const { op, args } = step;
-
-        if (op === 'sell') {
-          const uid = args[0];
-          const loc = ps.find(uid);
-          if (!loc) {
-            log.planMismatches.push({ replan, step: i, reason: 'missing_sell_uid', op, uid });
-            mismatched = true;
-            break;
-          }
-          if (loc.area === 'board') {
-            const { sm: tm, sps: tps } = forkShadow(m, ps);
-            if (!tryAction(() => tps.sell(uid))) {
-              bossProtectedUids.add(uid);
-              log.planMismatches.push({ replan, step: i, reason: 'shadow_sell_failed', op, uid });
-              mismatched = true;
-              break;
-            }
-            equipLastPrepByExactO(tm, tps, { equipZeroGain: true });
-            optimizeBoardByExactO(tm, tps, { boardStats: log.boardOptStats });
-            const allowed = checkBossKillTime(
-              m,
-              ps,
-              ps.board,
-              tps.board,
-              { kind: 'sell_fielded', outId: loc.piece?.id ?? null },
-              log,
-              bossCache,
-            );
-            if (!allowed) {
-              bossProtectedUids.add(uid);
-              log.planMismatches.push({ replan, step: i, reason: 'uv36_refused', op, uid });
-              mismatched = true;
-              break;
-            }
-          }
-
-          const items = (loc.piece?.items || []).map((it) => it.id);
-          const itemUidSet = new Set((loc.piece?.items || []).map((it) => it.uid));
-          const oBefore = evalO(m, ps);
-          const res = ps.sell(...args);
-          if (res?.error || res?.ok === false) {
-            log.planMismatches.push({ replan, step: i, reason: res?.error || 'sell_failed', op, uid });
-            mismatched = true;
-            break;
-          }
-
-          // Atomic sell + re-equip (Amendment v2.1 C / v2.2 D): consume immediately following equips of dropped items.
-          let lastSig = step.sigAfter;
-          while (items.length > 0 && i + 1 < plan.tape.length && !plan.tape[i + 1].atomic && plan.tape[i + 1].op === 'equip') {
-            const eqStep = plan.tape[i + 1];
-            const eqRes = ps.equip(...eqStep.args);
-            if (eqRes?.error || eqRes?.ok === false) break;
-            itemUidSet.delete(eqStep.args[0]);
-            lastSig = eqStep.sigAfter;
-            i++;
-          }
-          if (itemUidSet.size > 0) {
-            equipLastPrepByExactO(m, ps, { equipZeroGain: true });
-          }
-
-          log.moves.push({
-            op: items.length > 0 ? 'sell_and_reequip' : 'sell',
-            id: loc.piece?.id ?? null,
-            ...(items.length > 0 ? { items } : {}),
-            oBefore,
-            oAfter: evalO(m, ps),
-          });
-          // Amendment v2.5 Part D: always verify full state signature (removed itemUidSet bypass).
-          if (cheapStateSig(ps) !== lastSig) {
-            log.planMismatches.push({ replan, step: i, reason: 'sig_mismatch', op, expected: lastSig, actual: cheapStateSig(ps) });
-            mismatched = true;
-            break;
-          }
-          yield;
-          continue;
-        }
-
-        if (op === 'move' && args[1]?.area === 'hand') {
-          const uid = args[0];
-          const loc = ps.find(uid);
-          const nextStep = i + 1 < plan.tape.length && !plan.tape[i + 1].atomic && plan.tape[i + 1].op === 'move' && plan.tape[i + 1].args[1]?.area === 'board'
-            ? plan.tape[i + 1]
-            : null;
-          if (loc?.area === 'board') {
-            const { sps: tps } = forkShadow(m, ps);
-            let okSim = tryAction(() => tps.move(...args));
-            if (okSim && nextStep) okSim = tryAction(() => tps.move(...nextStep.args));
-            if (okSim) {
-              const allowed = checkBossKillTime(
-                m,
-                ps,
-                ps.board,
-                tps.board,
-                { kind: nextStep ? 'board_swap' : 'bench_fielded', outId: loc.piece?.id ?? null },
-                log,
-                bossCache,
-              );
-              if (!allowed) {
-                bossProtectedUids.add(uid);
-                log.planMismatches.push({ replan, step: i, reason: 'uv36_refused', op, uid });
-                mismatched = true;
-                break;
-              }
-            }
-          }
-          if (nextStep) {
-            const oBefore = evalO(m, ps);
-            const r1 = ps.move(...args);
-            if (r1?.error || r1?.ok === false) {
-              log.planMismatches.push({ replan, step: i, reason: r1?.error || 'move_failed', op });
-              mismatched = true;
-              break;
-            }
-            const r2 = ps.move(...nextStep.args);
-            if (r2?.error || r2?.ok === false) {
-              log.planMismatches.push({ replan, step: i + 1, reason: r2?.error || 'move_failed', op: 'move' });
-              mismatched = true;
-              break;
-            }
-            log.moves.push({ op: 'board_swap', oBefore, oAfter: evalO(m, ps) });
-            if (cheapStateSig(ps) !== nextStep.sigAfter) {
-              log.planMismatches.push({ replan, step: i + 1, reason: 'sig_mismatch', op: 'move', expected: nextStep.sigAfter, actual: cheapStateSig(ps) });
-              mismatched = true;
-              break;
-            }
-            i++;
-            yield;
-            continue;
-          }
-        }
-
+      if (step.atomic) {
+        const ops = step.ops || [];
+        if (!ops.length) continue;
         const oBefore = evalO(m, ps);
-        const fn = ps[op];
-        if (typeof fn !== 'function') continue;
-        const res = fn.apply(ps, args);
-        if (res?.error || res?.ok === false) {
-          log.planMismatches.push({ replan, step: i, reason: res?.error || `${op}_failed`, op });
-          mismatched = true;
-          break;
+        let failed = false;
+        for (let j = 0; j < ops.length; j++) {
+          const sub = ops[j];
+          const fn = ps[sub.op];
+          if (typeof fn !== 'function') continue;
+          const res = fn.apply(ps, sub.args);
+          if (res?.error || res?.ok === false) {
+            log.planMismatches.push({ step: i, subStep: j, reason: res?.error || `${sub.op}_failed`, op: `${step.kind}:${sub.op}` });
+            failed = true;
+            break;
+          }
         }
-        log.moves.push({ op, oBefore, oAfter: evalO(m, ps) });
+        if (failed) break;
+        log.moves.push({ op: step.kind, oBefore, oAfter: evalO(m, ps) });
         if (cheapStateSig(ps) !== step.sigAfter) {
-          log.planMismatches.push({ replan, step: i, reason: 'sig_mismatch', op, expected: step.sigAfter, actual: cheapStateSig(ps) });
-          mismatched = true;
+          log.planMismatches.push({ step: i, reason: 'sig_mismatch', op: step.kind, expected: step.sigAfter, actual: cheapStateSig(ps) });
           break;
         }
         yield;
+        continue;
       }
 
-      log.timingsMs.replayMs += Date.now() - replayT0;
-      if (!mismatched) break;
+      const { op, args } = step;
+
+      if (op === 'sell') {
+        const uid = args[0];
+        const loc = ps.find(uid);
+        if (!loc) {
+          log.planMismatches.push({ step: i, reason: 'missing_sell_uid', op, uid });
+          break;
+        }
+        const items = (loc.piece?.items || []).map((it) => it.id);
+        const oBefore = evalO(m, ps);
+        const res = ps.sell(...args);
+        if (res?.error || res?.ok === false) {
+          log.planMismatches.push({ step: i, reason: res?.error || 'sell_failed', op, uid });
+          break;
+        }
+        let lastSig = step.sigAfter;
+        while (items.length > 0 && i + 1 < winner.tape.length && !winner.tape[i + 1].atomic && winner.tape[i + 1].op === 'equip') {
+          const eqStep = winner.tape[i + 1];
+          const eqRes = ps.equip(...eqStep.args);
+          if (eqRes?.error || eqRes?.ok === false) break;
+          lastSig = eqStep.sigAfter;
+          i++;
+        }
+        log.moves.push({
+          op: items.length > 0 ? 'sell_and_reequip' : 'sell',
+          id: loc.piece?.id ?? null,
+          ...(items.length > 0 ? { items } : {}),
+          oBefore,
+          oAfter: evalO(m, ps),
+        });
+        if (cheapStateSig(ps) !== lastSig) {
+          log.planMismatches.push({ step: i, reason: 'sig_mismatch', op, expected: lastSig, actual: cheapStateSig(ps) });
+          break;
+        }
+        yield;
+        continue;
+      }
+
+      const oBefore = evalO(m, ps);
+      const fn = ps[op];
+      if (typeof fn !== 'function') continue;
+      const res = fn.apply(ps, args);
+      if (res?.error || res?.ok === false) {
+        log.planMismatches.push({ step: i, reason: res?.error || `${op}_failed`, op });
+        break;
+      }
+      log.moves.push({ op, oBefore, oAfter: evalO(m, ps) });
+      if (cheapStateSig(ps) !== step.sigAfter) {
+        log.planMismatches.push({ step: i, reason: 'sig_mismatch', op, expected: step.sigAfter, actual: cheapStateSig(ps) });
+        break;
+      }
+      yield;
     }
+
+    log.realisedSigAfterSearch = cheapStateSig(ps);
+    log.completed = true;
+    log.timingsMs.replayMs += Date.now() - replayT0;
   } finally {
     log.timingsMs.boardOptMs = log.boardOptStats?.totalMs ?? 0;
     log.elapsedMs += Date.now() - t0;
   }
-
-  equipLastPrepByExactO(m, ps, { log, equipZeroGain: true });
 }
 
 /**
- * Final Last-Prep Board, Item Reclaim & Direct Spend-to-Zero Polish (Amendment v2.3 B, C, D).
- * Never triggers a second `chooseBestPlan` pass when residual funds appear after equipping.
+ * Direct board/item polish helper (used by unit tests and non-U1 direct callers).
  */
 export function finishPrtsLastPrepBoardAndItems(m, ps) {
   const gd = gdOf(m, ps);
@@ -2423,7 +1936,6 @@ export function finishPrtsLastPrepBoardAndItems(m, ps) {
 
   const t0 = Date.now();
   const log = ensureLastPrepLog(ps, m.round);
-  const bossCache = new Map();
   const refPrice = gd.refreshPrice || 1;
   const boardStats = log.boardOptStats;
   const timings = log.timingsMs;
@@ -2432,16 +1944,7 @@ export function finishPrtsLastPrepBoardAndItems(m, ps) {
     for (let pass = 0; pass < MAX_TAIL_PASSES; pass++) {
       equipLastPrepByExactO(m, ps, { log, equipZeroGain: true, boardStats });
       reclaimBenchedItemsByExactO(m, ps, { log });
-      optimizeBoardStep(m, ps, {
-        enforceBossKill: true,
-        realMatch: m,
-        realPs: ps,
-        log,
-        bossCache,
-        boardStats,
-        timings,
-        allowStageECandidate: true,
-      });
+      optimizeBoardStep(m, ps, { log, boardStats, timings, allowStageECandidate: true });
       if (keepsLeftoverFunds(gd, ps) || (ps.funds ?? 0) < 1) break;
       spendRemainingToZero(m, ps, gd, refPrice, null, null, boardStats);
     }

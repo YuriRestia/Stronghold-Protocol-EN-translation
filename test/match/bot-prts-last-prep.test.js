@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  cheapStateSig,
   equipLastPrepByExactO,
   findBestSingleBoardMove,
   finishPrtsLastPrepBoardAndItems,
@@ -10,7 +11,11 @@ import {
   runLiquidationPhase,
   runPrtsLastPrepSearchSteps,
 } from '../../server/match/botPrtsLastPrep.js';
-import { evalPrtsPrepEndExact, prtsHiddenCoreArrangeSteps } from '../../server/match/botPrtsPlacement.js';
+import {
+  compareUv37Outcomes,
+  evalPrtsPrepEndExact,
+  prtsHiddenCoreArrangeSteps,
+} from '../../server/match/botPrtsPlacement.js';
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { PLAN_DIRS } from '../../server/match/bot.js';
 import { DATA, give, giveItem, makeMatch } from './harness.js';
@@ -116,12 +121,14 @@ function attachTestBossWave(m, p0) {
   m._sanitizeSpawns = (s) => s;
 }
 
-test('v2.3: competing generators G0 and G2 run cleanly (no G1/G3), chosenO >= g0O, 0g left, 0 loose items, 0 lowering moves', () => {
+test('Step U1: G0, G0+keepStart and untouched compete via UV37 (no G2), realisedSig matches chosenSig', () => {
   const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 14 });
   p0.layers.yanShip = 999;
   p0.layers.arcaneShip = 999;
   p0.layers.skillfulShip = 145;
   p0.layers.investShip = 157;
+
+  attachTestBossWave(m, p0);
 
   // Rows 9..12, cols 3..5 & 7..8 are legal on seed 40401's deployMap (col 6 is blocked on rows 10..12).
   place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
@@ -151,29 +158,31 @@ test('v2.3: competing generators G0 and G2 run cleanly (no G1/G3), chosenO >= g0
   p0.recompute();
 
   drain(runPrtsLastPrepSearchSteps(m, p0));
-  finishPrtsLastPrepBoardAndItems(m, p0);
 
   const log = p0._prtsLastPrepLog;
   assert.ok(log, 'last-prep log must be populated');
+  assert.equal(log.completed, true, 'U1 search must mark log.completed = true');
   const seenGens = new Set(log.generatorStats.map((g) => g.genId));
-  for (const gid of ['G0', 'G2']) {
-    assert.ok(seenGens.has(gid), `expected generator ${gid} in generatorStats`);
+  for (const gid of ['G0', 'G0+keepStart']) {
+    assert.ok(seenGens.has(gid), `expected line ${gid} in generatorStats`);
   }
-  assert.equal(seenGens.has('G1'), false, 'G1 must be removed under Amendment v2.3 Part F');
-  assert.equal(seenGens.has('G3'), false, 'G3 must be removed under Amendment v2.3 Part F');
-  assert.ok(log.chosenO >= log.g0O, `chosenO (${log.chosenO}) must never be below g0O (${log.g0O})`);
-  assert.ok(log.baseOptO != null && log.firstPricedO != null, 'baseOptO and firstPricedO must be logged');
-  assert.ok(log.firstPricedO >= log.baseOptO, `firstPricedO (${log.firstPricedO}) must be >= baseOptO (${log.baseOptO})`);
-  assert.ok(log.g0RawO != null, 'g0RawO telemetry must be logged');
+  assert.equal(seenGens.has('G1'), false, 'G1 must not be present');
+  assert.equal(seenGens.has('G2'), false, 'G2 must be removed under Step U1 Part E');
+  assert.equal(seenGens.has('G2+liq'), false, 'G2+liq must be removed under Step U1 Part E');
+  assert.equal(seenGens.has('G3'), false, 'G3 must not be present');
+  assert.ok(Array.isArray(log.candidates) && log.candidates.length >= 2, 'U1 candidates must be recorded');
+  assert.ok(log.candidates.some((c) => c.line === 'untouched'), 'untouched start-of-prep candidate must be evaluated');
+  assert.ok(log.startBoardEval, 'startBoardEval must be recorded');
+  assert.ok(log.chosenEval, 'chosenEval must be recorded');
+  assert.ok(
+    compareUv37Outcomes(log.chosenEval, log.startBoardEval) >= 0,
+    `chosenEval must never lose to untouched startBoardEval under UV37: chosen=${JSON.stringify(log.chosenEval)} start=${JSON.stringify(log.startBoardEval)}`,
+  );
+  assert.ok(log.chosenSig, 'chosenSig must be recorded');
+  assert.equal(log.realisedSigAfterSearch, log.chosenSig, 'realisedSigAfterSearch must match chosenSig exactly');
+  assert.equal(cheapStateSig(p0), log.chosenSig, 'live state sig after U1 replay must match chosenSig');
   assert.ok(log.timingsMs != null && log.passes >= 1, 'timingsMs and passes must be logged');
   assert.ok(log.boardOptStats?.calls > 0 && log.boardOptStats?.totalCandidates > 0, 'boardOptStats must report calls and candidates');
-  assert.equal(p0.funds, 0, 'final unspent funds must be 0');
-  assert.equal(p0.hand.filter((x) => x?.kind === 'item').length, 0, 'zero loose items may remain at final prep end');
-  const lowering = log.moves.filter((mv) => Number.isFinite(mv.oBefore) && Number.isFinite(mv.oAfter) && mv.oAfter < mv.oBefore);
-  assert.equal(lowering.length, 0, `expected 0 moves lowering O, got ${JSON.stringify(lowering)}`);
-  assert.ok(p0.round.spent >= 14, `expected >= 14g spent, got ${p0.round.spent}g`);
-  const endEval = evalPrtsPrepEndExact(m, p0, p0.board);
-  assert.ok(endEval.layers.skillfulShip > 145, 'Agile layers must grow strictly above starting 145L');
 });
 
 test('v2.1: holds 0-gain loose morph during cycle and equips it at final equip pass', () => {
@@ -254,14 +263,23 @@ test('v2.1: atomic sell_and_reequip rotates Commercial Packaging Plan without lo
   assert.ok(carrier.uid === ast.uid || (m.gd.chess(carrier.id)?.bonds || []).includes('skillfulShip'));
 });
 
-test('v2.2 UV36: boss-kill checks log oBefore/oAfter and refuse O-lowering swaps once boss dies', () => {
-  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
-  p0.layers.yanShip = 999;
-  p0.layers.arcaneShip = 999;
-  p0.layers.skillfulShip = 999;
-  p0.layers.siracusaShip = 294;
-  p0.layers.investShip = 110;
+test('Step U1 Part B: compareUv37Outcomes orders killed > shorter killTime (kills) / higher ownBossDamage (non-kills) > higher activeLayers', () => {
+  const killFast = { killed: true, killTime: 4.867, ownBossDamage: 1000, activeLayers: 3000 };
+  const killSlow = { killed: true, killTime: 5.200, ownBossDamage: 9000, activeLayers: 5000 };
+  const killFastHighDmgLowLayers = { killed: true, killTime: 4.867, ownBossDamage: 2000, activeLayers: 2000 };
+  const killFastLowDmgHighLayers = { killed: true, killTime: 4.867, ownBossDamage: 1000, activeLayers: 3500 };
+  const noKillHighDmg = { killed: false, killTime: Infinity, ownBossDamage: 9000, activeLayers: 2000 };
+  const noKillLowDmg = { killed: false, killTime: Infinity, ownBossDamage: 5000, activeLayers: 9000 };
+  const noKillTieHighLayers = { killed: false, killTime: Infinity, ownBossDamage: 5000, activeLayers: 9500 };
 
+  assert.ok(compareUv37Outcomes(killSlow, noKillHighDmg) > 0, 'killed beats no-kill regardless of damage/layers');
+  assert.ok(compareUv37Outcomes(killFast, killSlow) > 0, 'shorter killTime wins even with lower damage/layers');
+  assert.ok(compareUv37Outcomes(killFastLowDmgHighLayers, killFastHighDmgLowLayers) > 0, 'higher activeLayers breaks killTime tie');
+  assert.ok(compareUv37Outcomes(noKillHighDmg, noKillLowDmg) > 0, 'higher ownBossDamage wins among no-kills');
+  assert.ok(compareUv37Outcomes(noKillTieHighLayers, noKillLowDmg) > 0, 'higher activeLayers breaks no-kill damage tie');
+  assert.equal(compareUv37Outcomes(killFast, { ...killFast }), 0, 'identical outcomes compare equal');
+
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
   attachTestBossWave(m, p0);
   placeLegal(m, p0, [
     DUSK_ELITE, SARIA_ELITE, ASTGENNE_ELITE, GRAIN_BUDS, AROMA, TEXAS, SWIRE_ALTER_ELITE, MOUNTAIN,
@@ -269,35 +287,8 @@ test('v2.2 UV36: boss-kill checks log oBefore/oAfter and refuse O-lowering swaps
   give(m, p0, LAPPLAND, 'hand');
   p0.recompute();
 
-  finishPrtsLastPrepBoardAndItems(m, p0);
-  const log = p0._prtsLastPrepLog;
-  assert.ok(log.bossChecks.length >= 1, 'expected >= 1 UV36 boss check');
-  assert.ok(log.bossChecks.every((c) => (
-    'curTime' in c && 'nextTime' in c && 'oBefore' in c && 'oAfter' in c && typeof c.allowed === 'boolean'
-  )));
-  for (const c of log.bossChecks) {
-    if (Number.isFinite(c.curTime) && c.oAfter < c.oBefore) {
-      assert.equal(c.allowed, false, 'UV36 must refuse any change lowering O once the boss dies');
-    }
-    if (Number.isFinite(c.curTime) && Number.isFinite(c.nextTime) && c.oAfter > c.oBefore) {
-      assert.equal(c.allowed, true, 'UV36 must allow any change raising O while still killing the boss');
-    }
-  }
-
-  // Run UV36 arrange step; check that arrange preserves or improves O whenever the boss dies.
-  const gen = prtsHiddenCoreArrangeSteps(m, p0, { final: true, defer: false });
-  drain(gen);
-  assert.ok(log.moves.every((mv) => !Number.isFinite(mv.oBefore) || !Number.isFinite(mv.oAfter) || mv.oAfter >= mv.oBefore));
-  if (log.uv35Checks.length > 0) {
-    assert.ok(log.uv35Checks.every((c) => (
-      'curTime' in c && 'altTime' in c && 'curO' in c && 'altO' in c && 'oBefore' in c && 'oAfter' in c && typeof c.switched === 'boolean'
-    )));
-    for (const c of log.uv35Checks) {
-      if (Number.isFinite(c.curTime) && c.switched) {
-        assert.ok(c.oAfter >= c.oBefore, `UV36 arrange must not lower O on switch (${c.oBefore} -> ${c.oAfter})`);
-      }
-    }
-  }
+  drain(prtsHiddenCoreArrangeSteps(m, p0, { final: true, defer: false }));
+  assert.ok(p0.board.size > 0, 'arrange step must keep a valid board');
 });
 
 test('v2.2 Part A & B: board-first optimization rotates Saria to face *Astgenne before first shop decision', () => {

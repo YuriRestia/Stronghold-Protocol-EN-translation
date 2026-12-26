@@ -21,9 +21,10 @@ import {
   evalPrtsPrepEndExact,
   getPrtsPrepEndBuildDiag,
   prtsPrepEndState,
+  rehearsePrtsBossWithPrepEnd,
   resetPrtsPrepEndBuildDiag,
 } from '../../server/match/botPrtsPlacement.js';
-import { equipLastPrepByExactO, findBestSingleBoardMove } from '../../server/match/botPrtsLastPrep.js';
+import { cheapStateSig, equipLastPrepByExactO, findBestSingleBoardMove } from '../../server/match/botPrtsLastPrep.js';
 import { classifyEngineRole } from '../../server/match/botPrtsTraits.js';
 import { forkShadow } from '../../server/match/botPrtsPlanner.js';
 import { hasFreeEquipSlot } from '../../server/match/botPrtsItems.js';
@@ -224,36 +225,8 @@ function rehearseBossBothWays(m, ps, { warmReps = 3 } = {}) {
   const preActiveLayers = sumActiveLayers(ps.bonds, ps.layers);
   const preTotalLayers = sumLayers(ps.layers);
   const asToday = runSingleBossCandidate(m, ps);
-
-  const post = prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
-  let withPrepEnd;
-  let verifiedPatch = false;
-  if (!post || post.cannotBuild) {
-    withPrepEnd = { error: 'prep_end_cannot_build', reason: post?.reason ?? null };
-  } else {
-    const postPlayers = new Map(m.players);
-    const postPs = Object.create(ps);
-    postPs.layers = { ...post.layers };
-    postPs.funds = post.funds;
-    const postM = new Proxy(m, {
-      get(t, k) {
-        if (k === 'players') return postPlayers;
-        if (k === 'bossGroupOf') return (p) => t.bossGroupOf(p === postPs ? ps : p);
-        if (k === 'deployFieldOf') return (p) => t.deployFieldOf(p === postPs ? ps : p);
-        if (k === 'deployMapFor') return (p, f) => t.deployMapFor(p === postPs ? ps : p, f);
-        if (k === 'botFor') return (p) => t.botFor(p === postPs ? ps : p);
-        const v = Reflect.get(t, k, t);
-        return typeof v === 'function' ? v.bind(t) : v;
-      },
-    });
-    postPs.m = postM;
-    postPlayers.set(ps.playerId, postPs);
-    withPrepEnd = runSingleBossCandidate(postM, postPs);
-    const isum = withPrepEnd?.inputSummary;
-    verifiedPatch = !!isum
-      && isum.myInputTotalLayers === post.totalLayers
-      && isum.myInputFunds === post.funds;
-  }
+  const withPrepEnd = rehearsePrtsBossWithPrepEnd(m, ps, board);
+  const verifiedPatch = !!withPrepEnd?.verifiedPatch;
 
   return {
     round: m.round,
@@ -262,9 +235,9 @@ function rehearseBossBothWays(m, ps, { warmReps = 3 } = {}) {
     preActiveLayers,
     preTotalLayers,
     preFunds: Number(ps.funds) || 0,
-    postActiveLayers: post?.activeLayers ?? null,
-    postTotalLayers: post?.totalLayers ?? null,
-    postFunds: post?.funds ?? null,
+    postActiveLayers: withPrepEnd?.activeLayers ?? null,
+    postTotalLayers: withPrepEnd?.totalLayers ?? null,
+    postFunds: withPrepEnd?.funds ?? null,
     verifiedPatch,
     asToday,
     withPrepEnd,
@@ -380,9 +353,43 @@ function runCheckpoint(cfg) {
   const cardSyncPatches = [];
   let settleSyncedRound = 0;
   let leaveCheckedRound = 0;
+  let realR15Battle = null;
   const origNewBattle = m.newBattle.bind(m);
   m.newBattle = (opts, meta) => {
     const b = origNewBattle(opts, meta);
+    if (!meta?.preview && m.round === m.gd.hiddenRound && (opts?.kind === 'hidden' || opts?.kind === 'boss')
+      && Array.isArray(opts?.players) && opts.players.some((p) => p?.playerId === targetPid)) {
+      const origBossResult = b.result.bind(b);
+      b.result = () => {
+        const res = origBossResult();
+        const perPlayer = {};
+        for (const [pidKey, pp] of Object.entries(res?.perPlayer || {})) {
+          const pObj = m.players.get(pidKey);
+          const label = pObj ? `s${pObj.seat}` : pidKey;
+          perPlayer[label] = {
+            bossDamage: Math.round(Number(pp?.bossDamage) || 0),
+            leaks: (pp?.leaked || []).filter((l) => l && l.counted !== false).length,
+            killed: pp?.killed || 0,
+            deaths: Number(pp?.deaths) || 0,
+          };
+        }
+        const killed = res?.reason === 'cleared' && Number.isFinite(res?.time);
+        realR15Battle = {
+          round: m.round,
+          fieldId: opts.fieldId ?? null,
+          kind: opts.kind,
+          reason: res?.reason ?? null,
+          killed,
+          killTime: killed ? Number(res.time.toFixed(3)) : null,
+          ownBossDamage: Math.round(Number(res?.perPlayer?.[targetPid]?.bossDamage) || 0),
+          totalBossDamage: Math.round(Object.values(perPlayer).reduce((s, x) => s + x.bossDamage, 0)),
+          poolMax: opts.boss?.poolMax ?? null,
+          leaks: (res?.perPlayer?.[targetPid]?.leaked || []).filter((l) => l && l.counted !== false).length,
+          perPlayer,
+        };
+        return res;
+      };
+    }
     if (!replayMode || meta?.preview || opts?.kind !== 'normal' || m.round >= cfg.until) return b;
     const fId = String(opts.fieldId || '');
     const matchPid = fId.startsWith('n:') ? fId.slice(2) : null;
@@ -1078,6 +1085,7 @@ function runCheckpoint(cfg) {
   const preEndByRound = new Map();
   const prepEndChecks = [];
   let uv37BossRehearsal = null;
+  let realisedSig = null;
   const origEndPrep = m.endPrep.bind(m);
   m.endPrep = () => {
     const r = m.round;
@@ -1218,7 +1226,8 @@ function runCheckpoint(cfg) {
       });
       shadow = preEndShadow;
       if (r === m.gd.hiddenRound && !uv37BossRehearsal) {
-        uv37BossRehearsal = rehearseBossBothWays(m, tps);
+        realisedSig = cheapStateSig(tps);
+        uv37BossRehearsal = rehearseBossBothWays(m, tps, { warmReps: 0 });
       }
     }
     origEndPrep();
@@ -1466,7 +1475,16 @@ function runCheckpoint(cfg) {
     movesLoweringO,
     movesCount: lastPrepMoves.length,
     chosenPlan: lastPrepLog?.chosenPlan ?? null,
+    chosenLine: lastPrepLog?.chosenLine ?? null,
+    chosenBoard: lastPrepLog?.chosenBoard ?? null,
     chosenO: lastPrepLog?.chosenO ?? null,
+    chosenEval: lastPrepLog?.chosenEval ?? null,
+    chosenSig: lastPrepLog?.chosenSig ?? null,
+    realisedSig,
+    sigMatches: lastPrepLog?.chosenSig != null ? (lastPrepLog.chosenSig === realisedSig) : null,
+    startBoardEval: lastPrepLog?.startBoardEval ?? null,
+    candidates: lastPrepLog?.candidates ?? [],
+    realR15Battle,
     realisedO: prepEndChecks.at(-1)?.realActive ?? null,
     realisedVsChosen: (lastPrepLog?.chosenO != null && prepEndChecks.length > 0)
       ? (prepEndChecks.at(-1).realActive - lastPrepLog.chosenO)
@@ -1493,7 +1511,10 @@ function runCheckpoint(cfg) {
   };
 
   console.log('\nStep 1 (v2.1) gate:');
-  console.log(`  plan=${step1Gate.chosenPlan} O=${step1Gate.chosenO} vs G0=${step1Gate.g0O} (delta=${step1Gate.chosenVsG0}) | unspent=${step1Gate.inv1UnspentFunds} looseWithCarrier=${step1Gate.looseItemsWithLegalCarrier} movesLoweringO=${step1Gate.movesLoweringO}/${step1Gate.movesCount} mismatches=${step1Gate.planMismatchesCount} bossChecks=${step1Gate.bossChecksCount} uv35=${step1Gate.uv35ChecksCount} prepEndMismatches=${step1Gate.prepEndMismatches} lastPrepMs=${step1Gate.lastPrepElapsedMs}`);
+  console.log(`  plan=${step1Gate.chosenPlan} O=${step1Gate.chosenO} vs G0=${step1Gate.g0O} sigMatch=${step1Gate.sigMatches} | unspent=${step1Gate.inv1UnspentFunds} mismatches=${step1Gate.planMismatchesCount} prepEndMismatches=${step1Gate.prepEndMismatches} lastPrepMs=${step1Gate.lastPrepElapsedMs}`);
+  if (uv37BossRehearsal?.withPrepEnd || realR15Battle) {
+    console.log(`  UV37 predicted: kill=${uv37BossRehearsal?.withPrepEnd?.killTime}s dmg=${uv37BossRehearsal?.withPrepEnd?.ownBossDamage} act=${uv37BossRehearsal?.withPrepEnd?.activeLayers} | realR15: kill=${realR15Battle?.killTime}s dmg=${realR15Battle?.ownBossDamage}`);
+  }
 
   console.log('\nFINAL:');
   console.log(`  PRTS:  act=${finalActiveLayers} all=${finalLayers} | LP=${tps.lp} | lv=${tps.shop.level} | ${summary?.victory ? 'WIN' : 'LOSS'} ${summary?.roundsPassed ?? 0}R teamLp=${summary?.teamLp ?? 'n/a'} | ${elapsedSec}s`);
@@ -1515,6 +1536,7 @@ function runCheckpoint(cfg) {
     prepEndChecks,
     prepEndMismatches,
     uv37BossRehearsal,
+    realR15Battle,
     step1Gate,
     lastPrepLog,
     invariantsSummary,

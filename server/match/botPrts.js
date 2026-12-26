@@ -557,6 +557,10 @@ export const PRTS_ECONOMY = defineTactic({
         const gd = gdOf(m, ps);
         if (m.round === gd.hiddenRound && m.round !== gd.bossRound) {
           if (isHyperLastPrepCtx(ctx)) {
+            if (ps._prtsLastPrepLog?.round === m.round && ps._prtsLastPrepLog?.completed) {
+              traceWhy(ctx, 'lastPrepU1Done');
+              return;
+            }
             if (ps.funds >= 1) {
               const lpGen = runPrtsLastPrepSearchSteps(m, ps);
               while (!lpGen.next().done) {
@@ -756,6 +760,9 @@ export const PRTS_PLACEMENT = defineTactic({
   at: {
     *arrangeSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
+      if (isHyperLastPrepCtx(ctx) && ps._prtsLastPrepLog?.round === m.round && ps._prtsLastPrepLog?.completed) {
+        return yield* ownSteps(opts.final ? 'arrangeSteps:final' : 'arrangeSteps', ctx, 'lastPrepU1', noSteps());
+      }
       const trace = opts.final ? prtsTraceOf(m) : null;
       const note = trace ? startArrangeTrace(trace, m, ps) : null;
       // the arrangement's withdrawals honour planProtected: keep Investor members and custom tier 6 operators off the
@@ -798,6 +805,11 @@ export const PRTS_PLACEMENT = defineTactic({
         const hyperLast = isLastPrep(m, gd)
           && prtsEffectivePolicy(m, ps, { rawRole: prtsRoleOf(m, ps) }).plannerIsHyperBattery(m, ps);
         if (hyperLast) {
+          if (ps._prtsLastPrepLog?.round === m.round && ps._prtsLastPrepLog?.completed) {
+            if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
+            prtsState(ps).seen = ps.allChess().map((p) => p.uid);
+            return;
+          }
           finishPrtsLastPrepBoardAndItems(m, ps);
           if ((ps.temp || []).some(Boolean)) prtsResolveTemp(m, ps, { isProtected: prtsKeeps });
           if (freeSlot(ps.hand) < 0) freeLastPrepHandSlotByExactO(m, ps);

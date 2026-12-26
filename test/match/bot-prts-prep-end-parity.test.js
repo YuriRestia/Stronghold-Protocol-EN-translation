@@ -6,8 +6,16 @@ import {
   evalPrtsPrepEndExact,
   getPrtsPrepEndBuildDiag,
   prepEndEquivKey,
+  rehearsePrtsBossWithPrepEnd,
   resetPrtsPrepEndBuildDiag,
 } from '../../server/match/botPrtsPlacement.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { Match } from '../../server/match/Match.js';
+import { VirtualScheduler } from '../../server/match/scheduler.js';
+import { getData } from '../../server/data.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
 import { createRng } from '../../server/sim/rng.js';
 import { buildNormalWave } from '../../server/match/waves.js';
@@ -348,4 +356,268 @@ test('v2.5 Part B(4): impossible trials return cannotBuild and never pollute the
   const k1 = prepEndEquivKey(gd, p0, validBoard, [[tileKey(12, 4), { ...saria, id: SARIA }]]);
   const k2 = prepEndEquivKey(gd, p0, validBoard, [[tileKey(12, 4), { ...saria, id: 'chess_char_5_11_b' }]]);
   assert.notEqual(k1, k2, 'prepEndEquivKey must include piece.id');
+});
+
+test('Step U1 Part A: rehearsePrtsBossWithPrepEnd matches run 51890363980 on all 3 human R15 boards without mutating live seat', () => {
+  const recDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../tools/tmp-prts-checkpoints/records');
+  const expected = [
+    { file: '5601840b9ba2.json.gz', seat: 's1', killTime: 4.867, ownBossDamage: 22477868, activeLayers: 3493 },
+    { file: '85cc8284b80c.json.gz', seat: 's3', killTime: 10.9, ownBossDamage: 22800000, activeLayers: 4356 },
+    { file: '0abc7250f0bf.json.gz', seat: 's2', killTime: 4.1, ownBossDamage: 28965911, activeLayers: 3470 },
+  ];
+
+  const PS_CALLS = {
+    buy: (a) => ['buy', [a.slot]],
+    refresh: () => ['refresh', []],
+    freeze: () => ['freeze', []],
+    levelUp: () => ['levelUp', []],
+    sell: (a) => ['sell', [a.uid]],
+    move: (a) => ['move', [a.uid, a.to, a.dir]],
+    destroy: (a) => ['destroy', [a.uid]],
+    equip: (a) => ['equip', a.replace != null ? [a.itemUid, a.uid, a.replace] : [a.itemUid, a.uid]],
+    art: (a) => ['useArt', [a.itemUid, a.row, a.col, a.dir]],
+    unequip: (a) => ['unequip', [a.itemUid]],
+    reward: (a) => ['pickReward', [a.idx]],
+  };
+
+  for (const exp of expected) {
+    const recPath = path.join(recDir, exp.file);
+    assert.ok(fs.existsSync(recPath), `missing record ${recPath}`);
+    const rec = JSON.parse(zlib.gunzipSync(fs.readFileSync(recPath)).toString('utf8'));
+    const quiet = { info() {}, debug() {}, warn() {}, error() {} };
+    const gd = getData({ log: quiet });
+    const sched = new VirtualScheduler();
+    const pid = (s) => `p_${Number(String(s).slice(1))}`;
+    const targetPid = pid(exp.seat);
+    const seats = rec.seats.map((s) => ({
+      seat: Number(String(s.seat).slice(1)),
+      playerId: pid(s.seat),
+      name: s.seat,
+      isBot: false,
+      connected: true,
+      ...(s.setup?.loadout ? { loadout: s.setup.loadout } : {}),
+      ...(s.setup?.ops ? { ops: s.setup.ops } : {}),
+      ...(s.setup?.notOwned ? { notOwned: s.setup.notOwned } : {}),
+      ...(s.setup?.diy ? { diy: s.setup.diy } : {}),
+    }));
+    const m = new Match({
+      roomCode: 'U1T',
+      mode: rec.mode,
+      difficulty: rec.difficulty,
+      seats,
+      seed: rec.seed,
+      data: gd,
+      log: quiet,
+      scheduler: sched,
+      lobbyRules: rec.lobbyRules ?? {},
+      ...(rec.rules ? { rules: rec.rules } : {}),
+      clientCombat: false,
+      botStrategy: 'prts',
+      botStrategySeats: {},
+      botRehearsal: 40,
+      send: () => true,
+      broadcast: () => {},
+      onEnd: () => {},
+    });
+    const recBattles = new Map();
+    const battleSeatsByRound = new Map();
+    for (const b of rec.battles || []) {
+      if (b.kind === 'normal' && b.out) {
+        if (!battleSeatsByRound.has(b.r)) battleSeatsByRound.set(b.r, new Set());
+        for (const [s, o] of Object.entries(b.out)) {
+          recBattles.set(`${b.r}:${s}`, o);
+          battleSeatsByRound.get(b.r).add(s);
+        }
+      }
+    }
+    const recRoundRows = new Map((rec.rounds || []).filter((r) => !r.final && !r.noSettle).map((r) => [r.r, r]));
+    let settleSyncedRound = 0;
+    let leaveCheckedRound = 0;
+    const origNewBattle = m.newBattle.bind(m);
+    m.newBattle = (opts, meta) => {
+      const b = origNewBattle(opts, meta);
+      if (meta?.preview || opts?.kind !== 'normal' || m.round >= 15) return b;
+      const fId = String(opts.fieldId || '');
+      const matchPid = fId.startsWith('n:') ? fId.slice(2) : null;
+      const ps = matchPid ? m.players.get(matchPid) : null;
+      if (!ps) return b;
+      const want = recBattles.get(`${m.round}:s${ps.seat}`);
+      if (!want || want.perfect !== true || want.leaks !== 0) return b;
+      const origRes = b.result.bind(b);
+      b.result = () => {
+        const res = origRes();
+        const pp = res?.perPlayer?.[matchPid];
+        if (!pp) return res;
+        if ((pp.leaked || []).some((l) => l && l.counted !== false)) {
+          let extraCoins = 0;
+          for (const l of pp.leaked || []) {
+            const bc = Number(l?.mods?.bountyCoins ?? l?.bounty?.coins ?? 0) || 0;
+            if (bc > 0) extraCoins += Math.trunc(bc);
+          }
+          pp.leaked = [];
+          pp.perfect = true;
+          if (want.killed != null) {
+            pp.killed = want.killed;
+            if (typeof res.killed === 'number') res.killed = want.killed;
+          }
+          if (extraCoins > 0) pp.coins = (Number(pp.coins) || 0) + extraCoins;
+        }
+        return res;
+      };
+      return b;
+    };
+    let readyBefore = 0;
+    let infoDone = false;
+    const drive = (pred, maxSteps = 5e5) => {
+      for (let i = 0; i < maxSteps; i++) {
+        if (m.phase === 'SETTLE' && m.round < 15 && m.round > settleSyncedRound) {
+          settleSyncedRound = m.round;
+          const rr = recRoundRows.get(m.round)?.seats;
+          if (rr) {
+            for (const ps of m.players.values()) {
+              const want = rr[`s${ps.seat}`];
+              if (want && want.alive === true && ps.alive && ps.lp !== want.lp) ps.lp = want.lp;
+            }
+          }
+        }
+        if (pred()) return true;
+        if (infoDone && m.phase === 'INFO_CHECK') {
+          for (const ps of m.players.values()) {
+            if (!ps.left && !ps.infoReady) m.handle(ps.playerId, { t: 'g.infoReady' });
+          }
+        }
+        if (m.phase === 'PREP' && m.round < readyBefore && m.round > leaveCheckedRound) {
+          leaveCheckedRound = m.round;
+          const rr = recRoundRows.get(m.round)?.seats;
+          const fought = battleSeatsByRound.get(m.round);
+          if (rr) {
+            for (const ps of m.players.values()) {
+              const sk = `s${ps.seat}`;
+              if (ps.alive && !ps.left && rr[sk]?.alive === false && !fought?.has(sk)) m.onLeave(ps.playerId);
+            }
+          }
+        }
+        for (const ps of m.players.values()) {
+          if (!ps.left && m.phase === 'PREP' && m.round < readyBefore && ps.alive && !ps.ready) {
+            if (!ps.tempEmpty) ps.resolveTemp();
+            m.handle(ps.playerId, { t: 'g.ready', ready: true });
+          }
+        }
+        if (pred()) return true;
+        if (!sched.runNext()) return pred();
+      }
+      return pred();
+    };
+    const toRound = (r) => {
+      readyBefore = r;
+      return drive(() => m.round > r || (m.round === r && (m.phase === 'SP_DRAFT' || m.phase === 'PREP'))) && m.round === r;
+    };
+    const toPrep = (r) => {
+      readyBefore = r;
+      return drive(() => m.round > r || (m.round === r && m.phase === 'PREP')) && m.phase === 'PREP' && m.round === r;
+    };
+    m.start();
+    const acts = rec.actions || [];
+    const handledCardIdx = new Set();
+    for (let i = 0; i < acts.length; i++) {
+      if (handledCardIdx.has(i)) continue;
+      const a = acts[i];
+      if (a.r > 15) break;
+      const ps = m.players.get(pid(a.s));
+      if (!ps) continue;
+      if (a.a === 'loadout' && a.r === 0) { m.setLoadout(ps.playerId, a.loadout, a.ops); continue; }
+      if (!infoDone) infoDone = true;
+      if (a.a === 'band') {
+        drive(() => m.phase === 'BAND_DRAFT');
+        let guard = 0;
+        while (m.phase === 'BAND_DRAFT' && m.draftTurn() !== ps.playerId && guard++ < 8) {
+          m.handle(m.draftTurn(), { t: 'g.bandSkip' });
+        }
+        m.handle(ps.playerId, { t: 'g.band', bandId: a.id });
+      } else if (a.a === 'card') {
+        readyBefore = a.r;
+        drive(() => m.round > a.r || (m.phase === 'SP_DRAFT' && m.round === a.r));
+        while (m.phase === 'SP_DRAFT' && m.round === a.r) {
+          const turnPid = m.spTurn();
+          if (!turnPid) break;
+          const turnSeat = `s${m.players.get(turnPid)?.seat}`;
+          let matchIdx = -1;
+          for (let j = i; j < acts.length && acts[j].r === a.r; j++) {
+            if (!handledCardIdx.has(j) && acts[j].a === 'card' && acts[j].s === turnSeat) { matchIdx = j; break; }
+          }
+          if (matchIdx < 0) break;
+          const ca = acts[matchIdx];
+          handledCardIdx.add(matchIdx);
+          if (m.round <= 15 && ca.kind && ca.id && m.sp?.cards) {
+            const curCard = m.sp.cards[ca.idx];
+            if (!curCard || curCard.kind !== ca.kind || curCard.id !== ca.id) {
+              if (ca.kind === 'item') {
+                const ir = m.gd.item(ca.id);
+                while (m.sp.cards.length <= ca.idx) m.sp.cards.push(null);
+                m.sp.cards[ca.idx] = { idx: ca.idx, kind: 'item', family: 'shop', id: ca.id, name: ir?.name || ca.id, desc: '', tier: ir?.tier ?? null };
+              } else if (ca.kind === 'bounty') {
+                const bl = Array.isArray(m.gd.choices?.cards?.bounty) ? m.gd.choices.cards.bounty : [];
+                const br = bl.find((c) => c.effectId === ca.id) || {};
+                while (m.sp.cards.length <= ca.idx) m.sp.cards.push(null);
+                m.sp.cards[ca.idx] = { ...br, idx: ca.idx, kind: 'bounty', family: 'bounty', id: ca.id };
+              } else if (ca.kind === 'tactic') {
+                const ef = m.gd.effect(ca.id);
+                while (m.sp.cards.length <= ca.idx) m.sp.cards.push(null);
+                m.sp.cards[ca.idx] = { idx: ca.idx, kind: 'tactic', family: 'tactic', id: ca.id, name: ef?.name || ca.id, desc: ef?.desc || '', team: !!ef?.team };
+              }
+            }
+          }
+          m.handle(turnPid, { t: 'g.choice', idx: ca.idx });
+          drive(() => m.phase !== 'SP_DRAFT' || m.round !== a.r || m.spTurn() !== turnPid);
+        }
+      } else if (a.a === 'loadout') {
+        toRound(a.r);
+        m.setLoadout(ps.playerId, a.loadout, a.ops);
+      } else if (PS_CALLS[a.a]) {
+        toPrep(a.r);
+        const [fn, args] = PS_CALLS[a.a](a);
+        const findById = (wantId, { item = false } = {}) => {
+          if (!wantId) return null;
+          const pool = item
+            ? [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p?.kind === 'item')
+            : ps.allChess().filter((p) => p?.kind === 'chess');
+          return pool.find((p) => p.id === wantId) || null;
+        };
+        if (a.a === 'equip' && a.item) {
+          if (!ps.find(args[0]) || ps.find(args[0]).piece?.id !== a.item) {
+            const alt = findById(a.item, { item: true });
+            if (alt) args[0] = alt.uid;
+          }
+          if (!ps.find(args[1]) || (a.id && ps.find(args[1]).piece?.id !== a.id)) {
+            const alt = findById(a.id);
+            if (alt) args[1] = alt.uid;
+          }
+        } else if (['sell', 'move', 'destroy', 'unequip'].includes(a.a) && a.id) {
+          if (!ps.find(args[0]) || ps.find(args[0]).piece?.id !== a.id) {
+            const alt = findById(a.id, { item: a.a === 'destroy' || a.a === 'unequip' });
+            if (alt) args[0] = alt.uid;
+          }
+        }
+        let res = ps[fn](...args);
+        if (res?.error === 'NO_FUNDS' && ['buy', 'refresh', 'levelUp'].includes(a.a)) {
+          const delta = (Number(a.price ?? 0) || 0) - ps.funds;
+          if (delta > 0 && delta <= 6) { ps.funds += delta; ps[fn](...args); }
+        }
+      }
+    }
+    const tps = m.players.get(targetPid);
+    const layersBefore = { ...(tps.layers || {}) };
+    const fundsBefore = tps.funds;
+    const post = evalPrtsPrepEndExact(m, tps, tps.board);
+    const res = rehearsePrtsBossWithPrepEnd(m, tps, tps.board);
+    assert.equal(res.verifiedPatch, true, `${exp.file}: verifiedPatch must be true`);
+    assert.equal(res.activeLayers, post.activeLayers, `${exp.file}: activeLayers must equal prtsPrepEndState`);
+    assert.equal(res.activeLayers, exp.activeLayers, `${exp.file}: activeLayers must match run 51890363980`);
+    assert.equal(res.killed, true, `${exp.file}: must kill boss`);
+    assert.equal(res.killTime, exp.killTime, `${exp.file}: killTime must match run 51890363980`);
+    assert.equal(res.ownBossDamage, exp.ownBossDamage, `${exp.file}: ownBossDamage must match run 51890363980`);
+    assert.deepEqual(tps.layers, layersBefore, `${exp.file}: live ps.layers must be untouched`);
+    assert.equal(tps.funds, fundsBefore, `${exp.file}: live ps.funds must be untouched`);
+    m.dispose();
+  }
 });

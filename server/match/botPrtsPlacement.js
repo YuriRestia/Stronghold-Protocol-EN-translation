@@ -93,7 +93,7 @@ import { prtsWaveRoutes, prtsWaveSummary, recRevealsStealth, tracePrtsWave } fro
 import { devourOfLayout, devourSetup, devourUnits, devourWorth } from './botPrtsDevour.js';
 import { prtsUnitRow } from './botPrtsUnitProfile.js';
 import { MOVE_SCALE } from '../sim/constants.js';
-import { compareRehearsalOutcomes, decidingKey, outcomeKeys, rankedOrder } from '../sim/rehearsal.js';
+import { compareRehearsalOutcomes, decidingKey, outcomeKeys, rankedOrder, RehearsalRun } from '../sim/rehearsal.js';
 import { prtsTraceOf } from './botPrtsTrace.js';
 import { prtsRouteExposureTiles, routeBlockWeights } from './botPrtsExposure.js';
 
@@ -885,7 +885,7 @@ export function prepEndEquivKey(gd, ps, board, placed) {
   return parts.join('#');
 }
 
-const PREP_END_BUILD_FAILURE_SAMPLE_CAP = 20;
+const PREP_END_BUILD_FAILURE_SAMPLE_CAP = 100;
 let prepEndBuildFailureCount = 0;
 const prepEndBuildFailureSamples = [];
 
@@ -901,12 +901,241 @@ export function getPrtsPrepEndBuildDiag() {
   };
 }
 
-function cannotBuildResult(reason, round = null) {
+function captureBuildFailureCaller() {
+  const stack = new Error().stack;
+  if (!stack) return null;
+  const skip = /cannotBuildResult|captureBuildFailureCaller|prtsPrepEndState|evalPrtsPrepEndExact|evalPrtsPrepEndWithOptionalRig/;
+  for (const line of stack.split('\n').slice(1)) {
+    const trimmed = line.trim();
+    if (!skip.test(trimmed)) return trimmed.replace(/^at\s+/, '');
+  }
+  return null;
+}
+
+function cannotBuildResult(reason, meta = null) {
   prepEndBuildFailureCount++;
   if (prepEndBuildFailureSamples.length < PREP_END_BUILD_FAILURE_SAMPLE_CAP) {
-    prepEndBuildFailureSamples.push({ round, reason });
+    prepEndBuildFailureSamples.push({
+      round: meta?.round ?? null,
+      seat: meta?.seat ?? null,
+      pieceUid: meta?.pieceUid ?? null,
+      pieceId: meta?.pieceId ?? null,
+      caller: captureBuildFailureCaller(),
+      reason,
+    });
   }
   return Object.freeze({ ok: false, cannotBuild: true, reason });
+}
+
+/**
+ * Step U1 Part B (UV37): single comparator ordering two last-prep end states.
+ * Returns > 0 if `a` is better than `b`, < 0 if `b` is better than `a`, 0 if tied.
+ * Order: killed > shorter killTime (kills) / higher ownBossDamage (non-kills) > higher activeLayers.
+ */
+export function compareUv37Outcomes(a, b) {
+  const aValid = !!a && !a.cannotBuild;
+  const bValid = !!b && !b.cannotBuild;
+  if (aValid !== bValid) return aValid ? 1 : -1;
+  if (!aValid && !bValid) return 0;
+
+  const aKill = !!a.killed;
+  const bKill = !!b.killed;
+  if (aKill !== bKill) return aKill ? 1 : -1;
+
+  if (aKill && bKill) {
+    if (a.killTime !== b.killTime) return b.killTime - a.killTime;
+  } else {
+    const aDmg = Number(a.ownBossDamage) || 0;
+    const bDmg = Number(b.ownBossDamage) || 0;
+    if (aDmg !== bDmg) return aDmg - bDmg;
+  }
+
+  return (Number(a.activeLayers) || 0) - (Number(b.activeLayers) || 0);
+}
+
+/**
+ * Step U1 Part A (UV37): rehearse a candidate board against the boss round with the seat's
+ * `onPrepEnd` layers and funds applied via a detached proxy. Never mutates the live match or seat.
+ */
+export function rehearsePrtsBossWithPrepEnd(m, ps, board = ps?.board) {
+  const post = prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
+  if (!post || post.cannotBuild) {
+    return {
+      ok: false,
+      cannotBuild: true,
+      reason: post?.reason ?? 'no_post',
+      killed: false,
+      killTime: Infinity,
+      ownBossDamage: 0,
+      totalBossDamage: 0,
+      poolMax: null,
+      leaks: 0,
+      activeLayers: 0,
+      totalLayers: 0,
+      funds: 0,
+      ticks: 0,
+      ms: 0,
+      verifiedPatch: false,
+    };
+  }
+
+  const g = typeof m?.bossGroupOf === 'function' ? m.bossGroupOf(ps) : null;
+  if (!g?.wave) {
+    return {
+      ok: true,
+      noBossWave: true,
+      cannotBuild: false,
+      killed: false,
+      killTime: Infinity,
+      ownBossDamage: 0,
+      totalBossDamage: 0,
+      poolMax: null,
+      leaks: 0,
+      activeLayers: post.activeLayers,
+      totalLayers: post.totalLayers,
+      funds: post.funds,
+      ticks: 0,
+      ms: 0,
+      verifiedPatch: false,
+    };
+  }
+
+  const placed = [...board.entries()].filter(([, p]) => p?.kind === 'chess');
+  if (!placed.length) {
+    return {
+      ok: true,
+      cannotBuild: false,
+      killed: false,
+      killTime: Infinity,
+      ownBossDamage: 0,
+      totalBossDamage: 0,
+      poolMax: null,
+      leaks: 0,
+      activeLayers: post.activeLayers,
+      totalLayers: post.totalLayers,
+      funds: post.funds,
+      ticks: 0,
+      ms: 0,
+      verifiedPatch: false,
+    };
+  }
+
+  if (!(m.botRehearsal > 0)) {
+    return {
+      ok: true,
+      noRehearsal: true,
+      cannotBuild: false,
+      killed: false,
+      killTime: Infinity,
+      ownBossDamage: 0,
+      totalBossDamage: 0,
+      poolMax: null,
+      leaks: 0,
+      activeLayers: post.activeLayers,
+      totalLayers: post.totalLayers,
+      funds: post.funds,
+      ticks: 0,
+      ms: 0,
+      verifiedPatch: false,
+    };
+  }
+
+  const chosen = placed.map(([, p]) => p);
+  const plan = new LayoutPlan();
+  for (const [k, p] of placed) {
+    plan.set(p.uid, k);
+    plan.dirs.set(p.uid, p.dir || 'RIGHT');
+  }
+  const dummyPlan = new LayoutPlan();
+
+  const postPlayers = new Map(m.players);
+  const postPs = Object.create(ps);
+  postPs.layers = { ...post.layers };
+  postPs.funds = post.funds;
+  const postM = new Proxy(m, {
+    get(t, k) {
+      if (k === 'players') return postPlayers;
+      if (k === 'bossGroupOf') return (p) => t.bossGroupOf(p === postPs ? ps : p);
+      if (k === 'deployFieldOf') return (p) => t.deployFieldOf(p === postPs ? ps : p);
+      if (k === 'deployMapFor') return (p, f) => t.deployMapFor(p === postPs ? ps : p, f);
+      if (k === 'botFor') return (p) => t.botFor(p === postPs ? ps : p);
+      if (k === 'botRehearsal') return Math.max(2, Number(t.botRehearsal) || 0);
+      const v = Reflect.get(t, k, t);
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+  postPs.m = postM;
+  postPlayers.set(ps.playerId, postPs);
+
+  const job = runSteps(createRehearsalSteps(postM, postPs, chosen, [plan, dummyPlan], {
+    limits: { order: 'boss', outcomes: [] },
+    candidateLimit: 2,
+    maxCandidates: 2,
+  }));
+  const opts0 = job?.inputs?.[0];
+  if (!opts0) {
+    return {
+      ok: false,
+      cannotBuild: true,
+      reason: 'no_boss_opts',
+      killed: false,
+      killTime: Infinity,
+      ownBossDamage: 0,
+      totalBossDamage: 0,
+      poolMax: null,
+      leaks: 0,
+      activeLayers: post.activeLayers,
+      totalLayers: post.totalLayers,
+      funds: post.funds,
+      ticks: 0,
+      ms: 0,
+      verifiedPatch: false,
+    };
+  }
+
+  const myIdx = g.players.indexOf(ps.playerId);
+  const myInput = myIdx >= 0 ? opts0.players?.[myIdx] : opts0.players?.[0];
+  let myInputTotalLayers = 0;
+  for (const b of Object.values(myInput?.bonds || {})) {
+    myInputTotalLayers += Number(b?.layers) || 0;
+  }
+  const verifiedPatch = myInputTotalLayers === post.totalLayers
+    && (myInput?.contentInfo?.funds ?? null) === post.funds;
+
+  const now = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
+  const t0 = now();
+  let lastBattle = null;
+  const outcomes = [];
+  const factory = () => {
+    lastBattle = m.newBattle(opts0, { preview: true });
+    return lastBattle;
+  };
+  const run = new RehearsalRun([factory], ps.playerId, job.cap, { order: 'boss', outcomes });
+  run.run();
+  const ms = now() - t0;
+
+  const keys = outcomeKeys(outcomes[0], ps.playerId);
+  const res = lastBattle?.result?.() || null;
+  const totalBossDamage = Math.round(
+    Object.values(res?.perPlayer || {}).reduce((s, pp) => s + (Number(pp?.bossDamage) || 0), 0),
+  );
+  const killed = Number.isFinite(keys?.time);
+  return {
+    ok: true,
+    cannotBuild: false,
+    killed,
+    killTime: killed ? Number(keys.time.toFixed(3)) : Infinity,
+    ownBossDamage: Math.round(keys?.boss ?? 0),
+    totalBossDamage,
+    poolMax: opts0.boss?.poolMax ?? null,
+    leaks: keys?.leaks ?? 0,
+    activeLayers: post.activeLayers,
+    totalLayers: post.totalLayers,
+    funds: post.funds,
+    ticks: run.totalTicks,
+    ms: Number(ms.toFixed(2)),
+    verifiedPatch,
+  };
 }
 
 function ownedChessMemoSig(ps) {
@@ -930,13 +1159,14 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
 
   const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
   const round = m?.round ?? null;
+  const seat = ps?.seat ?? null;
   // Amendment v2.5 Part A: validate requested board before lookup or construction; never cache failures.
-  if (placed.length > ps.deployCap) return cannotBuildResult('over_deploy_cap', round);
+  if (placed.length > ps.deployCap) return cannotBuildResult('over_deploy_cap', { round, seat });
   const seenUids = new Set();
   for (const [, p] of placed) {
-    if (seenUids.has(p.uid)) return cannotBuildResult('duplicate_uid', round);
+    if (seenUids.has(p.uid)) return cannotBuildResult('duplicate_uid', { round, seat, pieceUid: p.uid, pieceId: p.id });
     seenUids.add(p.uid);
-    if (!parseDir(p.dir || 'RIGHT')) return cannotBuildResult('bad_dir', round);
+    if (!parseDir(p.dir || 'RIGHT')) return cannotBuildResult('bad_dir', { round, seat, pieceUid: p.uid, pieceId: p.id });
   }
 
   const gained = ps.round?.gainedChess ?? 0;
@@ -973,10 +1203,10 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
     // Validate every requested piece exists on the seat and is legal on its target tile.
     for (const [k, p] of placed) {
       const copyPiece = ownedByUid.get(p.uid);
-      if (!copyPiece) return cannotBuildResult('missing_uid', round);
+      if (!copyPiece) return cannotBuildResult('missing_uid', { round, seat, pieceUid: p.uid, pieceId: p.id });
       const [r, c] = parseKey(k);
       if (!inField(r, c) || !sps._legal(copyPiece, r, c)) {
-        return cannotBuildResult('illegal_tile', round);
+        return cannotBuildResult('illegal_tile', { round, seat, pieceUid: p.uid, pieceId: p.id });
       }
     }
 
@@ -1028,13 +1258,13 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
     // Mandatory post-build check: copy's board must match requested board (uids, tiles, facings).
     const builtChessCount = [...sps.board.values()].filter((q) => q?.kind === 'chess').length;
     if (builtChessCount !== placed.length) {
-      return cannotBuildResult('board_mismatch_count', round);
+      return cannotBuildResult('board_mismatch_count', { round, seat });
     }
     for (const [k, p] of placed) {
       const live = sps.board.get(k);
       const wantDir = parseDir(p.dir || 'RIGHT');
       if (!live || live.kind !== 'chess' || live.uid !== p.uid || (live.dir || 'RIGHT') !== wantDir) {
-        return cannotBuildResult('board_mismatch', round);
+        return cannotBuildResult('board_mismatch', { round, seat, pieceUid: p.uid, pieceId: p.id });
       }
     }
 
@@ -1060,7 +1290,7 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
     const totalLayers = Object.values(layers).reduce((acc, n) => acc + (Number(n) || 0), 0);
     post = { ok: true, cannotBuild: false, layers, bonds, activeLayers, totalLayers, funds: Number(sps.funds) || 0 };
   } catch {
-    return cannotBuildResult('exception', round);
+    return cannotBuildResult('exception', { round, seat });
   }
   memo.posts.set(key, post);
   return post;
@@ -1227,41 +1457,6 @@ export function prtsLineupBattleOpts(m, ps, ids) {
  * rehearsal (sweeps, tests, the server) never takes that path. (fork, row 6p2) A count-based prep whose buys were tested
  * in rehearsal (botPrtsProbe.js) rehearses that many candidates fewer (prtsRehearsalBudget).
  */
-function ensureUv35Log(ps, round) {
-  if (!ps._prtsLastPrepLog || ps._prtsLastPrepLog.round !== round) {
-    Object.defineProperty(ps, '_prtsLastPrepLog', {
-      value: {
-        round,
-        moves: [],
-        bossChecks: [],
-        uv35Checks: [],
-        planMismatches: [],
-        generatorStats: [],
-        chosenPlan: null,
-        chosenO: null,
-        g0O: null,
-        elapsedMs: 0,
-      },
-      enumerable: false,
-      writable: true,
-      configurable: true,
-    });
-  } else if (!Array.isArray(ps._prtsLastPrepLog.uv35Checks)) {
-    ps._prtsLastPrepLog.uv35Checks = [];
-  }
-  return ps._prtsLastPrepLog;
-}
-
-function boardMapFromPlan(pieces, plan) {
-  const byUid = new Map(pieces.map((p) => [p.uid, p]));
-  const board = new Map();
-  for (const [uid, key] of plan.entries()) {
-    const p = byUid.get(uid);
-    if (p) board.set(key, { ...p, dir: plan.dirOf(uid) });
-  }
-  return board;
-}
-
 function currentBoardLayoutPlan(ps) {
   const plan = new LayoutPlan();
   for (const [key, p] of ps.board?.entries() || []) {
@@ -1272,87 +1467,11 @@ function currentBoardLayoutPlan(ps) {
   return plan;
 }
 
-/**
- * UV36 (Yuri 2026-12-26, "More stacks is better in my opinion"):
- * Once rehearsal shows the boss dies, a board or fielded-set change MUST NOT lower exact `O`;
- * kill time only breaks ties between candidates with equal `O`.
- * A change lowering `O` is allowed only when the boss does not die without it.
- */
-function pickUv35BossPlan(m, ps, rehChosen, plans, outcomes, { logResult = true } = {}) {
-  if (!Array.isArray(plans) || !plans.length || !Array.isArray(outcomes)) return null;
-
-  const isBetterUv36 = (cand, best) => {
-    if (!best) return true;
-    if (cand.kills !== best.kills) return cand.kills;
-    if (cand.kills) {
-      if (cand.o !== best.o) return cand.o > best.o;
-      if (cand.time !== best.time) return cand.time < best.time;
-      return cand.boss > best.boss;
-    }
-    if (cand.boss !== best.boss) return cand.boss > best.boss;
-    return cand.o > best.o;
-  };
-
-  let bestSame = null;
-  let bestAlt = null;
-  let bestOverall = null;
-
-  for (let i = 0; i < plans.length; i++) {
-    const keys = outcomeKeys(outcomes[i], ps.playerId);
-    if (!keys) continue;
-    const board = boardMapFromPlan(rehChosen, plans[i]);
-    const o = evalPrtsPrepEndExact(m, ps, board)?.activeLayers ?? 0;
-    const entry = {
-      index: i,
-      plan: plans[i],
-      board,
-      o,
-      kills: Number.isFinite(keys.time),
-      time: keys.time,
-      boss: keys.boss,
-      sameSet: plans[i].samePieceSet !== false,
-    };
-    if (isBetterUv36(entry, bestOverall)) bestOverall = entry;
-    if (entry.sameSet) {
-      if (isBetterUv36(entry, bestSame)) bestSame = entry;
-    } else if (isBetterUv36(entry, bestAlt)) {
-      bestAlt = entry;
-    }
-  }
-
-  if (!bestOverall) return null;
-  const picked = bestOverall;
-  const switched = bestSame != null && picked.index !== bestSame.index && !picked.sameSet;
-
-  if (logResult && (bestAlt != null || bestSame != null)) {
-    const base = bestSame || picked;
-    const alt = bestAlt;
-    const log = ensureUv35Log(ps, m.round);
-    log.uv35Checks.push({
-      kind: 'uv36_arrange',
-      curTime: base.time,
-      altTime: alt ? alt.time : null,
-      curO: base.o,
-      altO: alt ? alt.o : null,
-      oBefore: base.o,
-      oAfter: picked.o,
-      switched,
-      searchIds: [...base.board.values()].map((p) => p.id),
-      altIds: alt ? [...alt.board.values()].map((p) => p.id) : [],
-    });
-  }
-
-  return { index: picked.index, plan: picked.plan };
-}
-
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
-  const { uv35 = false, ...restOpts } = opts;
+  const restOpts = { ...opts };
   const charged = prtsProbeCharge(m, ps);
   if (charged > 0) restOpts.candidateLimit = Math.min(restOpts.candidateLimit ?? m.botRehearsal, prtsRehearsalBudget(m, ps));
   let limits = prtsRehearsalLimits(m, ps);
-  if (uv35 && !Array.isArray(limits.outcomes)) {
-    limits = { ...limits, outcomes: [] };
-  }
   // (fork, the theater's layout record) while a trace runs, the run on this thread writes each candidate's outcome into
   // `limits.record` (server/sim/rehearsal.js RehearsalRun `record`), read back by prtsLayoutRecord. Not enumerable: it
   // never crosses a b.rehearsal frame or a pool's postMessage (JSON and structured clones skip it), and nothing that
@@ -1363,30 +1482,7 @@ function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
   }
   const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...restOpts, limits });
   if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
-  if (uv35 && job && Array.isArray(limits.outcomes)) {
-    let fallbackBest = job.best;
-    let logged = false;
-    let cachedPick = null;
-    Object.defineProperty(job, 'best', {
-      configurable: true,
-      enumerable: true,
-      get() {
-        const list = Array.isArray(job.outcomes) ? job.outcomes : limits.outcomes;
-        if (!list.some(Boolean)) return fallbackBest;
-        if (!cachedPick || !logged) {
-          const picked = pickUv35BossPlan(m, ps, chosen, job.plans || plans, list, { logResult: !logged });
-          if (picked) {
-            cachedPick = picked.plan;
-            logged = true;
-          }
-        }
-        return cachedPick || fallbackBest;
-      },
-      set(v) {
-        fallbackBest = v;
-      },
-    });
-  } else if (job && Array.isArray(limits.outcomes)) {
+  if (job && Array.isArray(limits.outcomes)) {
     prtsPrepareTwoPicks(m, ps, job, limits);
   }
   return job;
@@ -4592,19 +4688,9 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         pooled,
         candidateLimit: candidatePlans.length,
         maxCandidates: Math.min(16, candidatePlans.length),
-        uv35: useSearchSet,
       });
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
-    }
-    if (useSearchSet) {
-      const maxCandidates = Math.max(FIXED_REHEARSAL_SLOTS, prtsRehearsalBudget(m));
-      const job = runSteps(prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, { maxCandidates, uv35: true }));
-      if (job) {
-        job.run();
-        yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, job.best || candidatePlans[0]);
-        return null;
-      }
     }
     const best = prtsRehearse(m, ps, rehChosen, candidatePlans);
     yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, best);
