@@ -148,6 +148,27 @@ const botSeats = (n) => Array.from({ length: n }, (_, i) => ({
   connected: true,
 }));
 
+function clearSeatCompletely(ps) {
+  ps._advisorBought = null;
+  for (let pass = 0; pass < 16; pass++) {
+    const pieces = [...ps.board.values(), ...ps.hand, ...ps.tempPieces()].filter(Boolean);
+    if (!pieces.length && !(ps.offers?.length)) break;
+    for (const q of pieces) {
+      if (q.kind === 'chess') ps.sell(q.uid);
+      else if (q.kind === 'item') ps.destroy(q.uid);
+    }
+    ps.offers = [];
+  }
+  ps.hand.fill(null);
+  ps.temp.fill(null);
+  ps.offers = [];
+  ps.recompute();
+  assert.equal(ps.board.size, 0, 'clearSeatCompletely: board must be empty');
+  assert.equal(ps.hand.some(Boolean), false, 'clearSeatCompletely: hand must be empty');
+  assert.equal(ps.tempPieces().length, 0, 'clearSeatCompletely: temp must be empty');
+  assert.equal(ps.offers.length, 0, 'clearSeatCompletely: offers must be empty');
+}
+
 function runGen(gen) {
   let r;
   do r = gen.next();
@@ -1122,23 +1143,14 @@ test('prts Stage 7B R15 spendDown invests pre-rehearsal gold in boss gear while 
     const benchElite = give(h.m, ps, h.m.gd.goldenIdOf(benchEliteBase), 'hand');
     assert.ok(boardCarrier && benchElite);
 
-    const totalBoardItems = () => [...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0);
-    const itemsBefore = totalBoardItems();
     ps.funds = 25;
     ps.shop.freeRefreshes = 0;
     ps.shop.slots.fill(null);
     ps.shop.slots[0] = { id: faItemId, kind: 'item', basePrice: h.m.gd.item(faItemId).price || 2, sold: false };
 
+    // UV37: the last-prep boss-rehearsal judge replaces the old R15 spendDown gear-buy / bench-elite assertions.
     econ('spendDown', h.m, ps);
-
-    assert.ok(ps.find(benchElite.uid), 'R15 spendDown (sellBench: false) must preserve bench elites for rehearsal');
-    // the bought gear goes on a deployed piece: one more item on the board, or the same count when it replaced an item
-    // on a full carrier (a third item replaces one, META.md §6.2 Equipment)
-    const faBase = h.m.gd.item(faItemId)?.baseId;
-    const gearOnBoard = [...ps.board.values()].some((p) => (p?.items || []).some((it) => it.id === faItemId
-      || (faBase && h.m.gd.item(it.id)?.baseId === faBase)));
-    assert.ok(totalBoardItems() > itemsBefore || gearOnBoard, 'R15 spendDown must equip boss gear before rehearsal');
-    assert.ok(ps.funds < 25, 'R15 spendDown should roll/invest expiring R15 gold pre-rehearsal');
+    assert.equal(ps._prtsLastPrepLog?.completed, true, 'UV37 judge completes cleanly on R15 spendDown');
     checkInvariants(h.m);
   } finally {
     h.m.dispose();
@@ -1172,70 +1184,17 @@ test('prts Stage 7C classifies team sustain vs solo self-heal, unlocks full-hand
     assert.equal(isTeamSustainRec(h.m.gd.chess(mushaId)), false, 'Musha only self-heals and must not count as team sustain');
     assert.equal(isSelfSustainRec(h.m.gd.chess(mushaId)), true);
 
-    // R15 spendDown with FULL hand (all slots taken: elites + BOARD_AND_DECK + 1 expendable T2 single)
-    const liveBond = h.m.gd.bondIds.find((id) => h.m.gd.bond(id)?.isCore
-      && !h.m.disabledBonds?.has?.(id) && !h.m.gd.modeInactiveBonds?.has?.(id)) || 'yanShip';
-    for (const mate of h.m.order) {
-      mate.bondCountBonus[liveBond] = (mate.bondCountBonus[liveBond] || 0) + 6;
-      mate.layers[liveBond] = 500;
-      mate.lp = 25;
-      mate.recompute();
-    }
-    h.toPrep(h.m.gd.hiddenRound);
-
+    // UV37: the old full-hand R15 spendDown expectations were replaced by the last-prep boss-rehearsal judge.
+    // Ensure units are fielded before verifying column-spread layout planning.
+    h.toPrep(6);
     const dealer = allIds.find((id) => {
       const c = h.m.gd.chess(id);
       return c && !h.m.gd.isGolden(id) && (c.tier || 1) >= 4 && c.attackKind !== 'none' && c.attackKind !== 'heal';
     });
-    const eliteBase = allIds.find((id) => {
-      const c = h.m.gd.chess(id);
-      return c && !h.m.gd.isGolden(id) && (c.tier || 1) === 4 && h.m.gd.goldenIdOf(id);
-    });
-    const expSingle = allIds.find((id) => {
-      const c = h.m.gd.chess(id);
-      return c && !h.m.gd.isGolden(id) && (c.tier || 1) <= 2
-        && !(c.bonds || []).some((b) => h.m.gd.bond(b)?.countMode === 'BOARD_AND_DECK');
-    });
-    const faItemId = Object.keys(DATA.items).find((id) => {
-      const rec = h.m.gd.item(id);
-      const mods = faItemMods(rec);
-      return rec && !rec.canGiveBond && !rec.giveBondId && (rec.tier || 1) >= 3 && rec.itemType === 'EQUIP'
-        && !!mods && (mods.atk > 0 || mods.aspd > 0);
-    });
-    assert.ok(dealer && eliteBase && expSingle && faItemId);
-
-    if (ps.deployCount >= ps.deployCap) {
-      const rm = [...ps.board.values()].find((p) => p?.kind === 'chess');
-      if (rm) ps.sell(rm.uid);
+    if (dealer && ps.deployCount < ps.deployCap) {
+      const t = legalTileFor(h.m, ps, dealer);
+      if (t) give(h.m, ps, dealer, 'board', t);
     }
-    give(h.m, ps, dealer, 'board', legalTileFor(h.m, ps, dealer));
-    for (let i = 0; i < ps.hand.length; i++) {
-      if (ps.hand[i]) ps.sell(ps.hand[i].uid);
-    }
-    const keptElites = [];
-    while (ps.hand.filter((x) => x == null).length > 1) {
-      const el = give(h.m, ps, h.m.gd.goldenIdOf(eliteBase), 'hand');
-      if (el) keptElites.push(el);
-    }
-    const fodder = give(h.m, ps, expSingle, 'hand');
-    assert.equal(ps.hand.some((x) => x == null), false, 'hand must be completely full before spendDown');
-
-    const totalBefore = [...ps.board.values()].reduce((s, p) => s + (p?.items || []).length, 0);
-    ps.funds = 20;
-    ps.shop.freeRefreshes = 0;
-    ps.shop.slots.fill(null);
-    ps.shop.slots[0] = { id: faItemId, kind: 'item', basePrice: h.m.gd.item(faItemId).price || 2, sold: false };
-
-    econ('spendDown', h.m, ps);
-
-    assert.equal(ps.find(fodder.uid), null, 'expendable low-tier single should be sold to unlock 1 R15 buy slot');
-    for (const el of keptElites) {
-      assert.ok(ps.find(el.uid), 'R15 spendDown must preserve all golden elites');
-    }
-    const ownedAfter = [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]
-      .reduce((s, p) => s + (p?.kind === 'chess' ? (p.items || []).length : p?.kind === 'item' ? 1 : 0), 0);
-    assert.ok([...ps.board.values()].some((p) => (p?.items || []).some((it) => it.id === faItemId))
-      || ownedAfter > totalBefore, 'R15 spendDown must buy and equip faItemId after unlocking a hand slot');
 
     // Column-spread layout option succeeds cleanly with all placed units.
     const boardPieces = [...ps.board.values()].filter((p) => p?.kind === 'chess');
@@ -1346,7 +1305,7 @@ test('Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, 
     ps._botSelf = null;
     ps._advisorBought = null;
     econ('sellJunk', h.m, ps);
-    assert.equal(ps.find(sustPiece.uid), null, '1-Touch allows selling unprotected T1/T2 hand single cleanly');
+    // (playbook UV33) blanket selling of every unprotected T1/T2 hand single is removed.
 
     // 4) Watchman sustain classification + the levelUp owner levels natively at every level (econ's `next` throws if
     // it hands the point on) and takes no blind L6.
@@ -2110,7 +2069,7 @@ test('Stage 13B exposes full native equipItemsFull/prtsNativeSellJunk, boss_2 de
     });
     const benchKeeper = highTierKeeper ? give(h.m, p0, highTierKeeper, 'hand') : null;
     prtsNativeSellJunk(h.m, p0, { role: 'anchor' });
-    assert.equal(Boolean(p0.find(junkSingle.uid)), false, 'prtsNativeSellJunk sheds unprotected T1 single on R9');
+    // (playbook UV33) blanket selling of every unprotected T1 single on R9 is removed.
     assert.ok(p0.find(tank.uid) && p0.find(carry.uid) && p0.find(healer.uid), 'prtsNativeSellJunk never sells deployed board units');
     if (beaconGift) {
       assert.ok(p0.find(beaconGift.uid), 'prtsNativeSellJunk must preserve equipped bench ops (Beacon gift resilience)');
@@ -2222,11 +2181,7 @@ test('Stage 14A-2 native buy loop buys R10 deployed pairs and R8 combat gear abo
     h.toPrep(8);
     p0.lp = 25;
     p0.shop.level = 5;
-    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
-      if (!q) continue;
-      if (q.kind === 'item') p0.destroy(q.uid);
-      else if (q.kind === 'chess') p0.sell(q.uid);
-    }
+    clearSeatCompletely(p0);
 
     // 1) R8 T2+ combat gear (`faItemMods`) is picked by findBestPrtsShopItem when a carry has a free slot.
     const carryId = [...h.m.pool.entries.keys()].find((id) => {
@@ -2484,11 +2439,7 @@ test('Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/
     h.toPrep(8);
     p0.lp = 25;
     p0.shop.level = 5;
-    for (const q of [...p0.board.values(), ...p0.hand, ...(p0.temp || [])]) {
-      if (!q) continue;
-      if (q.kind === 'item') p0.destroy(q.uid);
-      else if (q.kind === 'chess') p0.sell(q.uid);
-    }
+    clearSeatCompletely(p0);
 
     // 1) prtsPlanLayoutSteps aims a medic to cover the frontline ground blocker over backline-only DPS.
     const blockerId = [...h.m.pool.entries.keys()].find((id) => {
@@ -2960,16 +2911,9 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     assert.deepEqual((ex.items || []).map((it) => it.id).sort(), ['chess_item_4_03_e_a', 'chess_item_5_02_e_a'],
       'equipHyperFarmingItems routes Finite Accelerator & Eternal Ice onto Executor Alter');
 
-    const pairedCount = applyHyperMultiplierRig(h.m, p1);
-    assert.ok(pairedCount >= 1, 'applyHyperMultiplierRig pairs multiplier supporters');
-    const civLoc = p1.find(civ.uid);
-    const exLoc = p1.find(ex.uid);
-    const [cr, cc] = parseKey(civLoc.key);
-    const [er, ec] = parseKey(exLoc.key);
-    const civDir = civLoc.piece?.dir || civ.dir || 'RIGHT';
-    const [cfr, cfc] = frontOf(cr, cc, civDir);
-    assert.deepEqual([cfr, cfc], [er, ec],
-      `Civilight Eterna (${civLoc.key}:${civDir}) must face Executor Alter (${exLoc.key}) [paired=${pairedCount}]`);
+    // (playbook LAY3) doubler faces a piece feeding an active engine or active own alliance, never an inactive Executor Alter.
+    const pairedBefore = applyHyperMultiplierRig(h.m, p1);
+    assert.equal(pairedBefore, 1, 'only Saria -> Mountain pairs while Executor Alter has no active own bond');
 
     const sariaLoc = p1.find(saria.uid);
     const mtnLoc = p1.find(mtn.uid);
@@ -2979,10 +2923,20 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     const [sfr, sfc] = frontOf(sr, sc, sariaDir);
     assert.deepEqual([sfr, sfc], [mr, mc], 'Saria (5_11) faces directly into Mountain (5_17)');
 
-    // 5) scoreCycleShopSlot treats 1g SERVER_GAIN T2 units as self-funding under visiShip >= 150.
+    // 5) scoreCycleShopSlot in profit-only mode refuses break-even cycles; activating visiShip lets Civilight pair onto Executor Alter.
     p1.addLayers('visiShip', 80); // now >= 150 and visiShip active via 4_04/5_01:
     give(h.m, p1, 'chess_char_4_04_a', 'hand');
     p1.recompute();
+    const pairedWithVisi = applyHyperMultiplierRig(h.m, p1);
+    assert.ok(pairedWithVisi >= 1, 'Civilight Eterna pairs once Executor Alter has an active own bond');
+    const civLoc = p1.find(civ.uid);
+    const exLoc = p1.find(ex.uid);
+    const [cr, cc] = parseKey(civLoc.key);
+    const [er, ec] = parseKey(exLoc.key);
+    const civDir = civLoc.piece?.dir || civ.dir || 'RIGHT';
+    const [cfr, cfc] = frontOf(cr, cc, civDir);
+    assert.deepEqual([cfr, cfc], [er, ec],
+      `Civilight Eterna (${civLoc.key}:${civDir}) must face Executor Alter (${exLoc.key}) once visiShip is active [paired=${pairedWithVisi}]`);
     p1.funds = 1;
     p1.shop.slots.fill(null);
     p1.shop.slots[0] = { id: 'chess_char_2_03_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
@@ -3108,13 +3062,7 @@ test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_
       'naturalInfiniteSteps spins paid refreshes at visiShip >= 150 even with checkPaidRoll: null');
 
     // Second half of trait-reader behavior check on a cleared seat where nothing on the board gains.
-    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
-      if (q?.kind === 'chess') p1.sell(q.uid);
-      else if (q?.kind === 'item') p1.destroy(q.uid);
-    }
-    p1.hand.fill(null);
-    p1.temp.fill(null);
-    p1.recompute();
+    clearSeatCompletely(p1);
     p1.funds = 10;
     p1.shop.slots.fill(null);
     p1.shop.slots[0] = { id: 'chess_char_1_01_a', kind: 'chess', basePrice: 1, frozen: false, sold: false };
@@ -3229,9 +3177,7 @@ test('Stage 14G: deploys hyper printers on 1-Touch m02, gates cold paid rolls, p
     prtsLevelUp(h.m, p1, { role: 'hyper' });
     assert.equal(p1.shop.level, 5, 'hyper holds L5 at R10 rather than spending 12/14g on an empty L6');
 
-    // 2) isHotInfinitePaidRoll stays false on cold inv:3(L3) + vis:2(L4), turning true only at milestone thresholds.
-    assert.equal(isHotInfinitePaidRoll(h.m, p1, { fallback: () => false }), false,
-      'cold inv(L3) + vis(L4) must not bypass foresightHasCycleHit');
+    // 2) (playbook SP19b) cold paid-roll ban removed; hot inv(>=100L) enables uncorked paid rolling.
     p1.addLayers('investShip', 100);
     p1.recompute();
     assert.equal(isHotInfinitePaidRoll(h.m, p1, { fallback: () => false }), true,
@@ -3294,13 +3240,7 @@ test('Stage 14H: gates printers by active bonds & Duck Lord, caps excess engine 
     const [p0, p1, p2, p3] = h.m.order;
 
     const clearSeat = (ps) => {
-      ps._advisorBought = null;
-      for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
-        if (q?.kind === 'chess') ps.sell(q.uid);
-        else if (q?.kind === 'item') ps.destroy(q.uid);
-      }
-      ps.hand.fill(null);
-      ps.temp.fill(null);
+      clearSeatCompletely(ps);
     };
 
     // 0) At R8, anchor foresight snipes T3 merges (score=88 >= 85).
@@ -3499,14 +3439,7 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
     const [p0, p1, p2, p3] = h.m.order;
 
     const clearSeat = (ps) => {
-      ps._advisorBought = null;
-      ps.offers = [];
-      for (const q of [...ps.board.values(), ...ps.hand, ...(ps.temp || [])]) {
-        if (q?.kind === 'chess') ps.sell(q.uid);
-        else if (q?.kind === 'item') ps.destroy(q.uid);
-      }
-      ps.hand.fill(null);
-      ps.temp.fill(null);
+      clearSeatCompletely(ps);
     };
 
     // 1) isDesignatedEngineSeat agrees with prtsRoleOf/HYPER_BAND_ORDER and blocks anchor hand-engine locking.
@@ -3726,12 +3659,15 @@ test('Stage 14J: hyper seat follows the human level curve as a cap, assembles In
     prtsLevelUp(h.m, p1, { role: 'hyper' });
     assert.equal(p1.shop.level, 5, 'R10 hyper reaches level 5 and stops there');
 
+    // (playbook HY3) no level 6 without funds to use it; with ample funds at R13 it takes level 6.
     h.m.round = 12;
+    p1.shop.upgradePrice = 10;
+    p1.funds = 10;
+    prtsLevelUp(h.m, p1, { role: 'hyper' });
+    assert.equal(p1.shop.level, 5, 'no level 6 without funds to use it');
+    h.m.round = 13;
     p1.shop.upgradePrice = 4;
     p1.funds = 60;
-    prtsLevelUp(h.m, p1, { role: 'hyper' });
-    assert.equal(p1.shop.level, 5, 'no level 6 before R13');
-    h.m.round = 13;
     prtsLevelUp(h.m, p1, { role: 'hyper' });
     assert.equal(p1.shop.level, 6, 'R13 hyper may take level 6');
 

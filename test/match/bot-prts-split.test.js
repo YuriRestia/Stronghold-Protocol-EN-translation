@@ -623,12 +623,13 @@ test('PRTS cut fix: a Projection the priority pass leaves never goes to an elite
   } finally { h.m.dispose(); }
 });
 
-test('PRTS cut fix: the bench sale keeps a hand-counted bond member whose sale lowers its active tier', () => {
+test('PRTS cut fix: the bench sale sells a hand-counted bond member at 0 stacks with no stack source (UV33b)', () => {
   const { h, m, ps } = soloSeat();
   try {
     clearSeat(ps);
     // round 7 (before the singles sale of round 9), shop level 5 (tier 3 is below the keep tier), LP below the engine
-    // bridge lock
+    // bridge lock. Neither benched Visionary member (3_03 Swire, 3_14 Pramanix) nor the 8 fielded T5s generate Foresight
+    // stacks (0 stacks/round).
     m.round = 7;
     ps.shop.level = 5;
     ps.lp = 10;
@@ -644,8 +645,8 @@ test('PRTS cut fix: the bench sale keeps a hand-counted bond member whose sale l
 
     prtsNativeSellJunk(m, ps, { role: 'anchor' });
 
-    assert.ok(visi.every((p) => ps.find(p.uid)), 'both members kept: selling either lowers the active tier');
-    assert.ok(ps.bonds.visiShip?.active, 'Visionary stays active');
+    assert.ok(visi.some((p) => !ps.find(p.uid)), 'UV33b: 0-stack Visionary with no stack source may be sold');
+    assert.equal(Boolean(ps.bonds.visiShip?.active), false, 'Visionary drops once its unstacked fodder is sold');
   } finally { h.m.dispose(); }
 });
 
