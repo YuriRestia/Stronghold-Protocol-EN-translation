@@ -885,7 +885,27 @@ export function prepEndEquivKey(gd, ps, board, placed) {
   return parts.join('#');
 }
 
-function cannotBuildResult(reason) {
+const PREP_END_BUILD_FAILURE_SAMPLE_CAP = 20;
+let prepEndBuildFailureCount = 0;
+const prepEndBuildFailureSamples = [];
+
+export function resetPrtsPrepEndBuildDiag() {
+  prepEndBuildFailureCount = 0;
+  prepEndBuildFailureSamples.length = 0;
+}
+
+export function getPrtsPrepEndBuildDiag() {
+  return {
+    count: prepEndBuildFailureCount,
+    samples: prepEndBuildFailureSamples.slice(),
+  };
+}
+
+function cannotBuildResult(reason, round = null) {
+  prepEndBuildFailureCount++;
+  if (prepEndBuildFailureSamples.length < PREP_END_BUILD_FAILURE_SAMPLE_CAP) {
+    prepEndBuildFailureSamples.push({ round, reason });
+  }
   return Object.freeze({ ok: false, cannotBuild: true, reason });
 }
 
@@ -909,13 +929,14 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
   if (!allowBoss && !m.wave) return null;
 
   const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
+  const round = m?.round ?? null;
   // Amendment v2.5 Part A: validate requested board before lookup or construction; never cache failures.
-  if (placed.length > ps.deployCap) return cannotBuildResult('over_deploy_cap');
+  if (placed.length > ps.deployCap) return cannotBuildResult('over_deploy_cap', round);
   const seenUids = new Set();
   for (const [, p] of placed) {
-    if (seenUids.has(p.uid)) return cannotBuildResult('duplicate_uid');
+    if (seenUids.has(p.uid)) return cannotBuildResult('duplicate_uid', round);
     seenUids.add(p.uid);
-    if (!parseDir(p.dir || 'RIGHT')) return cannotBuildResult('bad_dir');
+    if (!parseDir(p.dir || 'RIGHT')) return cannotBuildResult('bad_dir', round);
   }
 
   const gained = ps.round?.gainedChess ?? 0;
@@ -952,10 +973,10 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
     // Validate every requested piece exists on the seat and is legal on its target tile.
     for (const [k, p] of placed) {
       const copyPiece = ownedByUid.get(p.uid);
-      if (!copyPiece) return cannotBuildResult('missing_uid');
+      if (!copyPiece) return cannotBuildResult('missing_uid', round);
       const [r, c] = parseKey(k);
       if (!inField(r, c) || !sps._legal(copyPiece, r, c)) {
-        return cannotBuildResult('illegal_tile');
+        return cannotBuildResult('illegal_tile', round);
       }
     }
 
@@ -1007,13 +1028,13 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
     // Mandatory post-build check: copy's board must match requested board (uids, tiles, facings).
     const builtChessCount = [...sps.board.values()].filter((q) => q?.kind === 'chess').length;
     if (builtChessCount !== placed.length) {
-      return cannotBuildResult('board_mismatch_count');
+      return cannotBuildResult('board_mismatch_count', round);
     }
     for (const [k, p] of placed) {
       const live = sps.board.get(k);
       const wantDir = parseDir(p.dir || 'RIGHT');
       if (!live || live.kind !== 'chess' || live.uid !== p.uid || (live.dir || 'RIGHT') !== wantDir) {
-        return cannotBuildResult('board_mismatch');
+        return cannotBuildResult('board_mismatch', round);
       }
     }
 
@@ -1039,7 +1060,7 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
     const totalLayers = Object.values(layers).reduce((acc, n) => acc + (Number(n) || 0), 0);
     post = { ok: true, cannotBuild: false, layers, bonds, activeLayers, totalLayers, funds: Number(sps.funds) || 0 };
   } catch {
-    return cannotBuildResult('exception');
+    return cannotBuildResult('exception', round);
   }
   memo.posts.set(key, post);
   return post;

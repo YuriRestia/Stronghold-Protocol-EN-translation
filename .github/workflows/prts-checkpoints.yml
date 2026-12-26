@@ -62,10 +62,17 @@ jobs:
           path: /tmp/ckpt-${{ matrix.id }}.json
           if-no-files-found: warn
 
-  prts-slow-tests:
-    name: prts slow & parity tests
+  human-r15:
+    name: human R15 ${{ matrix.id }} (r40)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        id:
+          - '5601840b-r15'
+          - '85cc8284-r15'
+          - '0abc7250-r15'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
@@ -74,21 +81,45 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-      - name: Run Part B parity, last-prep, and 4 slow PRTS test files
-        shell: bash
-        run: |
-          set -o pipefail
-          node --test --test-concurrency=2 \
-            test/match/bot-prts-prep-end-parity.test.js \
-            test/match/bot-prts-last-prep.test.js \
-            test/match/bot-prts.test.js \
-            test/match/bot-prts-split.test.js \
-            test/match/bot-prts-layout.test.js \
-            test/match/bot-prts-second-alliance.test.js 2>&1 | tee /tmp/prts-slow-tests.log
-      - name: Upload slow PRTS tests log
+      - name: Run human R15 replay and boss rehearsal ${{ matrix.id }}
+        run: node tools/tmp-prts-checkpoints/replay-checkpoint.mjs --id ${{ matrix.id }} --human-r15 --rehearsal 40 --out /tmp/human-${{ matrix.id }}.json
+      - name: Upload human R15 report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: prts-slow-tests
-          path: /tmp/prts-slow-tests.log
+          name: human-${{ matrix.id }}
+          path: /tmp/human-${{ matrix.id }}.json
+          if-no-files-found: warn
+
+  prts-slow-tests:
+    name: prts slow & parity (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            files: test/match/bot-prts.test.js
+          - shard: suite
+            files: test/match/bot-prts-prep-end-parity.test.js test/match/bot-prts-last-prep.test.js test/match/bot-prts-split.test.js test/match/bot-prts-layout.test.js test/match/bot-prts-second-alliance.test.js
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run shard ${{ matrix.shard }}
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=2 ${{ matrix.files }} 2>&1 | tee /tmp/prts-slow-${{ matrix.shard }}.log
+      - name: Upload slow PRTS shard log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prts-slow-${{ matrix.shard }}
+          path: /tmp/prts-slow-${{ matrix.shard }}.log
           if-no-files-found: warn

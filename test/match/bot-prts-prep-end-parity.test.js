@@ -2,7 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { evalPrtsPrepEndExact, prepEndEquivKey } from '../../server/match/botPrtsPlacement.js';
+import {
+  evalPrtsPrepEndExact,
+  getPrtsPrepEndBuildDiag,
+  prepEndEquivKey,
+  resetPrtsPrepEndBuildDiag,
+} from '../../server/match/botPrtsPlacement.js';
 import { legalTiles, placeClass, tileKey } from '../../server/match/board.js';
 import { createRng } from '../../server/sim/rng.js';
 import { buildNormalWave } from '../../server/match/waves.js';
@@ -300,6 +305,8 @@ test('v2.5 Part B(4): impossible trials return cannotBuild and never pollute the
     return origBotFor(p);
   };
 
+  resetPrtsPrepEndBuildDiag();
+
   // 1) Illegal tile for Saria.
   const illegalBoard = new Map([[tileKey(illegalTile[0], illegalTile[1]), { ...saria, dir: 'RIGHT' }]]);
   const rIllegal = evalPrtsPrepEndExact(m, p0, illegalBoard);
@@ -321,6 +328,14 @@ test('v2.5 Part B(4): impossible trials return cannotBuild and never pollute the
   }
   const rOver = evalPrtsPrepEndExact(m, p0, overBoard);
   assert.equal(rOver.cannotBuild, true, 'over deployCap must return cannotBuild');
+
+  const buildDiag = getPrtsPrepEndBuildDiag();
+  assert.equal(buildDiag.count, 3, 'global build-failure counter must catch all 3 impossible trials');
+  assert.deepEqual(
+    buildDiag.samples.map((s) => s.reason),
+    ['illegal_tile', 'missing_uid', 'over_deploy_cap'],
+    'global build-failure samples must record exact reasons',
+  );
 
   // Memo must not have cached any failure: evaluating a valid board afterwards must run botFor fresh.
   const callsBeforeValid = botForCalls;
