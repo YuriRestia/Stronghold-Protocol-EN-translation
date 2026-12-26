@@ -752,10 +752,31 @@ function runCheckpoint(cfg) {
         ));
         if (hasCarrier) looseItemsWithLegalCarrier++;
       }
+      let benchedItemsWithLegalFieldedCarrier = 0;
+      const benchedItemsList = [];
+      for (const bp of tps.hand || []) {
+        if (!bp || bp.kind !== 'chess' || !(bp.items?.length > 0)) continue;
+        for (const it of bp.items) {
+          const iRec = m.gd.item(it.id);
+          if (!iRec) continue;
+          const forbidsDiy = itemForbidsDiy(iRec);
+          const hasCarrier = [...tps.board.values()].some((p) => (
+            p?.kind === 'chess'
+            && !(forbidsDiy && chessIsDiy(m.gd.chess(p.id)))
+            && hasFreeEquipSlot(m, tps, p, iRec)
+          ));
+          if (hasCarrier) {
+            benchedItemsWithLegalFieldedCarrier++;
+            benchedItemsList.push(`${bp.id}:${it.id}`);
+          }
+        }
+      }
       preEndByRound.set(r, {
         funds: tps.funds,
         looseItems: looseItemsArr.map((p) => p.id),
         looseItemsWithLegalCarrier,
+        benchedItemsWithLegalFieldedCarrier,
+        benchedItemsList,
         boardCount: [...tps.board.values()].filter((p) => p?.kind === 'chess').length,
       });
       shadow = evalPrtsPrepEndExact(m, tps, tps.board);
@@ -996,11 +1017,17 @@ function runCheckpoint(cfg) {
     inv1UnspentFunds: lastRoundRow?.invariants?.inv1UnspentFunds ?? null,
     paidRefreshesWithBuyable: lastRoundRow?.invariants?.inv2WindowShop?.paidRefreshesWithBuyable ?? null,
     looseItemsWithLegalCarrier: lastPreEnd?.looseItemsWithLegalCarrier ?? 0,
+    benchedItemsWithLegalFieldedCarrier: lastPreEnd?.benchedItemsWithLegalFieldedCarrier ?? 0,
+    benchedItemsList: lastPreEnd?.benchedItemsList ?? [],
     movesLoweringO,
     movesCount: lastPrepMoves.length,
     chosenPlan: lastPrepLog?.chosenPlan ?? null,
     chosenO: lastPrepLog?.chosenO ?? null,
     g0O: lastPrepLog?.g0O ?? null,
+    g0RawO: lastPrepLog?.g0RawO ?? null,
+    baseOptO: lastPrepLog?.baseOptO ?? null,
+    firstPricedO: lastPrepLog?.firstPricedO ?? null,
+    boardOptStats: lastPrepLog?.boardOptStats ?? null,
     chosenVsG0: (lastPrepLog?.chosenO != null && lastPrepLog?.g0O != null) ? (lastPrepLog.chosenO - lastPrepLog.g0O) : null,
     planMismatchesCount: Array.isArray(lastPrepLog?.planMismatches) ? lastPrepLog.planMismatches.length : 0,
     planMismatches: lastPrepLog?.planMismatches ?? [],

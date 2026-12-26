@@ -767,6 +767,121 @@ function hasPositionalPrepEnd(gd, placed) {
   return false;
 }
 
+const ORDER_SENSITIVE_PREP_END_EFFECTS = new Set([
+  'SERVER_ADD_BOND_ACTIVATED_MOST_LAYER',
+  'SERVER_ADD_ACT_BOND_DIFF_LV_MOST_LAYER',
+]);
+
+const prepEndTraitFlagsMemo = new WeakMap();
+
+function prepEndFlagsOf(gd, chessId) {
+  let byChess = prepEndTraitFlagsMemo.get(gd);
+  if (!byChess) {
+    byChess = new Map();
+    prepEndTraitFlagsMemo.set(gd, byChess);
+  }
+  let flags = byChess.get(chessId);
+  if (flags !== undefined) return flags;
+  const gids = gd.chess(chessId)?.garrisonIds || [];
+  let hasFront = false;
+  let hasBehind = false;
+  let hasSameRow = false;
+  let hasOrderSensitive = false;
+  let hasPrepFin = false;
+  for (const gid of gids) {
+    const g = gd.garrison(gid);
+    if (g?.eventType !== 'SERVER_PREP_FIN') continue;
+    hasPrepFin = true;
+    const ek = g.effectKey;
+    if (ek === 'SERVER_FRONT_SAME_EFFECT_PREP_FIN') {
+      hasFront = true;
+      hasSameRow = true;
+    } else if (ek === 'SERVER_ADD_BOND_POSITION') {
+      if (g.bbStr?.dir === 'behind') hasBehind = true;
+      else hasFront = true;
+    }
+    if (g.bbStr?.add_method === 'same_row' || g.bbStr?.conditionkey === 'character_same_row') {
+      hasSameRow = true;
+    }
+    if (ORDER_SENSITIVE_PREP_END_EFFECTS.has(ek)) {
+      hasOrderSensitive = true;
+    }
+  }
+  flags = { hasFront, hasBehind, hasSameRow, hasOrderSensitive, hasPrepFin };
+  byChess.set(chessId, flags);
+  return flags;
+}
+
+/**
+ * Exact mathematical equivalence key for `onPrepEnd` memoization (zero loss of optimality).
+ * Includes tile/facing information ONLY through the exact invariants read by `SERVER_PREP_FIN`
+ * effects present on the board (or the `same_row` choice ref):
+ *  - Multiset of fielded UIDs and equipped item IDs
+ *  - `frontOf` / `behind` target UIDs for positional copiers/position effects
+ *  - Row counts for `same_row` effects / choice refs
+ *  - `boardOrder` (row asc, col asc) sequence for order-sensitive `SERVER_PREP_FIN` effects
+ */
+function prepEndEquivKey(gd, ps, board, placed) {
+  const itemsSig = (p) => (p.items || []).map((it) => it.id).join('+');
+  const parts = [placed.map(([, p]) => `${p.uid}[${itemsSig(p)}]`).join(',')];
+  if (typeof gd?.chess !== 'function' || typeof gd?.garrison !== 'function') {
+    return placed.map(([k, p]) => `${p.uid}@${k}:${p.dir || 'RIGHT'}[${itemsSig(p)}]`).join(' ');
+  }
+
+  let needSameRow = Array.isArray(ps?.refs) && ps.refs.some((ref) => (
+    ref?.key === 'global_special_choice_prep_finish_same_row_at_least'
+    || String(ref?.key || '').includes('same_row')
+  ));
+  let needOrder = false;
+  const posParts = [];
+  const rowSubjects = [];
+  const prepFinPieces = [];
+
+  for (const [k, p] of placed) {
+    const f = prepEndFlagsOf(gd, p.id);
+    if (f.hasPrepFin) prepFinPieces.push([k, p]);
+    if (f.hasOrderSensitive) needOrder = true;
+    if (f.hasSameRow) {
+      needSameRow = true;
+      rowSubjects.push([k, p]);
+    }
+    if (f.hasFront || f.hasBehind) {
+      const [r, c] = parseKey(k);
+      const dir = p.dir || 'RIGHT';
+      const fUid = f.hasFront ? (board.get(tileKey(...frontOf(r, c, dir, 1)))?.uid ?? '-') : '';
+      const bUid = f.hasBehind ? (board.get(tileKey(...frontOf(r, c, dir, -1)))?.uid ?? '-') : '';
+      posParts.push(`${p.uid}:${fUid}:${bUid}`);
+    }
+  }
+
+  if (posParts.length > 0) parts.push(`P=${posParts.join(';')}`);
+  if (needSameRow) {
+    const rowCounts = new Map();
+    for (const [k] of placed) {
+      const [r] = parseKey(k);
+      rowCounts.set(r, (rowCounts.get(r) || 0) + 1);
+    }
+    const sortedRows = [...rowCounts.values()].sort((a, b) => a - b).join(',');
+    const subjCounts = rowSubjects.map(([k, p]) => {
+      const [r] = parseKey(k);
+      return `${p.uid}:${rowCounts.get(r) || 0}`;
+    }).join(',');
+    parts.push(`R=${sortedRows}|${subjCounts}`);
+  }
+  if (needOrder) {
+    const ordered = prepFinPieces
+      .map(([k, p]) => {
+        const [r, c] = parseKey(k);
+        return { r, c, uid: p.uid };
+      })
+      .sort((a, b) => (a.r - b.r) || (a.c - b.c))
+      .map((e) => e.uid)
+      .join(',');
+    parts.push(`O=${ordered}`);
+  }
+  return parts.join('#');
+}
+
 export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = false } = {}) {
   if (!m || !ps || !board || typeof m.botFor !== 'function') return null;
   if (!allowBoss && !m.wave) return null;
@@ -775,10 +890,7 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
   const base = `${m.round}|${ps.funds}|${gained}|${spent}|${applyRig ? 1 : 0}|${allowBoss ? 1 : 0}|${Object.entries(ps.layers || {}).map(([b, n]) => `${b}:${n}`).join(',')}`;
   const placed = [...board].filter(([, p]) => p && p.kind === 'chess').sort((a, b) => a[1].uid - b[1].uid);
   const gd = gdOf(m, ps);
-  const itemsSig = (p) => (p.items || []).map((it) => it.id).join('+');
-  const key = hasPositionalPrepEnd(gd, placed)
-    ? placed.map(([k, p]) => `${p.uid}@${k}:${p.dir || 'RIGHT'}[${itemsSig(p)}]`).join(' ')
-    : placed.map(([, p]) => `${p.uid}[${itemsSig(p)}]`).join(',');
+  const key = prepEndEquivKey(gd, ps, board, placed);
   let memo = prepEndMemo.get(ps);
   if (!memo || memo.base !== base) {
     memo = { base, posts: new Map() };
@@ -1034,60 +1146,87 @@ function boardMapFromPlan(pieces, plan) {
   return board;
 }
 
+function currentBoardLayoutPlan(ps) {
+  const plan = new LayoutPlan();
+  for (const [key, p] of ps.board?.entries() || []) {
+    if (!p || p.kind !== 'chess') continue;
+    plan.set(p.uid, key);
+    plan.dirs.set(p.uid, p.dir || 'RIGHT');
+  }
+  return plan;
+}
+
+/**
+ * UV36 (Yuri 2026-12-26, "More stacks is better in my opinion"):
+ * Once rehearsal shows the boss dies, a board or fielded-set change MUST NOT lower exact `O`;
+ * kill time only breaks ties between candidates with equal `O`.
+ * A change lowering `O` is allowed only when the boss does not die without it.
+ */
 function pickUv35BossPlan(m, ps, rehChosen, plans, outcomes, { logResult = true } = {}) {
   if (!Array.isArray(plans) || !plans.length || !Array.isArray(outcomes)) return null;
-  let bestSameIdx = -1;
-  let bestSameKeys = null;
-  let bestAltIdx = -1;
-  let bestAltKeys = null;
 
-  const isBetterBoss = (cand, best) => {
+  const isBetterUv36 = (cand, best) => {
     if (!best) return true;
-    if (cand.time !== best.time) return cand.time < best.time;
-    return cand.boss > best.boss;
+    if (cand.kills !== best.kills) return cand.kills;
+    if (cand.kills) {
+      if (cand.o !== best.o) return cand.o > best.o;
+      if (cand.time !== best.time) return cand.time < best.time;
+      return cand.boss > best.boss;
+    }
+    if (cand.boss !== best.boss) return cand.boss > best.boss;
+    return cand.o > best.o;
   };
+
+  let bestSame = null;
+  let bestAlt = null;
+  let bestOverall = null;
 
   for (let i = 0; i < plans.length; i++) {
     const keys = outcomeKeys(outcomes[i], ps.playerId);
     if (!keys) continue;
-    if (plans[i].samePieceSet !== false) {
-      if (isBetterBoss(keys, bestSameKeys)) {
-        bestSameIdx = i;
-        bestSameKeys = keys;
-      }
-    } else if (isBetterBoss(keys, bestAltKeys)) {
-      bestAltIdx = i;
-      bestAltKeys = keys;
+    const board = boardMapFromPlan(rehChosen, plans[i]);
+    const o = evalPrtsPrepEndExact(m, ps, board)?.activeLayers ?? 0;
+    const entry = {
+      index: i,
+      plan: plans[i],
+      board,
+      o,
+      kills: Number.isFinite(keys.time),
+      time: keys.time,
+      boss: keys.boss,
+      sameSet: plans[i].samePieceSet !== false,
+    };
+    if (isBetterUv36(entry, bestOverall)) bestOverall = entry;
+    if (entry.sameSet) {
+      if (isBetterUv36(entry, bestSame)) bestSame = entry;
+    } else if (isBetterUv36(entry, bestAlt)) {
+      bestAlt = entry;
     }
   }
 
-  if (bestSameIdx < 0 && bestAltIdx < 0) return null;
-  if (bestSameIdx < 0) return { index: bestAltIdx, plan: plans[bestAltIdx] };
+  if (!bestOverall) return null;
+  const picked = bestOverall;
+  const switched = bestSame != null && picked.index !== bestSame.index && !picked.sameSet;
 
-  const curTime = bestSameKeys?.time ?? Infinity;
-  const altTime = bestAltKeys?.time ?? Infinity;
-  const switched = bestAltIdx >= 0 && Number.isFinite(altTime) && altTime < curTime;
-
-  if (bestAltIdx >= 0 && logResult) {
-    const sameBoard = boardMapFromPlan(rehChosen, plans[bestSameIdx]);
-    const altBoard = boardMapFromPlan(rehChosen, plans[bestAltIdx]);
-    const curO = evalPrtsPrepEndExact(m, ps, sameBoard)?.activeLayers ?? null;
-    const altO = evalPrtsPrepEndExact(m, ps, altBoard)?.activeLayers ?? null;
+  if (logResult && (bestAlt != null || bestSame != null)) {
+    const base = bestSame || picked;
+    const alt = bestAlt;
     const log = ensureUv35Log(ps, m.round);
     log.uv35Checks.push({
-      kind: 'uv35_arrange',
-      curTime,
-      altTime,
-      curO,
-      altO,
+      kind: 'uv36_arrange',
+      curTime: base.time,
+      altTime: alt ? alt.time : null,
+      curO: base.o,
+      altO: alt ? alt.o : null,
+      oBefore: base.o,
+      oAfter: picked.o,
       switched,
-      searchIds: [...sameBoard.values()].map((p) => p.id),
-      altIds: [...altBoard.values()].map((p) => p.id),
+      searchIds: [...base.board.values()].map((p) => p.id),
+      altIds: alt ? [...alt.board.values()].map((p) => p.id) : [],
     });
   }
 
-  const pickIdx = switched ? bestAltIdx : bestSameIdx;
-  return { index: pickIdx, plan: plans[pickIdx] };
+  return { index: picked.index, plan: picked.plan };
 }
 
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
@@ -4057,6 +4196,9 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const hasChosenSustain = chosen.some((p) => p?.kind === 'chess' && isTeamSustainRec(gd.chess(p.id)));
   const leadInfo = fieldModel(m, ps, true).lead;
   const bodyParams = leadInfo ? { ...LAYOUT_PARAMS, body: FA_BODY_WEIGHT } : LAYOUT_PARAMS;
+  if (useSearchSet) {
+    addPlan(currentBoardLayoutPlan(ps), 'search-board', null, true);
+  }
   const basePlan = yield* prtsPlanLayoutSteps(m, ps, chosen, bodyParams);
   if (basePlan) addPlan(basePlan, 'default');
   if (leadInfo) addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, LAYOUT_PARAMS), 'no-body');

@@ -158,6 +158,10 @@ test('v2.1: competing generators G0-G3 run cleanly, chosenO >= g0O, 0g left, 0 l
     assert.ok(seenGens.has(gid), `expected generator ${gid} in generatorStats`);
   }
   assert.ok(log.chosenO >= log.g0O, `chosenO (${log.chosenO}) must never be below g0O (${log.g0O})`);
+  assert.ok(log.baseOptO != null && log.firstPricedO != null, 'baseOptO and firstPricedO must be logged');
+  assert.ok(log.firstPricedO >= log.baseOptO, `firstPricedO (${log.firstPricedO}) must be >= baseOptO (${log.baseOptO})`);
+  assert.ok(log.g0RawO != null, 'g0RawO telemetry must be logged');
+  assert.ok(log.boardOptStats?.calls > 0 && log.boardOptStats?.totalCandidates > 0, 'boardOptStats must report calls and candidates');
   assert.equal(p0.funds, 0, 'final unspent funds must be 0');
   assert.equal(p0.hand.filter((x) => x?.kind === 'item').length, 0, 'zero loose items may remain at final prep end');
   const lowering = log.moves.filter((mv) => Number.isFinite(mv.oBefore) && Number.isFinite(mv.oAfter) && mv.oAfter < mv.oBefore);
@@ -245,7 +249,7 @@ test('v2.1: atomic sell_and_reequip rotates Commercial Packaging Plan without lo
   assert.ok(carrier.uid === ast.uid || (m.gd.chess(carrier.id)?.bonds || []).includes('skillfulShip'));
 });
 
-test('v2.1 UV34 & UV35: boss-kill checks log kill times and preserve search board unless alternate kills strictly sooner', () => {
+test('v2.2 UV36: boss-kill checks log oBefore/oAfter and refuse O-lowering swaps once boss dies', () => {
   const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
   p0.layers.yanShip = 999;
   p0.layers.arcaneShip = 999;
@@ -262,14 +266,122 @@ test('v2.1 UV34 & UV35: boss-kill checks log kill times and preserve search boar
 
   finishPrtsLastPrepBoardAndItems(m, p0);
   const log = p0._prtsLastPrepLog;
-  assert.ok(log.bossChecks.length >= 1, 'expected >= 1 UV34 boss check');
-  assert.ok(log.bossChecks.every((c) => 'curTime' in c && 'nextTime' in c && typeof c.allowed === 'boolean'));
+  assert.ok(log.bossChecks.length >= 1, 'expected >= 1 UV36 boss check');
+  assert.ok(log.bossChecks.every((c) => (
+    'curTime' in c && 'nextTime' in c && 'oBefore' in c && 'oAfter' in c && typeof c.allowed === 'boolean'
+  )));
+  for (const c of log.bossChecks) {
+    if (Number.isFinite(c.curTime) && c.oAfter < c.oBefore) {
+      assert.equal(c.allowed, false, 'UV36 must refuse any change lowering O once the boss dies');
+    }
+    if (Number.isFinite(c.curTime) && Number.isFinite(c.nextTime) && c.oAfter > c.oBefore) {
+      assert.equal(c.allowed, true, 'UV36 must allow any change raising O while still killing the boss');
+    }
+  }
 
-  // Run UV35 arrange step; check that arrange preserves search piece set or logs uv35_arrange decision.
+  // Run UV36 arrange step; check that arrange preserves or improves O whenever the boss dies.
   const gen = prtsHiddenCoreArrangeSteps(m, p0, { final: true, defer: false });
   drain(gen);
   assert.ok(log.moves.every((mv) => !Number.isFinite(mv.oBefore) || !Number.isFinite(mv.oAfter) || mv.oAfter >= mv.oBefore));
   if (log.uv35Checks.length > 0) {
-    assert.ok(log.uv35Checks.every((c) => 'curTime' in c && 'altTime' in c && 'curO' in c && 'altO' in c && typeof c.switched === 'boolean'));
+    assert.ok(log.uv35Checks.every((c) => (
+      'curTime' in c && 'altTime' in c && 'curO' in c && 'altO' in c && 'oBefore' in c && 'oAfter' in c && typeof c.switched === 'boolean'
+    )));
+    for (const c of log.uv35Checks) {
+      if (Number.isFinite(c.curTime) && c.switched) {
+        assert.ok(c.oAfter >= c.oBefore, `UV36 arrange must not lower O on switch (${c.oBefore} -> ${c.oAfter})`);
+      }
+    }
   }
+});
+
+test('v2.2 Part A & B: board-first optimization rotates Saria to face *Astgenne before first shop decision', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 4 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 145;
+  p0.layers.investShip = 157;
+
+  // Place legally on adjacent tiles: *Astgenne at [12,3]; Saria at [12,4] facing RIGHT (away) -> rotates LEFT!
+  place(m, p0, ASTGENNE_ELITE, [12, 3], 'RIGHT');
+  const saria = place(m, p0, SARIA, [12, 4], 'RIGHT');
+  place(m, p0, GRAIN_BUDS, [12, 5], 'RIGHT');
+  place(m, p0, AROMA, [12, 7], 'RIGHT');
+  place(m, p0, SWIRE_ALTER_ELITE, [12, 8], 'RIGHT');
+  place(m, p0, MOUNTAIN, [11, 3], 'RIGHT');
+  place(m, p0, SILVERASH, [11, 4], 'RIGHT');
+  place(m, p0, FLAMETAIL_ELITE, [11, 5], 'RIGHT');
+
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    null, null, null, null, null,
+  ];
+  p0.funds = 4;
+  p0.round.spent = 9;
+  p0.recompute();
+
+  const rawStartO = evalPrtsPrepEndExact(m, p0, p0.board).activeLayers;
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  const log = p0._prtsLastPrepLog;
+
+  assert.ok(log.baseOptO > rawStartO, `expected board-first rotation to raise O (${rawStartO} -> ${log.baseOptO})`);
+  assert.ok(log.firstPricedO >= log.baseOptO, `firstPricedO (${log.firstPricedO}) must be >= baseOptO (${log.baseOptO})`);
+  assert.ok(log.boardOptStats.calls > 0 && log.boardOptStats.totalCandidates > 0, 'boardOptStats must be populated');
+  assert.equal(p0.find(saria.uid)?.piece?.dir, 'LEFT', 'Saria must be rotated LEFT to face *Astgenne');
+});
+
+test('v2.2 Part D: reclaims items from benched carrier onto legal fielded carrier without lowering O', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 145;
+  p0.layers.investShip = 157;
+
+  placeLegal(m, p0, [
+    ASTGENNE_ELITE, SARIA_ELITE, DUSK_ELITE, GRAIN_BUDS, AROMA, SWIRE_ALTER_ELITE, MOUNTAIN, SILVERASH,
+  ]);
+  const benchedCarrier = give(m, p0, 'chess_char_1_01_a', 'hand');
+  const morph = giveItem(m, p0, DAMAZTI, 'hand');
+  p0.equip(morph.uid, benchedCarrier.uid);
+  p0.recompute();
+
+  finishPrtsLastPrepBoardAndItems(m, p0);
+  const log = p0._prtsLastPrepLog;
+
+  assert.equal(p0.find(benchedCarrier.uid), null, 'benched item carrier must be sold to reclaim its item');
+  const newLoc = p0.find(morph.uid);
+  assert.equal(newLoc?.area, 'equipped', 'reclaimed item must be equipped onto a fielded carrier');
+  const holderOnBoard = [...p0.board.values()].some((p) => p?.kind === 'chess' && (p.items || []).some((it) => it.uid === morph.uid));
+  assert.equal(holderOnBoard, true, 'item holder must be on the board');
+  const lowering = log.moves.filter((mv) => Number.isFinite(mv.oBefore) && Number.isFinite(mv.oAfter) && mv.oAfter < mv.oBefore);
+  assert.equal(lowering.length, 0, `expected 0 moves lowering O, got ${JSON.stringify(lowering)}`);
+});
+
+test('v2.2 Part F: equips fund-granting item before spend-to-zero and finishes in 1 pass with 0g left', () => {
+  const { m, gd, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 145;
+  p0.layers.investShip = 157;
+
+  placeLegal(m, p0, [
+    ASTGENNE_ELITE, SARIA_ELITE, DUSK_ELITE, GRAIN_BUDS, AROMA, SWIRE_ALTER_ELITE, MOUNTAIN, SILVERASH,
+  ]);
+  giveItem(m, p0, 'chess_item_3_12_e_a', 'hand');
+  p0.shop.slots = [
+    { kind: 'chess', id: TEXAS, basePrice: gd.chessPrice(TEXAS), frozen: false, sold: false },
+    { kind: 'chess', id: PROVENCE, basePrice: gd.chessPrice(PROVENCE), frozen: false, sold: false },
+    { kind: 'chess', id: 'chess_char_1_01_a', basePrice: gd.chessPrice('chess_char_1_01_a'), frozen: false, sold: false },
+    null, null, null,
+  ];
+  p0.recompute();
+
+  drain(runPrtsLastPrepSearchSteps(m, p0));
+  finishPrtsLastPrepBoardAndItems(m, p0);
+  const log = p0._prtsLastPrepLog;
+
+  assert.equal(p0.hand.filter((x) => x?.id === 'chess_item_3_12_e_a').length, 0, 'fund-granting item must be equipped/consumed');
+  assert.equal(p0.funds, 0, 'funds granted by item must be spent down to 0');
+  assert.equal(log.planMismatches.length, 0, `expected 0 planMismatches (1 pass), got ${JSON.stringify(log.planMismatches)}`);
+  assert.ok(p0.round.spent >= 1, `expected gained funds to be spent, got spent=${p0.round.spent}`);
 });
