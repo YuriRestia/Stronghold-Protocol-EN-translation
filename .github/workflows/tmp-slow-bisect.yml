@@ -1,0 +1,80 @@
+name: PRTS Slow Test Bisect (tmp)
+
+# Temporary throwaway workflow on feature/tmp-stage-e-r15.
+# Bisects the 14 failing slow PRTS tests across 4 parallel matrix jobs.
+# No test or production code is modified.
+on:
+  push:
+    branches:
+      - feature/tmp-stage-e-r15
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bisect:
+    name: bisect ${{ matrix.job }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: win3-split
+            file: test/match/bot-prts-split.test.js
+            lo: 5ded8079c
+            hi: 60a9a77e9
+            extra: ''
+            tests: '["PRTS cut fix: the bench sale keeps a hand-counted bond member whose sale lowers its active tier"]'
+          - job: win2-a
+            file: test/match/bot-prts.test.js
+            lo: 7dbf30520
+            hi: 5ded8079c
+            extra: ''
+            tests: '["prts Stage 5C keeps _botSelf clean, preserves R15 boss gear funds, liquidates bench elites on R15, and builds R15 boss plans","prts Stage 7A detects Active Originium tiles, buys 1 co-op healer on 0-Touch waves, and avoids infection burn","Stage 8/9B foresightSmartLevelSix jackpot-only L6 gate, watchman sustain, levelUp L5 gate, spare gear, and 0-Touch sustain lock","Stage 9C protectPrtsBenchDiy spares R9-R13 T6 DIY without forcing deploy weight, foresight L6 blocks off-faction DIY greed, and R14 DIY boss-swap deploys on final:false"]'
+          - job: win2-b
+            file: test/match/bot-prts.test.js
+            lo: 7dbf30520
+            hi: 5ded8079c
+            extra: ''
+            tests: '["Stage 13B exposes full native equipItemsFull/prtsNativeSellJunk, boss_2 decoy, m04 Originium carry, and Duck Lord detection","Stage 14A-5 prtsPlanLayoutSteps covers frontline blockers, shop picks T4+/DuckLord T3 gear, and 0-touch DPS-drop arranges cleanly","Stage 14G: deploys hyper printers on 1-Touch m02, gates cold paid rolls, prevents R10 L6 bankruptcy, and caps bridges","Stage 14J: hyper seat follows the human level curve as a cap, assembles Investor from rewards and the shop, and keeps its members"]'
+          - job: win1-dec20
+            file: test/match/bot-prts.test.js
+            lo: 389b7567c
+            hi: 7dbf30520
+            extra: '--auto-walk-lo'
+            tests: '["prts Stage 7B restores 1-Touch + top-3 scaling bands in multi-bot lobbies while adapting to humans","prts Stage 6D unites band_amedic + top-3 scaling bands (sciurus/amiya fallback), tunes stack engine, and keeps band_lisa swap and leftover sellback","Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civilight Eterna + Saria rig, and 1g visi150 cycling","Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_16/5_12 converters, and visi150 paid-roll uncork","Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables 1-Touch boss_2 decoy, and drops banned focus"]'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Copy bisect script to /tmp and run ${{ matrix.job }}
+        shell: bash
+        env:
+          BISECT_TESTS: ${{ matrix.tests }}
+        run: |
+          cp tools/tmp-prts-checkpoints/bisect-slow-tests.mjs /tmp/bisect-slow-tests.mjs
+          node /tmp/bisect-slow-tests.mjs \
+            --job "${{ matrix.job }}" \
+            --file "${{ matrix.file }}" \
+            --lo "${{ matrix.lo }}" \
+            --hi "${{ matrix.hi }}" \
+            --tests "$BISECT_TESTS" \
+            --out "/tmp/bisect-${{ matrix.job }}" \
+            ${{ matrix.extra }}
+      - name: Upload bisect results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bisect-${{ matrix.job }}
+          path: |
+            /tmp/bisect-${{ matrix.job }}.json
+            /tmp/bisect-${{ matrix.job }}.md
+          if-no-files-found: warn

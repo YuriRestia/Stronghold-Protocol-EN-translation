@@ -4,9 +4,6 @@ name: PRTS v2.6 Slow Test History (tmp)
 # Runs the 4 slow PRTS test files on 3 historical commits (2 parallel shards each)
 # without editing any test file.
 on:
-  push:
-    branches:
-      - feature/tmp-stage-e-r15
   workflow_dispatch:
 
 permissions:

@@ -3,9 +3,6 @@ name: PRTS Human Checkpoints (tmp)
 # Temporary exact-replay checkpoints on feature/prts-native-split.
 # Remove this file and tools/tmp-prts-checkpoints/ before merging into staging.
 on:
-  push:
-    branches:
-      - feature/tmp-stage-e-r15
   workflow_dispatch:
     inputs:
       rehearsal:
