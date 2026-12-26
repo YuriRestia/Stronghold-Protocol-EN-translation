@@ -264,6 +264,19 @@ function tracePlannerOutcome(m, ps, role, reserve, planned) {
     goal: tapeLen ? `ShadowMatch -> ${planned.bestId} (${tapeLen} ops)` : 'ShadowMatch -> base',
     reason,
     plannerTop,
+    plannerBranches: sorted.map((s) => ({
+      id: s.id,
+      econScore: Math.round(s.econScore ?? 0),
+      leaks: s.leaks ?? 0,
+      r2Leaks: s.r2Leaks ?? 0,
+      r2Layers: s.r2Layers ?? 0,
+      r2OpeningFunds: s.r2OpeningFunds ?? 0,
+      total: Math.round(s.total ?? 0),
+      leafDetail: s.leafDetail ?? null,
+      r2LeafDetail: s.r2LeafDetail ?? null,
+      totalParts: s.totalParts ?? null,
+    })),
+    plannerFunnel: planned?.funnel ?? null,
   });
 }
 

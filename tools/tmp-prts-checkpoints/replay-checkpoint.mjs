@@ -1078,6 +1078,8 @@ function runCheckpoint(cfg) {
       goal: entry.goal || null,
       reason: entry.reason || null,
       top: Array.isArray(entry.plannerTop) ? entry.plannerTop.slice(0, 4) : [],
+      branches: Array.isArray(entry.plannerBranches) ? entry.plannerBranches : [],
+      funnel: entry.plannerFunnel || null,
     });
   };
 
@@ -1224,12 +1226,20 @@ function runCheckpoint(cfg) {
   };
 
   const preEndByRound = new Map();
+  const preBattleLpByRound = new Map();
   const prepEndChecks = [];
   let uv37BossRehearsal = null;
   let realisedSig = null;
   const origEndPrep = m.endPrep.bind(m);
   m.endPrep = () => {
     const r = m.round;
+    if (r >= cfg.until && m.phase === 'PREP') {
+      preBattleLpByRound.set(r, {
+        seatLp: tps.lp,
+        teamLp: m.teamLp ?? null,
+        seatLps: (m.order || []).map((p) => ({ seat: p.seat, name: p.name, lp: p.lp, alive: p.alive !== false })),
+      });
+    }
     let shadow = null;
     const checkThis = r >= cfg.until && tps.alive && m.phase === 'PREP';
     if (checkThis) {
@@ -1491,11 +1501,40 @@ function runCheckpoint(cfg) {
     const keepsLeftover = Array.isArray(m.gd.leftoverKeptBands) && m.gd.leftoverKeptBands.includes(tps.bandId);
     const inv1UnspentFunds = preEnd && preEnd.funds > 0 && !keepsLeftover ? preEnd.funds : 0;
     const inv2WindowShop = computeWindowShop(r);
+    const lpBefore = preBattleLpByRound.get(r) || null;
+    const ownLastRes = m.lastResults?.get?.(tps.playerId);
+    const chosenId = planInfo?.goal?.match(/->\s*([^\s(]+)/)?.[1] || 'base';
+    const baseBranch = planInfo?.branches?.find((b) => b.id === 'base') || null;
+    const chosenBranch = planInfo?.branches?.find((b) => b.id === chosenId) || baseBranch;
+    const realLeaks = Array.isArray(ownLastRes?.leaked)
+      ? ownLastRes.leaked.filter((l) => l && l.counted !== false).length
+      : null;
+    const leakCheck = m.phase === 'SETTLE'
+      ? {
+        predictedBaseLeaks: baseBranch?.leaks ?? null,
+        predictedChosenId: chosenId,
+        predictedChosenLeaks: chosenBranch?.leaks ?? null,
+        realLeaks,
+        realLpLost: lpBefore ? Math.max(0, lpBefore.seatLp - tps.lp) : null,
+        teamLpLost: (lpBefore && m.teamLp != null && lpBefore.teamLp != null)
+          ? Math.max(0, lpBefore.teamLp - m.teamLp)
+          : null,
+        matesRealLeaks: (m.order || []).map((p) => {
+          const lr = m.lastResults?.get?.(p.playerId);
+          const lk = Array.isArray(lr?.leaked) ? lr.leaked.filter((l) => l && l.counted !== false).length : null;
+          return { seat: p.seat, name: p.name, leaks: lk, lp: p.lp };
+        }),
+      }
+      : null;
     const row = {
       round: r,
       phase: m.phase,
       role: `${designatedPrtsRole(m, tps)}/${effectivePrtsRole(m, tps)}`,
       lp: tps.lp,
+      teamLp: m.teamLp ?? null,
+      seatLps: (m.order || []).map((p) => ({ seat: p.seat, name: p.name, lp: p.lp, alive: p.alive !== false })),
+      lpBeforeBattle: lpBefore,
+      leakCheck,
       level: tps.shop.level,
       funds: tps.funds,
       unspentEnd: preEnd?.funds ?? null,
@@ -1721,6 +1760,7 @@ function runCheckpoint(cfg) {
       victory: !!summary?.victory,
       roundsPassed: summary?.roundsPassed ?? 0,
       teamLp: summary?.teamLp ?? null,
+      seatLps: (m.order || []).map((p) => ({ seat: p.seat, name: p.name, lp: p.lp, alive: p.alive !== false })),
     },
     humanFinal: recFinalRow ? {
       totalLayers: recFinalRow.layers,

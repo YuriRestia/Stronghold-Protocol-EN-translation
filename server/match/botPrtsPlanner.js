@@ -1009,8 +1009,8 @@ export function evaluateHyperEconomyLeaf(sm, sps) {
   }
 
   const prepGainByBond = new Map();
+  const measured = measuredPrtsPrepInputs(sps, sm.round);
   if (prepsLeft > 0 && endSet.size > 0) {
-    const measured = measuredPrtsPrepInputs(sps, sm.round);
     const { sm: pm, sps: pps } = forkShadow(sm, sps);
     if (!pps.round) pps.round = { refreshes: 0, buys: 0, sells: 0, spent: 0, gainedChess: 0, arts: 0 };
     pps.round.spent = measured.spent;
@@ -1036,23 +1036,47 @@ export function evaluateHyperEconomyLeaf(sm, sps) {
   const fieldedSources = battlesLeft > 0 ? fieldedBattleSourceBonds(gd, sps) : null;
 
   let futureStacks = 0;
+  const alliances = {};
   for (const bId of endSet) {
-    const room = Math.max(0, BOND_LAYER_CAP - (postLayers[bId] || 0));
-    if (room <= 0) continue;
+    const stacksNow = postLayers[bId] || 0;
+    const room = Math.max(0, BOND_LAYER_CAP - stacksNow);
     const prepPerRound = prepGainByBond.get(bId) || 0;
     const battlePerRound = (battlesLeft > 0 && fieldedSources?.has(bId) && lastLayerGains)
       ? Math.max(0, Number(lastLayerGains[bId]) || 0)
       : 0;
     const gain = prepPerRound * prepsLeft + battlePerRound * battlesLeft;
-    futureStacks += Math.min(room, gain);
+    const capped = room > 0 ? Math.min(room, gain) : 0;
+    if (room > 0) futureStacks += capped;
+    alliances[bId] = {
+      active: activeNow.has(bId),
+      stacksNow,
+      room,
+      prepPerRound,
+      battlePerRound,
+      capped,
+    };
   }
 
+  const leaf = oNow + futureStacks;
   return {
-    leaf: oNow + futureStacks,
+    leaf,
     activeLayers: oNow,
     endSet,
     prepsLeft,
     battlesLeft,
+    breakdown: {
+      oNow,
+      futureStacks,
+      leaf,
+      prepsLeft,
+      battlesLeft,
+      measured: {
+        spent: measured.spent,
+        gainedChess: measured.gainedChess,
+        samples: measured.samples,
+      },
+      alliances,
+    },
   };
 }
 
@@ -1116,6 +1140,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
       boardValue,
       engineProgress,
       nnueBonus: 0,
+      leafDetail: hyper.breakdown,
     };
   }
 
@@ -1199,7 +1224,7 @@ function evaluateEconomyLeaf(sm, sps, { isHyperBattery = false } = {}) {
     + boardItems * 12
     + Math.min(6, lv) * 6
     + boardValue * 2.2;
-  return { score, activeLayers, invTier, visiActive, elites, boardValue, engineProgress, nnueBonus };
+  return { score, activeLayers, invTier, visiActive, elites, boardValue, engineProgress, nnueBonus, leafDetail: null };
 }
 
 /**
@@ -1268,14 +1293,14 @@ export function simulateBranchCombat(sm, sps, { maxLeaks = Infinity } = {}) {
 function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Leaks = Infinity }) {
   const gd = gdOf(sm, sps);
   if (sm.round + 1 >= gd.bossRound) {
-    return { hasR2: false, alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
+    return { hasR2: false, alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0, leafDetail: null };
   }
   try {
     sps.endPrep();
     const loss = Math.min(sim.leaks || 0, gd.lpCapPerRound ?? 10);
     sps.lp = Math.max(0, (sps.lp || 0) - loss);
     if (sps.lp <= 0) {
-      return { hasR2: true, alive: false, score: -1000, r2Layers: 0, r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
+      return { hasR2: true, alive: false, score: -1000, r2Layers: 0, r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0, leafDetail: null };
     }
     for (const [bondId, gain] of Object.entries(sim.layerGains || {})) {
       if (gain > 0) sps.addLayers(bondId, gain, { reason: 'battle' });
@@ -1340,9 +1365,10 @@ function advanceOneRoundAndEvaluate(sm, sps, sim, { role, useForesight, maxR2Lea
       r2Leaks: sim2.leaks,
       r2SimLayers: sim2.simLayers,
       r2Sim: sim2,
+      leafDetail: leaf2.leafDetail ?? null,
     };
   } catch {
-    return { hasR2: false, alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0 };
+    return { hasR2: false, alive: true, score: 0, r2Layers: sps.activatedLayers(), r2OpeningFunds: 0, r2Elites: 0, r2Leaks: 0, r2SimLayers: 0, leafDetail: null };
   }
 }
 
@@ -1366,6 +1392,48 @@ function combatTerm(order, sim, { layer, lpPenalty, deployCap }) {
     - (sim.deaths || 0) * w.death
     + (sim.quick || 0) * w.quick
     + (sim.kills || 0) * w.kill;
+}
+
+function computeBranchTotalDetail(f, sim, r2, lpPenalty, { isHyperBattery = false, visiL = 0, invL = 0, order = 'losses', deployCap = 0 } = {}) {
+  const farmBoost = isHyperBattery
+    ? ((visiL < 850 ? (sim.layerGains?.[VISI_BOND] || 0) * (visiL < 150 ? 2.5 : 1.2) : 0)
+      + (invL < 100 ? (sim.layerGains?.[INVESTOR_BOND] || 0) * 2.5 : 0))
+    : 0;
+  const r1Rehearsal = combatTerm(order, sim, { layer: R1_LAYER_WEIGHT, lpPenalty, deployCap });
+  const r1Combat = r1Rehearsal + farmBoost;
+  if (!r2.hasR2) {
+    return {
+      r1Leaf: Math.round(f.econScore ?? 0),
+      r1Rehearsal: Number(r1Rehearsal.toFixed(2)),
+      farmBoost: Number(farmBoost.toFixed(2)),
+      hasR2: false,
+      r2Alive: !!r2.alive,
+      r2Skipped: !!r2.r2Skipped,
+      r2Leaf: null,
+      r2Combat: null,
+      r2Funds: 0,
+      total: f.econScore + r1Combat,
+    };
+  }
+  const r2Combat = r2.r2Sim && order !== 'losses'
+    ? combatTerm(order, r2.r2Sim, { layer: R2_LAYER_WEIGHT, lpPenalty, deployCap })
+    : r2.r2SimLayers * R2_LAYER_WEIGHT - r2.r2Leaks * lpPenalty;
+  const r2Funds = isHyperBattery ? 0 : r2.r2OpeningFunds * 2;
+  const r2Value = r2.alive
+    ? r2.score + r2Combat + r2Funds
+    : -1000;
+  return {
+    r1Leaf: Math.round(f.econScore ?? 0),
+    r1Rehearsal: Number(r1Rehearsal.toFixed(2)),
+    farmBoost: Number(farmBoost.toFixed(2)),
+    hasR2: true,
+    r2Alive: !!r2.alive,
+    r2Skipped: !!r2.r2Skipped,
+    r2Leaf: Math.round(r2.score ?? 0),
+    r2Combat: Number(r2Combat.toFixed(2)),
+    r2Funds,
+    total: r1Combat + r2Value,
+  };
 }
 
 function computeBranchTotal(f, sim, r2, lpPenalty, { isHyperBattery = false, visiL = 0, invL = 0, order = 'losses', deployCap = 0 } = {}) {
@@ -1465,26 +1533,62 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         || (useForesight && m.round >= 11 && ps.lp >= 20 && ps.funds >= upCost + reserve + 4)
         || (m.round >= 12 && ps.lp >= 16 && ps.funds >= upCost + reserve + 2)
       )));
-  if (canLevelBranch && effPolicy.isLevelUpAllowed(m, ps, { forPlannerBranch: true, reserve })) {
+  const levelUpAllowed = canLevelBranch ? effPolicy.isLevelUpAllowed(m, ps, { forPlannerBranch: true, reserve }) : null;
+  if (canLevelBranch && levelUpAllowed) {
     branches.push({ id: 'level-first', run: (sm, sps) => runLevelFirstBranch(sm, sps, { reserve, role: effRole, isHyperBattery }) });
   }
   branches.push({ id: 'merge-tempo', run: (sm, sps) => runMergeTempoBranch(sm, sps, { reserve }) });
 
+  const funnel = {
+    built: branches.map((b) => b.id),
+    levelBranchCheck: {
+      allowed: !!(canLevelBranch && levelUpAllowed),
+      canLevelBranch: !!canLevelBranch,
+      isLevelUpAllowed: levelUpAllowed,
+      lv,
+      upCost,
+      funds: ps.funds,
+      reserve,
+      lp: ps.lp,
+      invL,
+      visiL,
+      miraL,
+      investActive,
+      anyEngineActive,
+    },
+    dropped: [],
+    evaluated: [],
+    rehearsed: [],
+    cutAtUniqueAlts: [],
+  };
+
   const snapshot = buildPlanSnapshot(m, ps);
   const candidates = [];
   const seenSigs = new Set();
+  const sigToId = new Map();
   let ply2Seed = null;
   for (let i = 0; i < branches.length; i++) {
-    if (i > 0 && liveClock && Date.now() - t0 > LIVE_TIME_BUDGET_MS) break;
     const branch = branches[i];
+    if (i > 0 && liveClock && Date.now() - t0 > LIVE_TIME_BUDGET_MS) {
+      funnel.dropped.push({ id: branch.id, reason: 'time_budget', dupOf: null });
+      continue;
+    }
     const { sm, sps } = instantiateShadow(snapshot, m, ps, { isolateProbe: i > 0 });
     const recorder = attachTapeRecorder(sps);
     syncPrtsState(sm, sps, { stance: effRole, foresight: useForesight });
     const mimicryCands = withMimicryProbe(null, () => branch.run(sm, sps));
     recorder.stopRecording();
     const sig = tapeSig(recorder.tape);
-    if (i > 0 && (!recorder.tape.length || seenSigs.has(sig))) continue;
+    if (i > 0 && (!recorder.tape.length || seenSigs.has(sig))) {
+      funnel.dropped.push({
+        id: branch.id,
+        reason: !recorder.tape.length ? 'empty_tape' : 'duplicate_tape',
+        dupOf: !recorder.tape.length ? null : (sigToId.get(sig) ?? null),
+      });
+      continue;
+    }
     seenSigs.add(sig);
+    sigToId.set(sig, branch.id);
 
     let midSnapshot = null;
     if (isHyperBattery
@@ -1506,10 +1610,17 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       visiActive: leaf.visiActive,
       elites: leaf.elites,
       engineProgress: leaf.engineProgress,
+      leafDetail: leaf.leafDetail ?? null,
       mimicryCands,
       branchRef: branch,
     };
     candidates.push(cand);
+    funnel.evaluated.push({
+      id: branch.id,
+      leaf: Math.round(leaf.score),
+      activeLayers: leaf.activeLayers,
+      tapeLen: recorder.tape.length,
+    });
     if (midSnapshot && (!ply2Seed || branch.id === 'hyper-engine-commit')) {
       ply2Seed = { ...midSnapshot, econScore: leaf.score };
     }
@@ -1520,17 +1631,27 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
   const mimicSeed = candidates.find((c) => c.mimicryCands?.length >= 2);
   if (mimicSeed && (!liveClock || Date.now() - t0 < LIVE_TIME_BUDGET_MS * 0.8)) {
     for (const altBase of mimicSeed.mimicryCands.slice(1, 3)) {
+      const mId = `mimicry-${altBase}`;
+      funnel.built.push(mId);
       const { sm, sps } = instantiateShadow(snapshot, m, ps, { isolateProbe: true });
       const recorder = attachTapeRecorder(sps);
       syncPrtsState(sm, sps, { stance: effRole, foresight: useForesight });
       withMimicryProbe(altBase, () => mimicSeed.branchRef.run(sm, sps));
       recorder.stopRecording();
       const sig = tapeSig(recorder.tape);
-      if (!recorder.tape.length || seenSigs.has(sig)) continue;
+      if (!recorder.tape.length || seenSigs.has(sig)) {
+        funnel.dropped.push({
+          id: mId,
+          reason: !recorder.tape.length ? 'empty_tape' : 'duplicate_tape',
+          dupOf: !recorder.tape.length ? null : (sigToId.get(sig) ?? null),
+        });
+        continue;
+      }
       seenSigs.add(sig);
+      sigToId.set(sig, mId);
       const leaf = evaluateEconomyLeaf(sm, sps, { isHyperBattery });
       candidates.push({
-        id: `mimicry-${altBase}`,
+        id: mId,
         sm,
         sps,
         tape: recorder.tape,
@@ -1541,13 +1662,21 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         visiActive: leaf.visiActive,
         elites: leaf.elites,
         engineProgress: leaf.engineProgress,
+        leafDetail: leaf.leafDetail ?? null,
         isMimicryAlt: true,
+      });
+      funnel.evaluated.push({
+        id: mId,
+        leaf: Math.round(leaf.score),
+        activeLayers: leaf.activeLayers,
+        tapeLen: recorder.tape.length,
       });
     }
   }
 
   // True 2-ply Snapshot Beam Expansion on the designated Hyper seat before leaf combat checks.
   if (isHyperBattery && ply2Seed && (!liveClock || Date.now() - t0 < LIVE_TIME_BUDGET_MS * 0.65)) {
+    funnel.built.push('hyper-ply2');
     const { sm: ply2Sm, sps: ply2Sps } = instantiateShadow(ply2Seed.snapshot, ply2Seed.sm, ply2Seed.sps, { isolateProbe: true });
     const ply2Rec = attachTapeRecorder(ply2Sps);
     if ((ply2Sps.shop?.level || 1) < 5) {
@@ -1571,6 +1700,7 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     const combinedSig = tapeSig(combinedTape);
     if (ply2Rec.tape.length && !seenSigs.has(combinedSig)) {
       seenSigs.add(combinedSig);
+      sigToId.set(combinedSig, 'hyper-ply2');
       const leaf2 = evaluateEconomyLeaf(ply2Sm, ply2Sps, { isHyperBattery });
       candidates.push({
         id: 'hyper-ply2',
@@ -1584,6 +1714,19 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
         visiActive: leaf2.visiActive,
         elites: leaf2.elites,
         engineProgress: leaf2.engineProgress,
+        leafDetail: leaf2.leafDetail ?? null,
+      });
+      funnel.evaluated.push({
+        id: 'hyper-ply2',
+        leaf: Math.round(leaf2.score),
+        activeLayers: leaf2.activeLayers,
+        tapeLen: combinedTape.length,
+      });
+    } else {
+      funnel.dropped.push({
+        id: 'hyper-ply2',
+        reason: !ply2Rec.tape.length ? 'empty_tape' : 'duplicate_tape',
+        dupOf: !ply2Rec.tape.length ? null : (sigToId.get(combinedSig) ?? null),
       });
     }
   }
@@ -1606,6 +1749,15 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       uniqueAlts.push(spinAlt);
     }
   }
+  funnel.rehearsed = [base.id, ...uniqueAlts.map((c) => c.id)];
+  funnel.cutAtUniqueAlts = altPool
+    .filter((c) => !uniqueAlts.includes(c))
+    .map((c) => ({
+      id: c.id,
+      leaf: Math.round(c.econScore),
+      activeLayers: c.activeLayers,
+      leafDetail: c.leafDetail ?? null,
+    }));
 
   const aliveMates = (m.order || []).filter((p) => p?.alive !== false);
   const avgTeamLp = aliveMates.reduce((a, p) => a + (p.lp || 0), 0) / Math.max(1, aliveMates.length);
@@ -1664,6 +1816,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     r2OpeningFunds: base.r2OpeningFunds,
     r2Leaks: base.r2Leaks,
     total: base.total,
+    leafDetail: base.leafDetail ?? null,
+    r2LeafDetail: r2Base.leafDetail ?? null,
+    totalParts: computeBranchTotalDetail(base, simBase, r2Base, lpPenalty, totalOpts),
   });
 
   const totalLayersOf = (cand) => (cand.activeLayers || 0) + (cand.simLayers || 0);
@@ -1714,6 +1869,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     alt.r2Leaks = r2.r2Leaks;
     const rawTotal = computeBranchTotal(alt, sim, r2, lpPenalty, totalOpts);
     alt.total = r2.r2Skipped ? Math.min(base.total - 1, rawTotal - 2000) : rawTotal;
+    const altParts = computeBranchTotalDetail(alt, sim, r2, lpPenalty, totalOpts);
+    altParts.rawTotal = Number(rawTotal.toFixed(2));
+    altParts.total = Number(alt.total.toFixed(2));
     scores.push({
       id: alt.id,
       econScore: alt.econScore,
@@ -1722,6 +1880,9 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
       r2OpeningFunds: alt.r2OpeningFunds,
       r2Leaks: r2.r2Skipped ? -1 : alt.r2Leaks,
       total: alt.total,
+      leafDetail: alt.leafDetail ?? null,
+      r2LeafDetail: r2.leafDetail ?? null,
+      totalParts: altParts,
     });
     if (!r2.r2Skipped) survivingAlts.push(alt);
   }
@@ -1778,6 +1939,6 @@ export function planPrtsPrep(m, ps, { role = 'anchor', useForesight = true, maxR
     }
   }
 
-  if (winner === base || !winner.tape.length) return { bestId: 'base', tape: null, scores };
-  return { bestId: winner.id, tape: winner.tape, scores };
+  if (winner === base || !winner.tape.length) return { bestId: 'base', tape: null, scores, funnel };
+  return { bestId: winner.id, tape: winner.tape, scores, funnel };
 }
