@@ -264,25 +264,24 @@ test('prts Stage 7B restores 1-Touch + top-3 scaling bands in multi-bot lobbies 
       if (h.m.draft?.picks) delete h.m.draft.picks[p.playerId];
     }
     const [p0, p1, p2, p3] = h.m.order;
-    // (playbook row 7b) picks go by role fit: the two hyper slots first (Suzuran, Jessica), then the team's first
-    // anchor pick takes Touch (the owner's call, 2026-12-19), then the best anchor strategy
+    // (playbook DR3b) one carry pick first (Suzuran), then the team's first anchor pick takes Touch, then anchor strategies
     const b0 = pickPrtsBand(h.m, p0);
     assert.equal(b0, 'band_lisa');
     p0.bandId = b0;
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = b0;
 
     const b1 = pickPrtsBand(h.m, p1);
-    assert.equal(b1, 'band_jesica');
+    assert.equal(b1, 'band_amedic');
     p1.bandId = b1;
     if (h.m.draft?.picks) h.m.draft.picks[p1.playerId] = b1;
 
     const b2 = pickPrtsBand(h.m, p2);
-    assert.equal(b2, 'band_amedic');
+    assert.equal(b2, 'band_sciurus');
     p2.bandId = b2;
     if (h.m.draft?.picks) h.m.draft.picks[p2.playerId] = b2;
 
     const b3Alive = pickPrtsBand(h.m, p3);
-    assert.equal(b3Alive, 'band_sciurus');
+    assert.equal(b3Alive, 'band_damaztic');
     p3.bandId = b3Alive;
     assert.equal(hasTeamMedic(h.m), true);
 
@@ -771,11 +770,11 @@ test('prts Stage 6D unites band_amedic + top-3 scaling bands (sciurus/amiya fall
     assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
     h.m.disabledBonds = ['kjeragShip'];
     assert.equal(pickPrtsBand(h.m, p3), 'band_damaztic');
-    // one hyper-leaning strategy held: the last pick fills the second hyper slot, Suzuran first
+    // (playbook DR3b) one hyper-leaning strategy held does not open a second hyper slot: pick the best anchor strategy
     h.m.disabledBonds = [];
     p0.bandId = 'band_justin';
     if (h.m.draft?.picks) h.m.draft.picks[p0.playerId] = p0.bandId;
-    assert.equal(pickPrtsBand(h.m, p3), 'band_lisa');
+    assert.equal(pickPrtsBand(h.m, p3), 'band_sciurus');
 
     h.m.disabledBonds = [];
     h.toPrep(6);
@@ -2866,10 +2865,10 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     p3.bandId = 'band_amiya';
     h.m.disabledBonds = [];
     const roles = h.m.order.map((p) => prtsRoleOf(h.m, p));
-    // (playbook row 7d) a 4-PRTS team plays 2 hypers + 2 anchors: Muelsyse 77 and Justin Jr. 50 outrank the rest
-    assert.equal(roles.filter((r) => r === 'hyper').length, 2, '2 hyper seats in a 4-bot infinite-viable lobby');
-    assert.equal(roles[1], 'hyper', 'band_mlyss takes a hyper slot');
-    assert.equal(roles[0], 'hyper', 'band_justin takes the second hyper slot');
+    // (playbook DR3b) a 4-PRTS team plays 1 carry-suited hyper (Muelsyse 77); Justin Jr. 50 anchors with the rest
+    assert.equal(roles.filter((r) => r === 'hyper').length, 1, '1 hyper seat in a 4-bot lobby under DR3b');
+    assert.equal(roles[1], 'hyper', 'band_mlyss takes the hyper slot');
+    assert.equal(roles[0], 'anchor', 'band_justin plays anchor under DR3b');
 
     h.m.disabledBonds = ['investShip', 'visiShip'];
     for (const p of h.m.order) {
@@ -2989,8 +2988,15 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     p1.shop.slots[0] = { id: 'chess_char_2_03_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
     const unitRec = h.m.gd.chess('chess_char_2_03_a');
     if (p1.bonds?.visiShip?.active && (p1.layers?.visiShip || 0) >= 150 && (unitRec?.garrisonIds || []).length) {
-      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 5, true) >= 940,
-        'visiShip >= 150 scores 1g SERVER_GAIN units as self-funding above bank reserve');
+      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 5, true) > -1,
+        'scores above -1 when a fielded piece gains stacks from obtain/spend and that alliance has room');
+      const prevInvLayers = p1.layers?.investShip || 0;
+      p1.layers.investShip = 999;
+      p1.recompute();
+      assert.equal(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 5, true), -1,
+        'scores -1 when nothing on the board gains from cycling it');
+      p1.layers.investShip = prevInvLayers;
+      p1.recompute();
     }
 
     checkInvariants(h.m);
@@ -3099,8 +3105,15 @@ test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_
     p1.shop.slots.fill(null);
     p1.shop.slots[0] = { id: 'chess_char_1_01_a', kind: 'chess', basePrice: 2, frozen: false, sold: false }; // 1g non-gain at visi150
     if (p1.priceOf(p1.shop.slots[0]) === 1) {
-      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, false) >= 900,
-        'visi150 scores 1g units as free buy/sell triggers when 5_17 or 6_16 printer owned');
+      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, false) > -1,
+        'scores above -1 when a fielded piece gains stacks from obtain/spend and that alliance has room');
+      const prevInvLayers = p1.layers?.investShip || 0;
+      p1.layers.investShip = 999;
+      p1.recompute();
+      assert.equal(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, false), -1,
+        'scores -1 when nothing on the board gains from cycling it');
+      p1.layers.investShip = prevInvLayers;
+      p1.recompute();
     }
     const refBefore = p1.stats?.refreshes || 0;
     p1.shop.slots.fill(null);
@@ -3509,15 +3522,16 @@ test('Stage 14I: unifies hyper seat order, unblocks L6/paid-roll snipes, enables
       mate.botStrategyState = { prts: {} };
     }
     h.m.disabledBonds = [];
-    // (playbook row 7d) two hypers beside Touch: Du Yaoye 73 and Justin Jr. 50; Sciurus anchors
-    assert.equal(prtsRoleOf(h.m, p0), 'hyper');
+    // (playbook DR3b) one carry-suited hyper beside Touch (Du Yaoye 73); Justin Jr. 50 and Sciurus anchor
+    assert.equal(prtsRoleOf(h.m, p0), 'anchor');
     assert.equal(prtsRoleOf(h.m, p1), 'hyper');
     assert.equal(prtsRoleOf(h.m, p2), 'anchor');
-    assert.equal(isDesignatedEngineSeat(h.m, p0), true, 'an unsynced hyper seat is an engine seat');
-    assert.equal(isDesignatedEngineSeat(h.m, p1), true, 'both hyper seats are engine seats');
+    assert.equal(isDesignatedEngineSeat(h.m, p0), false, 'band_justin anchors under DR3b');
+    assert.equal(isDesignatedEngineSeat(h.m, p1), true, 'the hyper seat is an engine seat');
     assert.equal(isDesignatedEngineSeat(h.m, p2), false, 'the anchor is no engine seat');
     const bridgeRec = h.m.gd.chess('chess_char_1_11_a');
-    assert.ok(neededHandEngineBonds(h.m, p0, bridgeRec).length >= 2);
+    assert.ok(neededHandEngineBonds(h.m, p1, bridgeRec).length >= 2);
+    assert.deepEqual(neededHandEngineBonds(h.m, p0, bridgeRec), [], 'anchor seat must not lock hand engine bridges');
     assert.deepEqual(neededHandEngineBonds(h.m, p2, bridgeRec), [], 'anchor seat must not lock hand engine bridges');
 
     // 2) foresightSnipeSteps triggers on a 1-paid-refresh R8 anchor T3 merge (score 88, net 84 >= 82).
