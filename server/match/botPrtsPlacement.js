@@ -838,6 +838,35 @@ export function prtsPrepEndState(m, ps, board, { applyRig = true, allowBoss = fa
   return post;
 }
 
+/**
+ * Run `onPrepEnd` + `endPrep` directly in-place on an ALREADY-FORKED disposable shadow copy.
+ * Zero extra `forkShadow` call; caller must never pass a live match or seat.
+ */
+export function evalPrtsPrepEndInPlace(sm, sps) {
+  if (!sm || !sps) return null;
+  try {
+    sm.dispatch(sps, 'onPrepEnd', { round: sm.round });
+    sps.endPrep();
+    const layers = { ...(sps.layers || {}) };
+    const bonds = {};
+    for (const [k, b] of Object.entries(sps.bonds || {})) {
+      bonds[k] = {
+        active: !!b?.active,
+        count: b?.count || 0,
+        tier: b?.tier || 0,
+        layers: layers[k] || 0,
+      };
+    }
+    const activeLayers = typeof sps.activatedLayers === 'function'
+      ? sps.activatedLayers()
+      : Object.entries(sps.bonds || {}).reduce((acc, [k, b]) => acc + (b?.active ? (layers[k] || 0) : 0), 0);
+    const totalLayers = Object.values(layers).reduce((acc, n) => acc + (Number(n) || 0), 0);
+    return { layers, bonds, activeLayers, totalLayers, funds: Number(sps.funds) || 0 };
+  } catch {
+    return null;
+  }
+}
+
 /** Exact shadow prep-end evaluator (no rig mutation, runs on normal, boss, and hidden rounds). */
 export function evalPrtsPrepEndExact(m, ps, board = ps?.board) {
   return prtsPrepEndState(m, ps, board, { applyRig: false, allowBoss: true });
@@ -970,10 +999,105 @@ export function prtsLineupBattleOpts(m, ps, ids) {
  * rehearsal (sweeps, tests, the server) never takes that path. (fork, row 6p2) A count-based prep whose buys were tested
  * in rehearsal (botPrtsProbe.js) rehearses that many candidates fewer (prtsRehearsalBudget).
  */
+function ensureUv35Log(ps, round) {
+  if (!ps._prtsLastPrepLog || ps._prtsLastPrepLog.round !== round) {
+    Object.defineProperty(ps, '_prtsLastPrepLog', {
+      value: {
+        round,
+        moves: [],
+        bossChecks: [],
+        uv35Checks: [],
+        planMismatches: [],
+        generatorStats: [],
+        chosenPlan: null,
+        chosenO: null,
+        g0O: null,
+        elapsedMs: 0,
+      },
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+  } else if (!Array.isArray(ps._prtsLastPrepLog.uv35Checks)) {
+    ps._prtsLastPrepLog.uv35Checks = [];
+  }
+  return ps._prtsLastPrepLog;
+}
+
+function boardMapFromPlan(pieces, plan) {
+  const byUid = new Map(pieces.map((p) => [p.uid, p]));
+  const board = new Map();
+  for (const [uid, key] of plan.entries()) {
+    const p = byUid.get(uid);
+    if (p) board.set(key, { ...p, dir: plan.dirOf(uid) });
+  }
+  return board;
+}
+
+function pickUv35BossPlan(m, ps, rehChosen, plans, outcomes, { logResult = true } = {}) {
+  if (!Array.isArray(plans) || !plans.length || !Array.isArray(outcomes)) return null;
+  let bestSameIdx = -1;
+  let bestSameKeys = null;
+  let bestAltIdx = -1;
+  let bestAltKeys = null;
+
+  const isBetterBoss = (cand, best) => {
+    if (!best) return true;
+    if (cand.time !== best.time) return cand.time < best.time;
+    return cand.boss > best.boss;
+  };
+
+  for (let i = 0; i < plans.length; i++) {
+    const keys = outcomeKeys(outcomes[i], ps.playerId);
+    if (!keys) continue;
+    if (plans[i].samePieceSet !== false) {
+      if (isBetterBoss(keys, bestSameKeys)) {
+        bestSameIdx = i;
+        bestSameKeys = keys;
+      }
+    } else if (isBetterBoss(keys, bestAltKeys)) {
+      bestAltIdx = i;
+      bestAltKeys = keys;
+    }
+  }
+
+  if (bestSameIdx < 0 && bestAltIdx < 0) return null;
+  if (bestSameIdx < 0) return { index: bestAltIdx, plan: plans[bestAltIdx] };
+
+  const curTime = bestSameKeys?.time ?? Infinity;
+  const altTime = bestAltKeys?.time ?? Infinity;
+  const switched = bestAltIdx >= 0 && Number.isFinite(altTime) && altTime < curTime;
+
+  if (bestAltIdx >= 0 && logResult) {
+    const sameBoard = boardMapFromPlan(rehChosen, plans[bestSameIdx]);
+    const altBoard = boardMapFromPlan(rehChosen, plans[bestAltIdx]);
+    const curO = evalPrtsPrepEndExact(m, ps, sameBoard)?.activeLayers ?? null;
+    const altO = evalPrtsPrepEndExact(m, ps, altBoard)?.activeLayers ?? null;
+    const log = ensureUv35Log(ps, m.round);
+    log.uv35Checks.push({
+      kind: 'uv35_arrange',
+      curTime,
+      altTime,
+      curO,
+      altO,
+      switched,
+      searchIds: [...sameBoard.values()].map((p) => p.id),
+      altIds: [...altBoard.values()].map((p) => p.id),
+    });
+  }
+
+  const pickIdx = switched ? bestAltIdx : bestSameIdx;
+  return { index: pickIdx, plan: plans[pickIdx] };
+}
+
 function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
+  const { uv35 = false, ...restOpts } = opts;
   const charged = prtsProbeCharge(m, ps);
-  if (charged > 0) opts = { ...opts, candidateLimit: Math.min(opts.candidateLimit ?? m.botRehearsal, prtsRehearsalBudget(m, ps)) };
+  if (charged > 0) restOpts.candidateLimit = Math.min(restOpts.candidateLimit ?? m.botRehearsal, prtsRehearsalBudget(m, ps));
   let limits = prtsRehearsalLimits(m, ps);
+  if (uv35 && !Array.isArray(limits.outcomes)) {
+    limits = { ...limits, outcomes: [] };
+  }
   // (fork, the theater's layout record) while a trace runs, the run on this thread writes each candidate's outcome into
   // `limits.record` (server/sim/rehearsal.js RehearsalRun `record`), read back by prtsLayoutRecord. Not enumerable: it
   // never crosses a b.rehearsal frame or a pool's postMessage (JSON and structured clones skip it), and nothing that
@@ -982,9 +1106,34 @@ function* prtsRehearsalSteps(m, ps, chosen, plans, opts = {}) {
     limits = { ...limits };
     Object.defineProperty(limits, 'record', { value: [], enumerable: false, configurable: true });
   }
-  const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...opts, limits });
+  const job = yield* createRehearsalSteps(prepEndMatch(m, ps), ps, chosen, plans, { ...restOpts, limits });
   if (job && job.pooled) job.extend = (ranked, have) => prtsExtendCandidates(m, ps, chosen, ranked, have);
-  if (job && Array.isArray(limits.outcomes)) prtsPrepareTwoPicks(m, ps, job, limits);
+  if (uv35 && job && Array.isArray(limits.outcomes)) {
+    let fallbackBest = job.best;
+    let logged = false;
+    let cachedPick = null;
+    Object.defineProperty(job, 'best', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const list = Array.isArray(job.outcomes) ? job.outcomes : limits.outcomes;
+        if (!list.some(Boolean)) return fallbackBest;
+        if (!cachedPick || !logged) {
+          const picked = pickUv35BossPlan(m, ps, chosen, job.plans || plans, list, { logResult: !logged });
+          if (picked) {
+            cachedPick = picked.plan;
+            logged = true;
+          }
+        }
+        return cachedPick || fallbackBest;
+      },
+      set(v) {
+        fallbackBest = v;
+      },
+    });
+  } else if (job && Array.isArray(limits.outcomes)) {
+    prtsPrepareTwoPicks(m, ps, job, limits);
+  }
   return job;
 }
 
@@ -3852,32 +4001,41 @@ function* buildPrtsLeaderChainSteps(m, ps, chosen) {
  */
 export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = false, delegate = false, pooled = false } = {}) {
   const gd = gdOf(m, ps);
-  const chosen = prtsChooseLineup(m, ps).set;
+  const isHyperLastPrep = isLastMatchRound(m, gd)
+    && prtsEffectivePolicy(m, ps, { rawRole: prtsState(ps).role }).plannerIsHyperBattery(m, ps);
+  const searchPieces = isHyperLastPrep
+    ? [...ps.board.values()].filter((p) => p?.kind === 'chess')
+    : [];
+  const defaultChosen = prtsChooseLineup(m, ps).set;
+  const useSearchSet = isHyperLastPrep && searchPieces.length > 0;
+  const chosen = useSearchSet ? searchPieces : defaultChosen;
   const chosenSet = new Set(chosen.map((p) => p.uid));
 
-  for (const [k, p] of [...ps.board]) {
-    if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
-    const idx = freeSlot(ps.hand);
-    if (idx >= 0) {
-      tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
-      continue;
-    }
-    const [r, c] = parseKey(k);
-    let swapped = false;
-    for (const inPiece of chosen) {
-      const loc = ps.find(inPiece.uid);
-      if (!loc || loc.area === 'board') continue;
-      const cls = placeClass(ps, gd.chess(inPiece.id));
-      const canSit = legalTiles(ps.deployMap(), cls).some(([lr, lc]) => lr === r && lc === c);
-      if (canSit && tryAction(() => ps.move(inPiece.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'))) {
-        swapped = true;
-        break;
+  if (!useSearchSet) {
+    for (const [k, p] of [...ps.board]) {
+      if (p.kind !== 'chess' || chosenSet.has(p.uid)) continue;
+      const idx = freeSlot(ps.hand);
+      if (idx >= 0) {
+        tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
+        continue;
       }
-    }
-    if (!swapped) {
-      const nextIdx = freeSlot(ps.hand);
-      if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
-      else sellUnchosenBoardPiece(m, ps, p, chosenSet);
+      const [r, c] = parseKey(k);
+      let swapped = false;
+      for (const inPiece of chosen) {
+        const loc = ps.find(inPiece.uid);
+        if (!loc || loc.area === 'board') continue;
+        const cls = placeClass(ps, gd.chess(inPiece.id));
+        const canSit = legalTiles(ps.deployMap(), cls).some(([lr, lc]) => lr === r && lc === c);
+        if (canSit && tryAction(() => ps.move(inPiece.uid, { area: 'board', row: r, col: c }, p.dir || 'RIGHT'))) {
+          swapped = true;
+          break;
+        }
+      }
+      if (!swapped) {
+        const nextIdx = freeSlot(ps.hand);
+        if (nextIdx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx: nextIdx }));
+        else sellUnchosenBoardPiece(m, ps, p, chosenSet);
+      }
     }
   }
   yield;
@@ -3885,8 +4043,9 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const plans = [];
   const seen = new Set();
   // `kind` / `extra`: the candidate's label (tagPlan), for the theater's layout record and R14/R15 traces
-  const addPlan = (pl, kind = 'boss', extra = null) => {
+  const addPlan = (pl, kind = 'boss', extra = null, samePieceSet = true) => {
     if (!pl || !pl.size) return;
+    pl.samePieceSet = samePieceSet;
     tagPlan(pl, kind, extra);
     const sig = planSignature(pl);
     if (seen.has(sig)) return;
@@ -3908,6 +4067,29 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
   const ownLineup = new Set(chosen.map((p) => p.uid));
 
   if (final && plans.length) {
+    if (useSearchSet) {
+      const altSet = defaultChosen;
+      const sameSet = altSet.length === chosen.length && altSet.every((p) => chosenSet.has(p.uid));
+      if (!sameSet && altSet.length > 0) {
+        const altLineup = new Set(altSet.map((p) => p.uid));
+        const altMain = yield* prtsPlanLayoutSteps(m, ps, altSet, bodyParams);
+        if (altMain) {
+          altMain.lineup = altLineup;
+          addPlan(altMain, 'alt-lineup-main', null, false);
+        }
+        const altChain = yield* buildPrtsLeaderChainSteps(m, ps, altSet);
+        if (altChain) {
+          altChain.lineup = altLineup;
+          addPlan(altChain, 'alt-lineup-chain', null, false);
+        }
+        for (const q of altSet) {
+          if (!known.has(q.uid)) {
+            known.add(q.uid);
+            rehChosen.push(q);
+          }
+        }
+      }
+    }
     if (noTouch && hasChosenSustain) {
       addPlan(yield* prtsPlanLayoutSteps(m, ps, chosen, {
         ...bodyParams,
@@ -3979,14 +4161,14 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
           if (altDecoy) {
             altDecoy.lineup = altLineup;
             altDecoy.swaps = healerAlt.swaps;
-            addPlan(altDecoy, 'alt-healer-decoy');
+            addPlan(altDecoy, 'alt-healer-decoy', null, false);
           }
         }
         const altMain = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, bodyParams);
         if (altMain) {
           altMain.lineup = altLineup;
           altMain.swaps = healerAlt.swaps;
-          addPlan(altMain, 'alt-healer-main');
+          addPlan(altMain, 'alt-healer-main', null, false);
         }
         const altHeal = yield* prtsPlanLayoutSteps(m, ps, healerAlt.set, {
           ...bodyParams,
@@ -3996,7 +4178,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         if (altHeal) {
           altHeal.lineup = altLineup;
           altHeal.swaps = healerAlt.swaps;
-          addPlan(altHeal, 'alt-healer-hold');
+          addPlan(altHeal, 'alt-healer-hold', null, false);
         }
         for (const q of healerAlt.ins) {
           if (!known.has(q.uid)) {
@@ -4014,21 +4196,21 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
       if (altMain) {
         altMain.lineup = altLineup;
         altMain.swaps = alt.swaps;
-        addPlan(altMain, 'alt-dps-main');
+        addPlan(altMain, 'alt-dps-main', null, false);
       }
       if (isGunBossRound(m)) {
         const altDecoy = yield* buildGunBossDecoyPlanSteps(m, ps, alt.set, bodyParams, { edgeMode: 'far' });
         if (altDecoy) {
           altDecoy.lineup = altLineup;
           altDecoy.swaps = alt.swaps;
-          addPlan(altDecoy, 'alt-dps-decoy');
+          addPlan(altDecoy, 'alt-dps-decoy', null, false);
         }
       }
       const altChain = yield* buildPrtsLeaderChainSteps(m, ps, alt.set);
       if (altChain) {
         altChain.lineup = altLineup;
         altChain.swaps = alt.swaps;
-        addPlan(altChain, 'alt-dps-chain');
+        addPlan(altChain, 'alt-dps-chain', null, false);
       }
       if (m.bossId === 'boss_7' || m.hiddenBossId === 'boss_7') {
         const altColSpread = yield* prtsPlanLayoutSteps(m, ps, alt.set, {
@@ -4038,7 +4220,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         if (altColSpread) {
           altColSpread.lineup = altLineup;
           altColSpread.swaps = alt.swaps;
-          addPlan(altColSpread, 'alt-dps-col-spread');
+          addPlan(altColSpread, 'alt-dps-col-spread', null, false);
         }
       }
       if (leadInfo?.strike) {
@@ -4051,7 +4233,7 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         if (altStrike) {
           altStrike.lineup = altLineup;
           altStrike.swaps = alt.swaps;
-          addPlan(altStrike, 'alt-dps-strike');
+          addPlan(altStrike, 'alt-dps-strike', null, false);
         }
       }
       for (const q of alt.ins) {
@@ -4152,9 +4334,19 @@ export function* prtsHiddenCoreArrangeSteps(m, ps, { final = false, defer = fals
         pooled,
         candidateLimit: candidatePlans.length,
         maxCandidates: Math.min(16, candidatePlans.length),
+        uv35: useSearchSet,
       });
       yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, chosen, candidatePlans[0]);
       return job;
+    }
+    if (useSearchSet) {
+      const maxCandidates = Math.max(FIXED_REHEARSAL_SLOTS, prtsRehearsalBudget(m));
+      const job = runSteps(prtsRehearsalSteps(m, ps, rehChosen, candidatePlans, { maxCandidates, uv35: true }));
+      if (job) {
+        job.run();
+        yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, job.best || candidatePlans[0]);
+        return null;
+      }
     }
     const best = prtsRehearse(m, ps, rehChosen, candidatePlans);
     yield* LEGACY_PREP_ACTIONS.applyPlanSteps(m, ps, rehChosen, best);

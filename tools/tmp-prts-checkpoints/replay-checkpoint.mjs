@@ -27,6 +27,9 @@ const PRESETS = {
   '5601840b': { file: '5601840b9ba2.json.gz', seat: 's1', until: 11, label: '5601840b (s1 band_cannot R11->end)' },
   '85cc8284': { file: '85cc8284b80c.json.gz', seat: 's3', until: 9, label: '85cc8284 (s3 band_justin R9->end)' },
   '0abc7250': { file: '0abc7250f0bf.json.gz', seat: 's2', until: 11, label: '0abc7250 (s2 band_lisa R11->end)' },
+  '5601840b-r15': { file: '5601840b9ba2.json.gz', seat: 's1', until: 15, label: '5601840b-r15 (s1 band_cannot R15 fixed start)' },
+  '85cc8284-r15': { file: '85cc8284b80c.json.gz', seat: 's3', until: 15, label: '85cc8284-r15 (s3 band_justin R15 fixed start)' },
+  '0abc7250-r15': { file: '0abc7250f0bf.json.gz', seat: 's2', until: 15, label: '0abc7250-r15 (s2 band_lisa R15 fixed start)' },
 };
 
 const PS_CALLS = {
@@ -172,6 +175,8 @@ function runCheckpoint(cfg) {
   const leavePatches = [];
   const settleSyncPatches = [];
   const fundsSyncPatches = [];
+  const uidSyncPatches = [];
+  const cardSyncPatches = [];
   let settleSyncedRound = 0;
   let leaveCheckedRound = 0;
   const origNewBattle = m.newBattle.bind(m);
@@ -335,6 +340,56 @@ function runCheckpoint(cfg) {
         if (matchIdx < 0) break;
         const ca = acts[matchIdx];
         handledCardIdx.add(matchIdx);
+        if (replayMode && m.round < cfg.until && ca.kind && ca.id) {
+          const curCard = m.sp?.cards?.[ca.idx];
+          if (!curCard || curCard.kind !== ca.kind || curCard.id !== ca.id) {
+            let syncedCard = null;
+            if (ca.kind === 'item') {
+              const itemRec = m.gd.item(ca.id);
+              syncedCard = {
+                idx: ca.idx,
+                kind: 'item',
+                family: 'shop',
+                id: ca.id,
+                name: itemRec?.name || ca.id,
+                desc: '',
+                tier: itemRec?.tier ?? null,
+              };
+            } else if (ca.kind === 'bounty') {
+              const bountyList = Array.isArray(m.gd.choices?.cards?.bounty) ? m.gd.choices.cards.bounty : [];
+              const bountyRec = bountyList.find((c) => c.effectId === ca.id) || {};
+              syncedCard = {
+                ...bountyRec,
+                idx: ca.idx,
+                kind: 'bounty',
+                family: 'bounty',
+                id: ca.id,
+              };
+            } else if (ca.kind === 'tactic') {
+              const eff = m.gd.effect(ca.id);
+              syncedCard = {
+                idx: ca.idx,
+                kind: 'tactic',
+                family: 'tactic',
+                id: ca.id,
+                name: eff?.name || ca.id,
+                desc: eff?.desc || '',
+                team: !!eff?.team,
+              };
+            }
+            if (syncedCard && m.sp?.cards) {
+              while (m.sp.cards.length <= ca.idx) m.sp.cards.push(null);
+              m.sp.cards[ca.idx] = syncedCard;
+              cardSyncPatches.push({
+                round: ca.r,
+                seat: ca.s,
+                idx: ca.idx,
+                from: curCard ? `${curCard.kind}:${curCard.id}` : null,
+                to: `${ca.kind}:${ca.id}`,
+              });
+            }
+          }
+        }
         const res = m.handle(turnPid, { t: 'g.choice', idx: ca.idx });
         if (res?.error) {
           replayError = `R${ca.r} ${ca.s} card ${ca.idx}: ${res.error}`;
@@ -352,13 +407,16 @@ function runCheckpoint(cfg) {
         break;
       }
       if (!(next?.a === 'shop' && next.s === a.s && next.after)) {
-        const ids = ps.shop.slots.map((x) => (x ? x.id : null));
-        if (JSON.stringify(ids) === JSON.stringify(a.ids)) {
-          shopsOk++;
-        } else {
-          shopsDiff++;
-          if (shopDiffSamples.length < 5) {
-            shopDiffSamples.push({ r: a.r, s: a.s, got: ids, want: a.ids });
+        const allNull = Array.isArray(a.ids) && a.ids.every((x) => x == null);
+        if (!allNull) {
+          const ids = ps.shop.slots.map((x) => (x ? x.id : null));
+          if (JSON.stringify(ids) === JSON.stringify(a.ids)) {
+            shopsOk++;
+          } else {
+            shopsDiff++;
+            if (shopDiffSamples.length < 5) {
+              shopDiffSamples.push({ r: a.r, s: a.s, got: ids, want: a.ids });
+            }
           }
         }
       }
@@ -380,6 +438,40 @@ function runCheckpoint(cfg) {
         break;
       }
       const [fn, args] = PS_CALLS[a.a](a);
+      const findById = (wantId, { item = false } = {}) => {
+        if (!wantId) return null;
+        const pool = item
+          ? [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p?.kind === 'item')
+          : ps.allChess().filter((p) => p?.kind === 'chess');
+        return pool.find((p) => p.id === wantId) || null;
+      };
+      if (a.a === 'equip' && a.item) {
+        const itemLoc = ps.find(args[0]);
+        if (!itemLoc || itemLoc.piece?.id !== a.item) {
+          const altItem = findById(a.item, { item: true });
+          if (altItem) {
+            uidSyncPatches.push({ round: a.r, seat: a.s, action: 'equip.item', from: args[0], to: altItem.uid, id: a.item });
+            args[0] = altItem.uid;
+          }
+        }
+        const tgtLoc = ps.find(args[1]);
+        if (!tgtLoc || (a.id && tgtLoc.piece?.id !== a.id)) {
+          const altTgt = findById(a.id);
+          if (altTgt) {
+            uidSyncPatches.push({ round: a.r, seat: a.s, action: 'equip.target', from: args[1], to: altTgt.uid, id: a.id });
+            args[1] = altTgt.uid;
+          }
+        }
+      } else if (['sell', 'move', 'destroy', 'unequip'].includes(a.a) && a.id) {
+        const loc = ps.find(args[0]);
+        if (!loc || loc.piece?.id !== a.id) {
+          const alt = findById(a.id, { item: a.a === 'destroy' || a.a === 'unequip' });
+          if (alt) {
+            uidSyncPatches.push({ round: a.r, seat: a.s, action: a.a, from: args[0], to: alt.uid, id: a.id });
+            args[0] = alt.uid;
+          }
+        }
+      }
       let res = ps[fn](...args);
       if (res?.error === 'NO_FUNDS' && ['buy', 'refresh', 'levelUp'].includes(a.a)) {
         const needed = Number(a.price ?? 0) || 0;
@@ -428,6 +520,8 @@ function runCheckpoint(cfg) {
     leavePatches,
     settleSyncPatches,
     fundsSyncPatches,
+    uidSyncPatches,
+    cardSyncPatches,
     replayError,
     got: {
       lp: tps.lp,
@@ -455,7 +549,7 @@ function runCheckpoint(cfg) {
   };
 
   console.log(`=== CHECKPOINT ${cfg.id || path.basename(cfg.record)} (${cfg.seat} R${cfg.until}->end, rehearsal=${cfg.rehearsal}) ===`);
-  console.log(`Hand-off: ${handoff.phase} R${handoff.round} | actions=${actionsReplayed} | shopsOk=${shopsOk} shopsDiff=${shopsDiff} | sync(b=${battleSyncPatches.length},lv=${leavePatches.length},lp=${settleSyncPatches.length},g=${fundsSyncPatches.length}) | err=${replayError}`);
+  console.log(`Hand-off: ${handoff.phase} R${handoff.round} | actions=${actionsReplayed} | shopsOk=${shopsOk} shopsDiff=${shopsDiff} | sync(b=${battleSyncPatches.length},lv=${leavePatches.length},lp=${settleSyncPatches.length},g=${fundsSyncPatches.length},u=${uidSyncPatches.length},c=${cardSyncPatches.length}) | err=${replayError}`);
   if (battleSyncPatches.length) {
     console.log(`  battle sync: ${battleSyncPatches.map((p) => `R${p.round} ${p.seat} -${p.leakedPatched}L`).join(', ')}`);
   }
@@ -901,18 +995,26 @@ function runCheckpoint(cfg) {
   const step1Gate = {
     inv1UnspentFunds: lastRoundRow?.invariants?.inv1UnspentFunds ?? null,
     paidRefreshesWithBuyable: lastRoundRow?.invariants?.inv2WindowShop?.paidRefreshesWithBuyable ?? null,
-    paidRefreshesWithPositiveBuy: lastPrepLog?.paidRefreshesWithPositiveBuy ?? 0,
     looseItemsWithLegalCarrier: lastPreEnd?.looseItemsWithLegalCarrier ?? 0,
     movesLoweringO,
     movesCount: lastPrepMoves.length,
+    chosenPlan: lastPrepLog?.chosenPlan ?? null,
+    chosenO: lastPrepLog?.chosenO ?? null,
+    g0O: lastPrepLog?.g0O ?? null,
+    chosenVsG0: (lastPrepLog?.chosenO != null && lastPrepLog?.g0O != null) ? (lastPrepLog.chosenO - lastPrepLog.g0O) : null,
+    planMismatchesCount: Array.isArray(lastPrepLog?.planMismatches) ? lastPrepLog.planMismatches.length : 0,
+    planMismatches: lastPrepLog?.planMismatches ?? [],
     bossChecksCount: Array.isArray(lastPrepLog?.bossChecks) ? lastPrepLog.bossChecks.length : 0,
     bossChecks: lastPrepLog?.bossChecks ?? [],
+    uv35ChecksCount: Array.isArray(lastPrepLog?.uv35Checks) ? lastPrepLog.uv35Checks.length : 0,
+    uv35Checks: lastPrepLog?.uv35Checks ?? [],
+    generatorStats: lastPrepLog?.generatorStats ?? [],
     prepEndMismatches,
     lastPrepElapsedMs: lastPrepLog?.elapsedMs ?? 0,
   };
 
-  console.log('\nStep 1 gate:');
-  console.log(`  unspent=${step1Gate.inv1UnspentFunds} paidRefBuy=${step1Gate.paidRefreshesWithBuyable} paidRefPosBuy=${step1Gate.paidRefreshesWithPositiveBuy} looseWithCarrier=${step1Gate.looseItemsWithLegalCarrier} movesLoweringO=${step1Gate.movesLoweringO}/${step1Gate.movesCount} bossChecks=${step1Gate.bossChecksCount} prepEndMismatches=${step1Gate.prepEndMismatches} lastPrepMs=${step1Gate.lastPrepElapsedMs}`);
+  console.log('\nStep 1 (v2.1) gate:');
+  console.log(`  plan=${step1Gate.chosenPlan} O=${step1Gate.chosenO} vs G0=${step1Gate.g0O} (delta=${step1Gate.chosenVsG0}) | unspent=${step1Gate.inv1UnspentFunds} looseWithCarrier=${step1Gate.looseItemsWithLegalCarrier} movesLoweringO=${step1Gate.movesLoweringO}/${step1Gate.movesCount} mismatches=${step1Gate.planMismatchesCount} bossChecks=${step1Gate.bossChecksCount} uv35=${step1Gate.uv35ChecksCount} prepEndMismatches=${step1Gate.prepEndMismatches} lastPrepMs=${step1Gate.lastPrepElapsedMs}`);
 
   console.log('\nFINAL:');
   console.log(`  PRTS:  act=${finalActiveLayers} all=${finalLayers} | LP=${tps.lp} | lv=${tps.shop.level} | ${summary?.victory ? 'WIN' : 'LOSS'} ${summary?.roundsPassed ?? 0}R teamLp=${summary?.teamLp ?? 'n/a'} | ${elapsedSec}s`);

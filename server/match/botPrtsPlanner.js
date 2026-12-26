@@ -123,6 +123,7 @@ function drainGen(gen, maxYields = 200) {
 }
 
 const PLAN_SKIP_SEAT_KEYS = new Set(['m', 'gd', '_deployMap', '_botRangeRecs', '_prtsLastPrepLog']);
+const FAST_FORK_SKIP_SEAT_KEYS = new Set([...PLAN_SKIP_SEAT_KEYS, '_diyRecords', 'diy']);
 
 function encodeSeatForPlan(ps) {
   const out = {};
@@ -237,13 +238,15 @@ function fastCloneValue(v) {
 function fastCloneSeat(ps, nm) {
   const cps = Object.create(PlayerState.prototype);
   for (const k of Object.keys(ps)) {
-    if (PLAN_SKIP_SEAT_KEYS.has(k)) continue;
+    if (FAST_FORK_SKIP_SEAT_KEYS.has(k)) continue;
     const val = ps[k];
     if (typeof val === 'function') continue;
     cps[k] = fastCloneValue(val);
   }
   cps.m = nm;
-  cps.gd = cps._diyRecords?.size ? diyGameData(nm.gd, cps._diyRecords) : nm.gd;
+  cps._diyRecords = ps._diyRecords;
+  cps.diy = ps.diy;
+  cps.gd = ps.gd || (cps._diyRecords?.size ? diyGameData(nm.gd, cps._diyRecords) : nm.gd);
   cps._deployMap = null;
   return cps;
 }

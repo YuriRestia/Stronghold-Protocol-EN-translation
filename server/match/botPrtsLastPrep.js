@@ -1,26 +1,45 @@
-// server/match/botPrtsLastPrep.js — Exact shadow-search Last-Prep Maximizer (Spec v2 Step 1) for PRTS Hyper seats.
+// server/match/botPrtsLastPrep.js — Spec v2.1 Last-Prep Maximizer for PRTS Hyper seats.
 // Single objective: O(state) = evalPrtsPrepEndExact(m, ps, board).activeLayers.
-// Zero priority ladders, zero price-threshold rules, zero guessed weights.
+// Competes 4 whole-prep plan generators (G0 Stage E, G1 positive-value, G2 cost<=0 while free refreshes,
+// G3 price-2 efficiency threshold then G1) x {liquidateFirst: false, true} on shadow copies,
+// executes the winning plan's tape directly, and replans only on a cheap state-signature mismatch.
 // Pure ESM, strictly P1-pure (zero hardcoded operator, item, bond, or band IDs; zero round-number literals).
 
 import { chessIsDiy, itemForbidsDiy } from '../../shared/itemRules.js';
 import { freeSlot, legalTiles } from './board.js';
+import { thresholdsOf } from './bondsMeta.js';
 import { createRehearsalSteps, LayoutPlan, runSteps } from './bot.js';
-import { hasFreeEquipSlot, useImmediateConsumables } from './botPrtsItems.js';
+import { naturalInfinitePass, prtsTakeOffers } from './botPrtsEconomy.js';
+import { shouldRunNaturalInfinite } from './botPrtsEngine.js';
+import {
+  hasFreeEquipSlot,
+  liquidateHiddenRoundDeadPieces,
+  prtsBossItemHunt,
+  useImmediateConsumables,
+} from './botPrtsItems.js';
 import { gdOf, tryAction } from './botPrtsMacro.js';
-import { applyHyperMultiplierRig, evalPrtsPrepEndExact, evalPrtsPrepEndWithOptionalRig } from './botPrtsPlacement.js';
+import {
+  applyHyperMultiplierRig,
+  evalPrtsPrepEndExact,
+  evalPrtsPrepEndInPlace,
+  evalPrtsPrepEndWithOptionalRig,
+} from './botPrtsPlacement.js';
 import { forkShadow } from './botPrtsPlanner.js';
-import { isLastPrep } from './botPrtsValue.js';
+import { isLastPrep, pieceSellRefund } from './botPrtsValue.js';
 import { outcomeKeys } from '../sim/rehearsal.js';
 
 // Spend-converter trigger divisor from official garrison rules (Spec v2 §1: O with spent + 3 minus O, divided by 3).
 const SPEND_TRIGGER_DIVISOR = 3;
-// Existing foresight refresh-depth cap (Spec v2 §2.2: D capped at 12).
-const MAX_FORESIGHT_DEPTH = 12;
 // Boss rehearsal compares exactly 2 candidates: current board vs proposed board (Spec v2 §6).
 const BOSS_CHECK_CANDIDATES = 2;
-// Safety bound on real actions executed in one last-prep call.
+// Safety bound on real/shadow actions executed in one last-prep rollout (matches prior MAX_LAST_PREP_STEPS).
 const MAX_LAST_PREP_ACTIONS = 450;
+// Stage E hidden-core spend-down refresh cap (matches botPrts.js HIDDEN_CORE_SPEND_REFRESHES).
+const STAGE_E_HIDDEN_REFRESHES = 24;
+// Loop termination guards for offer/equip loops and state-mismatch replans.
+const MAX_LOOP_GUARD = 64;
+const MAX_REPLANS = 8;
+const TAPE_OPS = ['buy', 'sell', 'refresh', 'equip', 'move', 'pickReward', 'destroy', 'useArt', 'levelUp', 'freeze'];
 
 function parseTileKey(key) {
   const parts = String(key).split(',');
@@ -39,11 +58,23 @@ function keepsLeftoverFunds(gd, ps) {
   return Array.isArray(gd?.leftoverKeptBands) && gd.leftoverKeptBands.includes(ps?.bandId);
 }
 
-function evalO(m, ps, board = ps?.board) {
+function trackedFork(m, ps, stats = null) {
+  if (stats) stats.forks++;
+  return forkShadow(m, ps);
+}
+
+function evalO(m, ps, board = ps?.board, stats = null) {
+  if (stats) stats.evalCalls++;
   return evalPrtsPrepEndExact(m, ps, board)?.activeLayers ?? 0;
 }
 
-function evalOWithRigOption(m, ps, board = ps?.board) {
+function evalInPlace(sm, sps, stats = null) {
+  if (stats) stats.evalCalls++;
+  return evalPrtsPrepEndInPlace(sm, sps)?.activeLayers ?? 0;
+}
+
+function evalOWithRigOption(m, ps, board = ps?.board, stats = null) {
+  if (stats) stats.evalCalls++;
   const { post, usedRig } = evalPrtsPrepEndWithOptionalRig(m, ps, board);
   return { activeLayers: post?.activeLayers ?? 0, usedRig };
 }
@@ -52,33 +83,39 @@ function evalOWithRigOption(m, ps, board = ps?.board) {
  * Measured marginal active stacks per fund spent on the final board (Spec v2 §1).
  * Reads O with `ps.round.spent` raised by 3 minus O, divided by 3; 0 when no spend converter with room is fielded.
  */
-export function measureSpendRate(sm, sps, board = sps?.board) {
+export function measureSpendRate(sm, sps, board = sps?.board, stats = null, o0 = null) {
   if (!sps?.round) return 0;
-  const o0 = evalO(sm, sps, board);
+  const baseO = o0 != null ? o0 : evalO(sm, sps, board, stats);
   const prevSpent = sps.round.spent ?? 0;
   sps.round.spent = prevSpent + SPEND_TRIGGER_DIVISOR;
   let o3;
   try {
-    o3 = evalO(sm, sps, board);
+    o3 = evalO(sm, sps, board, stats);
   } finally {
     sps.round.spent = prevSpent;
   }
-  return Math.max(0, (o3 - o0) / SPEND_TRIGGER_DIVISOR);
+  return Math.max(0, (o3 - baseO) / SPEND_TRIGGER_DIVISOR);
 }
 
 /**
- * Value of an action in stacks, accounting for exact mod-3 carry-over on `ps.round.spent`:
- * dO + rem * rateAfter (when converters cap, rateAfter is 0 so no over-credit).
+ * Data-derived G3 threshold (Amendment v2.1 B.2): spend-per-net-fund efficiency of the cheapest
+ * shop operator buy-and-sell, computed directly from GameData prices and sell refund.
  */
-function actionValueStacks(sm, sps, oBefore, spentBefore, oAfter) {
-  const dO = oAfter - oBefore;
-  const spentAfter = sps?.round?.spent ?? spentBefore;
-  const dSpent = spentAfter - spentBefore;
-  if (dSpent <= 0) return dO;
-  const triggers = Math.floor(spentAfter / SPEND_TRIGGER_DIVISOR) - Math.floor(spentBefore / SPEND_TRIGGER_DIVISOR);
-  const rem = dSpent - (triggers * SPEND_TRIGGER_DIVISOR);
-  if (rem === 0) return dO;
-  return dO + (rem * measureSpendRate(sm, sps));
+function computePrice2Ratio(gd) {
+  let minPrice = Infinity;
+  let minId = null;
+  for (const id of gd?.visibleChess || []) {
+    if (gd.isGolden?.(id)) continue;
+    const p = gd.chessPrice?.(id);
+    if (Number.isFinite(p) && p > 1 && p < minPrice) {
+      minPrice = p;
+      minId = id;
+    }
+  }
+  if (!minId) return 1;
+  const refund = pieceSellRefund(gd, { kind: 'chess', id: minId });
+  const netCost = Math.max(1, minPrice - refund);
+  return minPrice / netCost;
 }
 
 function ensureLastPrepLog(ps, round) {
@@ -88,7 +125,12 @@ function ensureLastPrepLog(ps, round) {
         round,
         moves: [],
         bossChecks: [],
-        paidRefreshesWithPositiveBuy: 0,
+        uv35Checks: [],
+        planMismatches: [],
+        generatorStats: [],
+        chosenPlan: null,
+        chosenO: null,
+        g0O: null,
         elapsedMs: 0,
       },
       enumerable: false,
@@ -97,6 +139,38 @@ function ensureLastPrepLog(ps, round) {
     });
   }
   return ps._prtsLastPrepLog;
+}
+
+function cheapStateSig(ps) {
+  const hand = (ps?.hand || []).map((x) => (x ? x.id : '')).join(',');
+  const shop = (ps?.shop?.slots || []).map((s) => (s && !s.sold ? s.id : '')).join(',');
+  const offers = Array.isArray(ps?.offers) ? ps.offers.length : 0;
+  return `${ps?.funds ?? 0}|${hand}|${shop}|${offers}`;
+}
+
+function attachTapeRecorder(sps, { protectedUids = null } = {}) {
+  const tape = [];
+  let recording = true;
+  for (const op of TAPE_OPS) {
+    const orig = sps[op];
+    if (typeof orig !== 'function') continue;
+    sps[op] = (...args) => {
+      if (op === 'sell' && protectedUids && protectedUids.has(args[0])) {
+        return { error: 'UV34_PROTECTED' };
+      }
+      const res = orig.apply(sps, args);
+      if (recording && res?.ok !== false && !res?.error) {
+        tape.push({ op, args: args.slice(), sigAfter: cheapStateSig(sps) });
+      }
+      return res;
+    };
+  }
+  return {
+    tape,
+    setRecording(on) {
+      recording = !!on;
+    },
+  };
 }
 
 function boardSignature(board, ps) {
@@ -139,14 +213,13 @@ function snapshotBoardState(ps) {
 
 function restoreBoardState(ps, snap) {
   const wantOnBoard = new Map(snap.board.map((e) => [e.uid, e]));
-  // Move back any piece that entered the board and does not belong there.
   for (const [, p] of [...ps.board.entries()]) {
     if (!p || p.kind !== 'chess' || wantOnBoard.has(p.uid)) continue;
     const targetIdx = snap.handIdx.get(p.uid);
     const idx = targetIdx != null && !ps.hand[targetIdx] ? targetIdx : freeSlot(ps.hand);
     if (idx >= 0) tryAction(() => ps.move(p.uid, { area: 'hand', idx }));
   }
-  // Restore every original board piece to its exact tile and direction.
+  // Two-pass placement (matches botPrtsPlacement.js) so vacated tiles open on pass 2.
   for (let pass = 0; pass < 2; pass++) {
     for (const e of snap.board) {
       const loc = ps.find(e.uid);
@@ -233,9 +306,9 @@ function looseItemsOf(ps) {
 /**
  * Pick every pending reward offer by exact shadow `O + funds * rate`.
  */
-function pickOffersByExactO(sm, sps, { log = null } = {}) {
+function pickOffersByExactO(sm, sps, { log = null, stats = null } = {}) {
   let guard = 0;
-  while (sps.offers?.length > 0 && guard++ < 64) {
+  while (sps.offers?.length > 0 && guard++ < MAX_LOOP_GUARD) {
     const offer = sps.offers[0];
     const slots = offer?.slots || [];
     if (!slots.length || freeSlot(sps.hand) < 0) break;
@@ -247,16 +320,13 @@ function pickOffersByExactO(sm, sps, { log = null } = {}) {
 
     for (let idx = 0; idx < slots.length; idx++) {
       if (!slots[idx]) continue;
-      const { sm: tm, sps: tps } = forkShadow(sm, sps);
+      const { sm: tm, sps: tps } = trackedFork(sm, sps, stats);
       if (!tryAction(() => tps.pickReward(idx))) continue;
-      if (tps.offers?.length > 0) {
-        // Greedy nested offer pick avoided; score directly after immediate equips + board check.
-      }
-      equipLastPrepByExactO(tm, tps);
-      tryBestSingleBoardMove(tm, tps);
-      const o = evalO(tm, tps);
-      const rate = measureSpendRate(tm, tps);
+      equipLastPrepByExactO(tm, tps, { equipZeroGain: false, stats });
+      tryBestSingleBoardMove(tm, tps, null, stats);
       const funds = tps.funds ?? 0;
+      const o = evalO(tm, tps, tps.board, stats);
+      const rate = measureSpendRate(tm, tps, tps.board, stats, o);
       const sc = o + (funds * rate);
       if (
         sc > bestScore
@@ -270,50 +340,60 @@ function pickOffersByExactO(sm, sps, { log = null } = {}) {
       }
     }
 
-    const oBefore = evalO(sm, sps);
+    const oBefore = log ? evalO(sm, sps, sps.board, stats) : 0;
     const pickedId = slots[bestIdx]?.id ?? null;
     if (!tryAction(() => sps.pickReward(bestIdx))) break;
     if (log) {
-      log.moves.push({ op: 'pickReward', idx: bestIdx, itemId: pickedId, oBefore, oAfter: evalO(sm, sps) });
+      log.moves.push({ op: 'pickReward', idx: bestIdx, itemId: pickedId, oBefore, oAfter: evalO(sm, sps, sps.board, stats) });
     }
   }
 }
 
 /**
- * Equip every loose item in hand/temp onto the legal board carrier that maximizes exact `O`
- * (tie-breaking on measured spend rate, then tier, then uid).
- * Handles emblem + loose morph synergy on the trial copy so both items equip together.
+ * Equip loose items in hand/temp onto the legal board carrier maximizing exact `O`
+ * (tie-breaking on measured spend rate, pair bonus, tier, uid).
+ * Amendment v2.1 Part C: when `equipZeroGain` is false (during cycling), hold items whose exact
+ * gain is 0 (e.g. unpaired bridge morphs) in hand until the final equip pass.
  */
-export function equipLastPrepByExactO(m, ps, { log = null } = {}) {
+export function equipLastPrepByExactO(m, ps, { log = null, equipZeroGain = true, stats = null } = {}) {
   const gd = gdOf(m, ps);
   if (!ps) return 0;
-  useImmediateConsumables(m, ps, { takeOffers: () => pickOffersByExactO(m, ps, { log }) });
+  useImmediateConsumables(m, ps, { takeOffers: () => pickOffersByExactO(m, ps, { log, stats }) });
 
   let equipped = 0;
-  for (let guard = 0; guard < 64; guard++) {
+  const equipCap = gd.equipPerChess || 2;
+  for (let guard = 0; guard < MAX_LOOP_GUARD; guard++) {
     const loose = looseItemsOf(ps);
     if (!loose.length) break;
 
-    let bestMove = null;
-    const oBase = evalO(m, ps);
+    const oBase = evalO(m, ps, ps.board, stats);
+    const rateBase = equipZeroGain ? 0 : measureSpendRate(m, ps, ps.board, stats, oBase);
     const looseMorph = loose.find((x) => gd.item(x.id)?.canGiveBond) || null;
-    const equipCap = gd.equipPerChess || 2;
+    const seenItemIds = new Set();
+    let bestMove = null;
+    const ensureRate = (c) => {
+      if (c.rateAfter < 0) {
+        c.rateAfter = measureSpendRate(c.tm, c.tps, c.tps.board, stats, c.oAfter);
+      }
+      return c.rateAfter;
+    };
 
     for (const item of loose) {
       if (!ps.find(item.uid)) continue;
+      if (seenItemIds.has(item.id)) continue;
+      seenItemIds.add(item.id);
       const rec = gd.item(item.id);
       if (!rec) continue;
       const carriers = listLegalCarriers(m, ps, gd, rec);
       if (!carriers.length) continue;
 
       for (const carrier of carriers) {
-        const { sm: tm, sps: tps } = forkShadow(m, ps);
+        const { sm: tm, sps: tps } = trackedFork(m, ps, stats);
         const tItem = tps.find(item.uid)?.piece;
         const tCarrier = tps.find(carrier.uid)?.piece;
         if (!tItem || !tCarrier) continue;
         if (!tryAction(() => tps.equip(tItem.uid, tCarrier.uid))) continue;
 
-        // If this is an unpaired emblem and another loose morph exists, test equipping the pair together.
         let pairedMorphUid = null;
         if (
           looseMorph
@@ -328,11 +408,15 @@ export function equipLastPrepByExactO(m, ps, { log = null } = {}) {
           }
         }
 
-        const oAfter = evalO(tm, tps);
+        const oAfter = evalO(tm, tps, tps.board, stats);
         const tier = gd.tierOf(carrier.id) || 1;
-        const needTie = !bestMove || oAfter === bestMove.oAfter;
-        const rateAfter = needTie ? measureSpendRate(tm, tps) : -1;
+        let rateAfter = -1;
+        if (!equipZeroGain && oAfter <= oBase) {
+          rateAfter = measureSpendRate(tm, tps, tps.board, stats, oAfter);
+          if (rateAfter <= rateBase) continue;
+        }
         const pairBonus = (pairedMorphUid != null && oAfter > oBase) ? 1 : 0;
+
         const cand = {
           itemUid: item.uid,
           itemId: item.id,
@@ -343,23 +427,35 @@ export function equipLastPrepByExactO(m, ps, { log = null } = {}) {
           rateAfter,
           pairBonus,
           tier,
+          tm,
+          tps,
         };
-        if (
-          !bestMove
-          || cand.oAfter > bestMove.oAfter
-          || (cand.oAfter === bestMove.oAfter && cand.rateAfter > bestMove.rateAfter)
-          || (cand.oAfter === bestMove.oAfter && cand.rateAfter === bestMove.rateAfter && cand.pairBonus > bestMove.pairBonus)
-          || (cand.oAfter === bestMove.oAfter && cand.rateAfter === bestMove.rateAfter && cand.pairBonus === bestMove.pairBonus && cand.tier > bestMove.tier)
-          || (cand.oAfter === bestMove.oAfter && cand.rateAfter === bestMove.rateAfter && cand.pairBonus === bestMove.pairBonus && cand.tier === bestMove.tier && cand.carrierUid < bestMove.carrierUid)
-        ) {
-          if (cand.rateAfter < 0) cand.rateAfter = measureSpendRate(tm, tps);
-          bestMove = cand;
+        let beats = false;
+        if (!bestMove || cand.oAfter > bestMove.oAfter) {
+          beats = true;
+        } else if (cand.oAfter === bestMove.oAfter) {
+          const cRate = ensureRate(cand);
+          const bRate = ensureRate(bestMove);
+          if (
+            cRate > bRate
+            || (cRate === bRate && cand.pairBonus > bestMove.pairBonus)
+            || (cRate === bRate && cand.pairBonus === bestMove.pairBonus && cand.tier > bestMove.tier)
+            || (cRate === bRate && cand.pairBonus === bestMove.pairBonus && cand.tier === bestMove.tier && cand.carrierUid < bestMove.carrierUid)
+          ) {
+            beats = true;
+          }
         }
+        if (beats) bestMove = cand;
       }
     }
 
+    if (bestMove) {
+      bestMove.tm = null;
+      bestMove.tps = null;
+    }
+
     if (!bestMove) break;
-    const oBefore = evalO(m, ps);
+    const oBefore = log ? evalO(m, ps, ps.board, stats) : 0;
     if (!tryAction(() => ps.equip(bestMove.itemUid, bestMove.carrierUid))) break;
     equipped++;
     if (log) {
@@ -368,11 +464,11 @@ export function equipLastPrepByExactO(m, ps, { log = null } = {}) {
         itemId: bestMove.itemId,
         targetId: bestMove.carrierId,
         oBefore,
-        oAfter: evalO(m, ps),
+        oAfter: evalO(m, ps, ps.board, stats),
       });
     }
     if (bestMove.pairedMorphUid != null && ps.find(bestMove.pairedMorphUid)) {
-      const mBefore = evalO(m, ps);
+      const mBefore = log ? evalO(m, ps, ps.board, stats) : 0;
       if (tryAction(() => ps.equip(bestMove.pairedMorphUid, bestMove.carrierUid))) {
         equipped++;
         if (log) {
@@ -381,7 +477,7 @@ export function equipLastPrepByExactO(m, ps, { log = null } = {}) {
             itemId: looseMorph?.id ?? null,
             targetId: bestMove.carrierId,
             oBefore: mBefore,
-            oAfter: evalO(m, ps),
+            oAfter: evalO(m, ps, ps.board, stats),
           });
         }
       }
@@ -390,14 +486,25 @@ export function equipLastPrepByExactO(m, ps, { log = null } = {}) {
   return equipped;
 }
 
-function findBestSingleBoardMove(m, ps, { rejectedPairs = null, onlyIncomingUids = null, checkRig = true } = {}) {
+function findBestSingleBoardMove(m, ps, { rejectedPairs = null, onlyIncomingUids = null, checkRig = true, stats = null, curO = null } = {}) {
   const gd = gdOf(m, ps);
-  const evalFn = checkRig ? evalOWithRigOption : (mm, pp, b) => ({ activeLayers: evalO(mm, pp, b), usedRig: false });
-  const curEval = evalFn(m, ps, ps.board);
-  const curO = curEval.activeLayers;
-  const handChess = (ps.hand || []).filter((p) => (
-    p?.kind === 'chess' && (!onlyIncomingUids || onlyIncomingUids.has(p.uid))
-  ));
+  const evalFn = checkRig
+    ? (mm, pp, b) => evalOWithRigOption(mm, pp, b, stats)
+    : (mm, pp, b) => ({ activeLayers: evalO(mm, pp, b, stats), usedRig: false });
+  const baseO = curO != null ? curO : evalFn(m, ps, ps.board).activeLayers;
+  const dedup = !rejectedPairs || rejectedPairs.size === 0;
+  const seenHandKeys = dedup ? new Set() : null;
+  const handChess = [];
+  for (const p of ps.hand || []) {
+    if (!p || p.kind !== 'chess') continue;
+    if (onlyIncomingUids && !onlyIncomingUids.has(p.uid)) continue;
+    if (seenHandKeys) {
+      const sig = `${p.id}|${(p.items || []).map((it) => it.id).join('+')}`;
+      if (seenHandKeys.has(sig)) continue;
+      seenHandKeys.add(sig);
+    }
+    handChess.push(p);
+  }
   if (!handChess.length) return null;
 
   let best = null;
@@ -409,14 +516,13 @@ function findBestSingleBoardMove(m, ps, { rejectedPairs = null, onlyIncomingUids
     const legal = legalTiles(deployMap, inRec.deployPos || inRec.pos || 'all');
     if (!legal.length) continue;
 
-    // (a) Add onto first unoccupied legal tile when deploy cap allows.
     if (ps.deployCount < ps.deployCap) {
       const freeTile = legal.find(([lr, lc]) => !ps.board.has(`${lr},${lc}`));
       if (freeTile) {
         const trial = new Map(ps.board);
         trial.set(`${freeTile[0]},${freeTile[1]}`, incoming);
         const ev = evalFn(m, ps, trial);
-        if (ev.activeLayers > curO && (!best || ev.activeLayers > best.oAfter)) {
+        if (ev.activeLayers > baseO && (!best || ev.activeLayers > best.oAfter)) {
           best = {
             kind: 'add',
             incoming,
@@ -431,11 +537,9 @@ function findBestSingleBoardMove(m, ps, { rejectedPairs = null, onlyIncomingUids
       }
     }
 
-    // (b) Swap incoming for each board piece.
     for (const [tileKey, outPiece] of ps.board.entries()) {
       if (!outPiece || outPiece.kind !== 'chess') continue;
-      const pairKey = `${incoming.uid}:${outPiece.uid}`;
-      if (rejectedPairs && rejectedPairs.has(pairKey)) continue;
+      if (rejectedPairs && rejectedPairs.has(`${incoming.uid}:${outPiece.uid}`)) continue;
 
       const trial = new Map(ps.board);
       trial.delete(tileKey);
@@ -450,7 +554,7 @@ function findBestSingleBoardMove(m, ps, { rejectedPairs = null, onlyIncomingUids
       }
       trial.set(`${targetR},${targetC}`, incoming);
       const ev = evalFn(m, ps, trial);
-      if (ev.activeLayers > curO && (!best || ev.activeLayers > best.oAfter)) {
+      if (ev.activeLayers > baseO && (!best || ev.activeLayers > best.oAfter)) {
         best = {
           kind: 'swap',
           incoming,
@@ -468,10 +572,25 @@ function findBestSingleBoardMove(m, ps, { rejectedPairs = null, onlyIncomingUids
   return best;
 }
 
-function tryBestSingleBoardMove(m, ps, onlyIncomingUids = null) {
-  const mv = findBestSingleBoardMove(m, ps, { onlyIncomingUids, checkRig: false });
+function executeBoardSwap(ps, mv) {
+  const inLoc = ps.find(mv.incoming.uid);
+  const outLoc = ps.find(mv.outPiece.uid);
+  if (!inLoc || !outLoc) return false;
+  if (`${mv.r},${mv.c}` === outLoc.key) {
+    return tryAction(() => ps.move(mv.incoming.uid, { area: 'board', row: mv.r, col: mv.c }, mv.dir));
+  }
+  const hSlot = freeSlot(ps.hand);
+  if (hSlot >= 0) {
+    if (!tryAction(() => ps.move(mv.outPiece.uid, { area: 'hand', idx: hSlot }))) return false;
+    return tryAction(() => ps.move(mv.incoming.uid, { area: 'board', row: mv.r, col: mv.c }, mv.dir));
+  }
+  return false;
+}
+
+function tryBestSingleBoardMove(m, ps, onlyIncomingUids = null, stats = null, curO = null) {
+  const baseO = curO != null ? curO : evalO(m, ps, ps.board, stats);
+  const mv = findBestSingleBoardMove(m, ps, { onlyIncomingUids, checkRig: false, stats, curO: baseO });
   if (!mv) return false;
-  const curO = evalO(m, ps);
   const snap = snapshotBoardState(ps);
   const moved = mv.kind === 'add'
     ? tryAction(() => ps.move(mv.incoming.uid, { area: 'board', row: mv.r, col: mv.c }, mv.dir))
@@ -481,60 +600,32 @@ function tryBestSingleBoardMove(m, ps, onlyIncomingUids = null) {
     return false;
   }
   if (mv.usedRig) applyHyperMultiplierRig(m, ps);
-  if (evalO(m, ps) <= curO) {
+  if (evalO(m, ps, ps.board, stats) <= baseO) {
     restoreBoardState(ps, snap);
     return false;
   }
   return true;
 }
 
-function executeBoardSwap(ps, mv) {
-  const inLoc = ps.find(mv.incoming.uid);
-  const outLoc = ps.find(mv.outPiece.uid);
-  if (!inLoc || !outLoc) return false;
-  const outKey = outLoc.key;
-  const wantKey = `${mv.r},${mv.c}`;
-  if (wantKey === outKey) {
-    return tryAction(() => ps.move(mv.incoming.uid, { area: 'board', row: mv.r, col: mv.c }, mv.dir));
-  }
-  const hSlot = freeSlot(ps.hand);
-  if (hSlot >= 0) {
-    if (!tryAction(() => ps.move(mv.outPiece.uid, { area: 'hand', idx: hSlot }))) return false;
-    return tryAction(() => ps.move(mv.incoming.uid, { area: 'board', row: mv.r, col: mv.c }, mv.dir));
-  }
-  // Full hand melee<->ranged swap: withdraw outPiece into incoming's hand slot by swapping directly if illegal not possible.
-  return false;
-}
-
-/**
- * Repeatedly apply the single board addition or swap that strictly raises exact `O` (Spec v2 §2.3).
- * Enforces UV34 boss-kill-time check when `enforceBossKill` is true and rolls back any move that
- * does not verify strictly higher `O`.
- */
 function optimizeFinalBoardByExactO(
   m,
   ps,
-  { enforceBossKill = false, realMatch = null, realPs = null, log = null, rejectedPairs = null, bossCache = null } = {},
+  { enforceBossKill = false, realMatch = null, realPs = null, log = null, rejectedPairs = null, bossCache = null, stats = null } = {},
 ) {
   const rejected = rejectedPairs || new Set();
   const maxIters = (ps.hand?.length || 0) + (ps.board?.size || 0);
-  let curO = evalO(m, ps);
+  let curO = evalO(m, ps, ps.board, stats);
 
   for (let iter = 0; iter < maxIters; iter++) {
-    const mv = findBestSingleBoardMove(m, ps, { rejectedPairs: rejected });
+    const mv = findBestSingleBoardMove(m, ps, { rejectedPairs: rejected, stats, curO });
     if (!mv) break;
 
     const snap = snapshotBoardState(ps);
     if (enforceBossKill && mv.kind === 'swap' && realMatch && realPs) {
-      const { sm: tm, sps: tps } = forkShadow(m, ps);
+      const { sm: tm, sps: tps } = trackedFork(m, ps, stats);
       const tIn = tps.find(mv.incoming.uid)?.piece;
       const tOut = tps.find(mv.outPiece.uid)?.piece;
-      if (!tIn || !tOut) {
-        rejected.add(`${mv.incoming.uid}:${mv.outPiece.uid}`);
-        continue;
-      }
-      const okMove = executeBoardSwap(tps, { ...mv, incoming: tIn, outPiece: tOut });
-      if (!okMove) {
+      if (!tIn || !tOut || !executeBoardSwap(tps, { ...mv, incoming: tIn, outPiece: tOut })) {
         rejected.add(`${mv.incoming.uid}:${mv.outPiece.uid}`);
         continue;
       }
@@ -564,7 +655,7 @@ function optimizeFinalBoardByExactO(
       continue;
     }
     if (mv.usedRig) applyHyperMultiplierRig(m, ps);
-    const verifiedO = evalO(m, ps);
+    const verifiedO = evalO(m, ps, ps.board, stats);
     if (verifiedO <= curO) {
       restoreBoardState(ps, snap);
       if (mv.outPiece) rejected.add(`${mv.incoming.uid}:${mv.outPiece.uid}`);
@@ -585,12 +676,8 @@ function optimizeFinalBoardByExactO(
   return curO;
 }
 
-/**
- * Evaluate which pieces can be sold on shadow copy with every returned item re-equipped cleanly
- * and without lowering `O`. Returns sorted list `{ uid, id, area, refund, oAfter, rAfter, gain }`.
- */
-function findLiquidablePieces(sm, sps, { excludeUids = null, onlyBench = false } = {}) {
-  const oBase = evalO(sm, sps);
+function findLiquidablePieces(sm, sps, { excludeUids = null, onlyBench = false, stats = null } = {}) {
+  const oBase = evalO(sm, sps, sps.board, stats);
   const out = [];
   const all = sps.allChess().filter((p) => p?.kind === 'chess');
 
@@ -604,7 +691,7 @@ function findLiquidablePieces(sm, sps, { excludeUids = null, onlyBench = false }
     const inHand = loc.area === 'hand';
     if (countFreeHand(sps) + (inHand ? 1 : 0) < itemCount) continue;
 
-    const { sm: tm, sps: tps } = forkShadow(sm, sps);
+    const { sm: tm, sps: tps } = trackedFork(sm, sps, stats);
     const tPiece = tps.find(p.uid)?.piece;
     if (!tPiece) continue;
     const itemUids = (tPiece.items || []).map((it) => it.uid);
@@ -614,7 +701,7 @@ function findLiquidablePieces(sm, sps, { excludeUids = null, onlyBench = false }
     const refund = (tps.funds ?? 0) - fundsBefore;
 
     if (itemUids.length > 0) {
-      equipLastPrepByExactO(tm, tps);
+      equipLastPrepByExactO(tm, tps, { equipZeroGain: true, stats });
       const looseAfter = itemUids.some((iuid) => {
         const iLoc = tps.find(iuid);
         return iLoc && (iLoc.area === 'hand' || iLoc.area === 'temp');
@@ -623,12 +710,12 @@ function findLiquidablePieces(sm, sps, { excludeUids = null, onlyBench = false }
     }
 
     if (loc.area === 'board') {
-      optimizeFinalBoardByExactO(tm, tps);
+      optimizeFinalBoardByExactO(tm, tps, { stats });
     }
 
-    const oAfter = evalO(tm, tps);
+    const rAfter = measureSpendRate(tm, tps, tps.board, stats);
+    const oAfter = evalInPlace(tm, tps, stats);
     if (oAfter < oBase) continue;
-    const rAfter = measureSpendRate(tm, tps);
     const gain = (oAfter - oBase) + (refund * rAfter);
     if (gain > 0 || (oAfter === oBase && refund > 0)) {
       out.push({ uid: p.uid, id: p.id, area: loc.area, refund, oAfter, rAfter, gain });
@@ -640,101 +727,33 @@ function findLiquidablePieces(sm, sps, { excludeUids = null, onlyBench = false }
 }
 
 /**
- * Free one hand slot on shadow or real seat by equipping loose items first, else selling the
- * bench chess piece with highest `oAfter + refund * rAfter` (without lowering `O` or stranding items).
+ * Free one hand slot by equipping valuable items first, else selling the best liquidable bench piece
+ * (without lowering `O` or stranding items).
  */
-export function freeLastPrepHandSlotByExactO(m, ps, { log = null, excludeUids = null } = {}) {
+export function freeLastPrepHandSlotByExactO(m, ps, { log = null, excludeUids = null, stats = null } = {}) {
   if (freeSlot(ps.hand) >= 0) return true;
-  equipLastPrepByExactO(m, ps, { log });
+  equipLastPrepByExactO(m, ps, { log, equipZeroGain: true, stats });
   if (freeSlot(ps.hand) >= 0) return true;
 
-  const cands = findLiquidablePieces(m, ps, { excludeUids, onlyBench: true });
+  const cands = findLiquidablePieces(m, ps, { excludeUids, onlyBench: true, stats });
   if (!cands.length) return false;
   const pick = cands[0];
-  const oBefore = evalO(m, ps);
+  const loc = ps.find(pick.uid);
+  const items = (loc?.piece?.items || []).map((it) => it.id);
+  const oBefore = log ? evalO(m, ps, ps.board, stats) : 0;
   if (!tryAction(() => ps.sell(pick.uid))) return false;
+  if (items.length > 0) equipLastPrepByExactO(m, ps, { equipZeroGain: true, stats });
   if (log) {
-    log.moves.push({ op: 'sell', reason: 'hand_room', id: pick.id, oBefore, oAfter: evalO(m, ps) });
+    log.moves.push({
+      op: items.length > 0 ? 'sell_and_reequip' : 'sell',
+      reason: 'hand_room',
+      id: pick.id,
+      ...(items.length > 0 ? { items } : {}),
+      oBefore,
+      oAfter: evalO(m, ps, ps.board, stats),
+    });
   }
-  equipLastPrepByExactO(m, ps, { log });
   return freeSlot(ps.hand) >= 0;
-}
-
-/**
- * Evaluate buying shop slot `slotIdx` on a fresh shadow copy (keep vs buy-and-sell-back for chess).
- */
-function evaluateShopSlot(sm, sps, slotIdx, oNow, rateNow, reserve) {
-  const slot = sps.shop?.slots?.[slotIdx];
-  if (!slot || slot.sold) return null;
-  const price = sps.priceOf(slot);
-  if (price > (sps.funds ?? 0)) return null;
-
-  const tryBranch = (sellBack) => {
-    const { sm: tm, sps: tps } = forkShadow(sm, sps);
-    const fundsBefore = tps.funds ?? 0;
-    const spentBefore = tps.round?.spent ?? 0;
-    let soldUidForRoom = null;
-
-    if (freeSlot(tps.hand) < 0) {
-      equipLastPrepByExactO(tm, tps);
-      if (freeSlot(tps.hand) < 0) {
-        const roomCands = findLiquidablePieces(tm, tps, { onlyBench: true });
-        if (!roomCands.length) return null;
-        if (!tryAction(() => tps.sell(roomCands[0].uid))) return null;
-        soldUidForRoom = roomCands[0].uid;
-      }
-    }
-
-    const beforeUids = new Set(tps.allChess().map((p) => p.uid));
-    const looseBefore = new Set(looseItemsOf(tps).map((it) => it.uid));
-    if (!tryAction(() => tps.buy(slotIdx))) return null;
-    pickOffersByExactO(tm, tps);
-    useImmediateConsumables(tm, tps, { takeOffers: () => pickOffersByExactO(tm, tps) });
-
-    if (sellBack) {
-      const gained = tps.allChess().filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid));
-      for (const p of gained) {
-        if (!tps.find(p.uid) || (p.items?.length || 0) > 0) continue;
-        tryAction(() => tps.sell(p.uid));
-      }
-    } else {
-      const hasNewItem = slot.kind === 'item' || looseItemsOf(tps).some((it) => !looseBefore.has(it.uid));
-      if (hasNewItem) equipLastPrepByExactO(tm, tps);
-      const newChessUids = new Set(
-        tps.allChess()
-          .filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid) && tps.find(p.uid)?.area === 'hand')
-          .map((p) => p.uid),
-      );
-      if (newChessUids.size > 0) tryBestSingleBoardMove(tm, tps, newChessUids);
-    }
-
-    if ((tps.funds ?? 0) < reserve) return null;
-    const oAfter = evalO(tm, tps);
-    const cost = fundsBefore - (tps.funds ?? 0);
-    const val = actionValueStacks(tm, tps, oNow, spentBefore, oAfter);
-    const eligible = cost <= 0
-      ? (val > 0 || cost < 0)
-      : (val > 0 && (val / cost) > rateNow);
-    if (!eligible) return null;
-
-    return {
-      slotIdx,
-      slotId: slot.id,
-      kind: slot.kind,
-      sellBack,
-      soldUidForRoom,
-      cost,
-      val,
-      ratio: cost > 0 ? val / cost : Infinity,
-      oAfter,
-    };
-  };
-
-  const keepCand = tryBranch(false);
-  const sellCand = slot.kind === 'chess' ? tryBranch(true) : null;
-  if (!keepCand) return sellCand;
-  if (!sellCand) return keepCand;
-  return compareSlotCands(sellCand, keepCand) < 0 ? sellCand : keepCand;
 }
 
 function compareSlotCands(a, b) {
@@ -753,210 +772,522 @@ function compareSlotCands(a, b) {
   return a.slotIdx - b.slotIdx;
 }
 
-function pickBestShopBuy(sm, sps, reserve) {
-  const oNow = evalO(sm, sps);
-  const rateNow = measureSpendRate(sm, sps);
-  const slots = sps.shop?.slots || [];
-  let best = null;
-  for (let i = 0; i < slots.length; i++) {
-    const cand = evaluateShopSlot(sm, sps, i, oNow, rateNow, reserve);
-    if (cand && compareSlotCands(cand, best) < 0) best = cand;
+function isEligibleByMode(mode, cost, val, rateNow, price2Ratio) {
+  if (mode === 'cost0') return cost <= 0 && (val > 0 || cost < 0);
+  if (cost <= 0) return val > 0 || cost < 0;
+  if (val <= 0) return false;
+  const ratio = val / cost;
+  if (mode === 'g3') {
+    return rateNow === 0 || ratio >= (price2Ratio * rateNow);
   }
-  return best;
+  return ratio > rateNow;
 }
 
-function applySlotActionOnShadow(sm, sps, cand, actions) {
+function canIncomingPieceRaiseOOnFullBoard(gd, ps, piece) {
+  if (!piece || piece.kind !== 'chess') return false;
+  if ((ps.deployCount ?? ps.board.size) < (ps.deployCap ?? Infinity)) return true;
+  if ((piece.items?.length || 0) > 0 || gd.isGolden?.(piece.id)) return true;
+  const rec = gd.chess(piece.id);
+  if (!rec) return false;
+  const gids = rec.garrisonIds || [];
+  if (gids.some((gid) => gd.garrison(gid)?.eventType === 'SERVER_PREP_FIN')) return true;
+
+  const boardGarrisonBonds = new Set();
+  for (const [, bp] of ps.board.entries()) {
+    if (!bp || bp.kind !== 'chess') continue;
+    for (const gid of gd.chess(bp.id)?.garrisonIds || []) {
+      const g = gd.garrison(gid);
+      if (g?.eventType !== 'SERVER_PREP_FIN') continue;
+      const rawBond = g.bbStr?.bond;
+      if (typeof rawBond === 'string') {
+        for (const b of rawBond.split(',')) {
+          const trimmed = b.trim();
+          if (trimmed) boardGarrisonBonds.add(trimmed);
+        }
+      }
+    }
+  }
+
+  for (const b of rec.bonds || []) {
+    if ((ps.layers?.[b] || 0) > 0) return true;
+    if (boardGarrisonBonds.has(b)) return true;
+    const t0 = thresholdsOf(gd, b)?.[0];
+    if (t0 != null && ((ps.bonds?.[b]?.count || 0) + 1) >= t0) return true;
+  }
+  return false;
+}
+
+function evaluateShopSlot(baseM, basePs, slotIdx, origFundsBefore, origSpentBefore, oNow, rateNow, mode, soldUidForRoom, freedByEquip, stats) {
+  const slot = basePs.shop?.slots?.[slotIdx];
+  if (!slot || slot.sold) return null;
+  const price = basePs.priceOf(slot);
+  if (price > (basePs.funds ?? 0)) return null;
+
+  // Fork once from prepared base state (hand-room check already hoisted in pickBestShopBuy).
+  const { sm: bm, sps: bps } = trackedFork(baseM, basePs, stats);
+  const beforeUids = new Set(bps.allChess().map((p) => p.uid));
+  const looseBefore = new Set(looseItemsOf(bps).map((it) => it.uid));
+  if (!tryAction(() => bps.buy(slotIdx))) return null;
+  pickOffersByExactO(bm, bps, { stats });
+  useImmediateConsumables(bm, bps, { takeOffers: () => pickOffersByExactO(bm, bps, { stats }) });
+
+  let keepRaw = null;
+  let sellRaw = null;
+
+  // Score sellBack branch first on a copy of post-buy state.
+  if (slot.kind === 'chess') {
+    const { sm: s2m, sps: s2ps } = trackedFork(bm, bps, stats);
+    const gained = s2ps.allChess().filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid));
+    for (const p of gained) {
+      if (!s2ps.find(p.uid) || (p.items?.length || 0) > 0) continue;
+      tryAction(() => s2ps.sell(p.uid));
+    }
+    const cost = origFundsBefore - (s2ps.funds ?? 0);
+    if (mode !== 'cost0' || cost <= 0) {
+      const spentAfter = s2ps.round?.spent ?? origSpentBefore;
+      const oAfter = evalInPlace(s2m, s2ps, stats);
+      const dSpent = spentAfter - origSpentBefore;
+      const triggers = Math.floor(spentAfter / SPEND_TRIGGER_DIVISOR) - Math.floor(origSpentBefore / SPEND_TRIGGER_DIVISOR);
+      const rem = dSpent - (triggers * SPEND_TRIGGER_DIVISOR);
+      const val = (oAfter - oNow) + (rem > 0 ? rem * rateNow : 0);
+      sellRaw = {
+        slotIdx,
+        slotId: slot.id,
+        kind: slot.kind,
+        sellBack: true,
+        soldUidForRoom,
+        freedByEquip,
+        cost,
+        val,
+        ratio: cost > 0 ? val / cost : Infinity,
+        oAfter,
+      };
+    }
+  }
+
+  // Score keep branch directly in-place on bm/bps (zero extra fork!).
+  const keepCostNow = origFundsBefore - (bps.funds ?? 0);
+  if (mode !== 'cost0' || keepCostNow <= 0) {
+    const hasNewItem = slot.kind === 'item' || looseItemsOf(bps).some((it) => !looseBefore.has(it.uid));
+    if (hasNewItem) equipLastPrepByExactO(bm, bps, { equipZeroGain: false, stats });
+    const bGd = gdOf(bm, bps);
+    const newChessUids = new Set(
+      bps.allChess()
+        .filter((p) => (
+          p?.kind === 'chess'
+          && !beforeUids.has(p.uid)
+          && bps.find(p.uid)?.area === 'hand'
+          && canIncomingPieceRaiseOOnFullBoard(bGd, bps, p)
+        ))
+        .map((p) => p.uid),
+    );
+    let reusedO = null;
+    if (newChessUids.size > 0) {
+      const baseO = evalO(bm, bps, bps.board, stats);
+      const moved = tryBestSingleBoardMove(bm, bps, newChessUids, stats, baseO);
+      if (!moved) reusedO = baseO;
+    }
+    const cost = origFundsBefore - (bps.funds ?? 0);
+    if (mode !== 'cost0' || cost <= 0) {
+      const spentAfter = bps.round?.spent ?? origSpentBefore;
+      const oAfter = reusedO != null ? reusedO : evalInPlace(bm, bps, stats);
+      const dSpent = spentAfter - origSpentBefore;
+      const triggers = Math.floor(spentAfter / SPEND_TRIGGER_DIVISOR) - Math.floor(origSpentBefore / SPEND_TRIGGER_DIVISOR);
+      const rem = dSpent - (triggers * SPEND_TRIGGER_DIVISOR);
+      const val = (oAfter - oNow) + (rem > 0 ? rem * rateNow : 0);
+      keepRaw = {
+        slotIdx,
+        slotId: slot.id,
+        kind: slot.kind,
+        sellBack: false,
+        soldUidForRoom,
+        freedByEquip,
+        cost,
+        val,
+        ratio: cost > 0 ? val / cost : Infinity,
+        oAfter,
+      };
+    }
+  }
+
+  return { sellRaw, keepRaw };
+}
+
+function pickBestFromRaw(raw, slotIdx, mode, rateNow, price2Ratio) {
+  if (!raw) return null;
+  let keepCand = null;
+  let sellCand = null;
+  if (raw.sellRaw && isEligibleByMode(mode, raw.sellRaw.cost, raw.sellRaw.val, rateNow, price2Ratio)) {
+    sellCand = raw.sellRaw.slotIdx === slotIdx ? raw.sellRaw : { ...raw.sellRaw, slotIdx };
+  }
+  if (raw.keepRaw && isEligibleByMode(mode, raw.keepRaw.cost, raw.keepRaw.val, rateNow, price2Ratio)) {
+    keepCand = raw.keepRaw.slotIdx === slotIdx ? raw.keepRaw : { ...raw.keepRaw, slotIdx };
+  }
+  if (!keepCand) return sellCand;
+  if (!sellCand) return keepCand;
+  return compareSlotCands(sellCand, keepCand) < 0 ? sellCand : keepCand;
+}
+
+function pickBestShopBuy(sm, sps, mode, price2Ratio, stats) {
+  const slots = sps.shop?.slots || [];
+  if (!slots.some((sl) => sl && !sl.sold && sps.priceOf(sl) <= (sps.funds ?? 0))) {
+    return { cand: null, g1Cand: null };
+  }
+
+  const origFundsBefore = sps.funds ?? 0;
+  const origSpentBefore = sps.round?.spent ?? 0;
+  const oNow = evalO(sm, sps, sps.board, stats);
+  const rateNow = measureSpendRate(sm, sps, sps.board, stats, oNow);
+
+  // Hoist hand-room preparation once per shop scan instead of repeating it on every slot.
+  let baseM = sm;
+  let basePs = sps;
+  let soldUidForRoom = null;
+  let freedByEquip = false;
+  if (freeSlot(sps.hand) < 0) {
+    const { sm: rm, sps: rps } = trackedFork(sm, sps, stats);
+    equipLastPrepByExactO(rm, rps, { equipZeroGain: false, stats });
+    if (freeSlot(rps.hand) >= 0) {
+      freedByEquip = true;
+    } else {
+      const roomCands = findLiquidablePieces(rm, rps, { onlyBench: true, stats });
+      if (!roomCands.length || !tryAction(() => rps.sell(roomCands[0].uid))) {
+        return { cand: null, g1Cand: null };
+      }
+      soldUidForRoom = roomCands[0].uid;
+      equipLastPrepByExactO(rm, rps, { equipZeroGain: true, stats });
+    }
+    baseM = rm;
+    basePs = rps;
+  }
+
+  const slotCache = new Map();
+  let best = null;
+  let bestG1 = null;
+  for (let i = 0; i < slots.length; i++) {
+    const sl = slots[i];
+    if (!sl || sl.sold) continue;
+    const price = basePs.priceOf(sl);
+    if (price > (basePs.funds ?? 0)) continue;
+    const cacheKey = `${sl.kind}:${sl.id}:${price}`;
+    let raw;
+    if (slotCache.has(cacheKey)) {
+      raw = slotCache.get(cacheKey);
+    } else {
+      raw = evaluateShopSlot(
+        baseM,
+        basePs,
+        i,
+        origFundsBefore,
+        origSpentBefore,
+        oNow,
+        rateNow,
+        mode,
+        soldUidForRoom,
+        freedByEquip,
+        stats,
+      );
+      slotCache.set(cacheKey, raw);
+    }
+    const cand = pickBestFromRaw(raw, i, mode, rateNow, price2Ratio);
+    if (cand && compareSlotCands(cand, best) < 0) best = cand;
+    if (mode === 'g3') {
+      const g1 = pickBestFromRaw(raw, i, 'g1', rateNow, price2Ratio);
+      if (g1 && compareSlotCands(g1, bestG1) < 0) bestG1 = g1;
+    }
+  }
+  return { cand: best, g1Cand: mode === 'g3' ? bestG1 : best };
+}
+
+function applySlotAction(sm, sps, cand, stats) {
+  if (cand.freedByEquip && freeSlot(sps.hand) < 0) {
+    equipLastPrepByExactO(sm, sps, { equipZeroGain: false, stats });
+  }
   if (cand.soldUidForRoom != null && sps.find(cand.soldUidForRoom)) {
-    const loc = sps.find(cand.soldUidForRoom);
+    if (freeSlot(sps.hand) < 0) equipLastPrepByExactO(sm, sps, { equipZeroGain: false, stats });
     if (tryAction(() => sps.sell(cand.soldUidForRoom))) {
-      actions.push({ op: 'sell', uid: cand.soldUidForRoom, id: loc?.piece?.id ?? null, reason: 'hand_room' });
-      equipLastPrepByExactO(sm, sps);
+      equipLastPrepByExactO(sm, sps, { equipZeroGain: true, stats });
     }
   }
   const beforeUids = new Set(sps.allChess().map((p) => p.uid));
   const looseBefore = new Set(looseItemsOf(sps).map((it) => it.uid));
-  const ok = tryAction(() => sps.buy(cand.slotIdx));
-  if (!ok) return false;
-  actions.push({ op: 'buy', slotIdx: cand.slotIdx, id: cand.slotId, sellBack: cand.sellBack });
-  pickOffersByExactO(sm, sps);
-  useImmediateConsumables(sm, sps, { takeOffers: () => pickOffersByExactO(sm, sps) });
+  if (!tryAction(() => sps.buy(cand.slotIdx))) return false;
+  pickOffersByExactO(sm, sps, { stats });
+  useImmediateConsumables(sm, sps, { takeOffers: () => pickOffersByExactO(sm, sps, { stats }) });
   if (cand.sellBack) {
     for (const p of sps.allChess()) {
       if (!p || p.kind !== 'chess' || beforeUids.has(p.uid) || !sps.find(p.uid)) continue;
       if ((p.items?.length || 0) > 0) continue;
-      if (tryAction(() => sps.sell(p.uid))) {
-        actions.push({ op: 'sell', uid: p.uid, id: p.id, reason: 'cycle' });
-      }
+      tryAction(() => sps.sell(p.uid));
     }
   } else {
     const hasNewItem = cand.kind === 'item' || looseItemsOf(sps).some((it) => !looseBefore.has(it.uid));
-    if (hasNewItem) equipLastPrepByExactO(sm, sps);
+    if (hasNewItem) equipLastPrepByExactO(sm, sps, { equipZeroGain: false, stats });
     const newChessUids = new Set(
       sps.allChess()
         .filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid) && sps.find(p.uid)?.area === 'hand')
         .map((p) => p.uid),
     );
-    if (newChessUids.size > 0) tryBestSingleBoardMove(sm, sps, newChessUids);
+    if (newChessUids.size > 0) tryBestSingleBoardMove(sm, sps, newChessUids, stats);
   }
   return true;
 }
 
-function simulateDepthVariant(baseMatch, basePs, refPrice, maxDepth, initActions) {
-  const results = [];
-  const snapshots = [];
-
-  // Roll out reserve = 0 trajectory (T0) from step 0..maxDepth.
-  const { sm: t0m, sps: t0ps } = forkShadow(baseMatch, basePs);
-  const t0Actions = initActions.slice();
-  const minFundsAfterStep = [];
-  const freeRefAtStep = [];
-
-  for (let s = 0; s <= maxDepth; s++) {
-    let minF = t0ps.funds ?? 0;
-    const freeRef = t0ps.shop?.freeRefreshes || 0;
-    for (let k = 0; k < MAX_LAST_PREP_ACTIONS; k++) {
-      const cand = pickBestShopBuy(t0m, t0ps, 0);
-      if (!cand) break;
-      if (!applySlotActionOnShadow(t0m, t0ps, cand, t0Actions)) break;
-      minF = Math.min(minF, t0ps.funds ?? 0);
+function spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats) {
+  if (keepsLeftoverFunds(gd, sps)) return;
+  for (let guard = 0; guard < MAX_LOOP_GUARD && (sps.funds ?? 0) >= 1; guard++) {
+    useImmediateConsumables(sm, sps, { takeOffers: () => pickOffersByExactO(sm, sps, { stats }) });
+    if (sps.offers?.length > 0) {
+      pickOffersByExactO(sm, sps, { stats });
+      continue;
     }
-    minFundsAfterStep.push(minF);
-    freeRefAtStep.push(freeRef);
-    snapshots.push({
-      step: s,
-      ...forkShadow(t0m, t0ps),
-      actions: t0Actions.slice(),
-    });
-    if (s < maxDepth) {
-      const needPaid = (t0ps.shop?.freeRefreshes || 0) <= 0;
-      if (needPaid && (t0ps.funds ?? 0) < refPrice) break;
-      if (!tryAction(() => t0ps.refresh())) break;
-      t0Actions.push({ op: 'refresh', paid: needPaid });
-    }
-  }
+    const { cand } = pickBestShopBuy(sm, sps, 'g1', 1, stats);
+    if (cand && applySlotAction(sm, sps, cand, stats)) continue;
 
-  for (let d = 0; d < snapshots.length; d++) {
-    let feasible = true;
-    for (let s = 0; s < d; s++) {
-      const need = Math.max(0, (d - s) - freeRefAtStep[s]) * refPrice;
-      if (minFundsAfterStep[s] < need) {
-        feasible = false;
+    let bought = false;
+    const slots = sps.shop?.slots || [];
+    for (let i = 0; i < slots.length; i++) {
+      const sl = slots[i];
+      if (!sl || sl.sold) continue;
+      const price = sps.priceOf(sl);
+      if (price <= 0 || price > (sps.funds ?? 0)) continue;
+      if (freeSlot(sps.hand) < 0 && !freeLastPrepHandSlotByExactO(sm, sps, { excludeUids: protectedUids, stats })) continue;
+      if (tryAction(() => sps.buy(i))) {
+        pickOffersByExactO(sm, sps, { stats });
+        equipLastPrepByExactO(sm, sps, { equipZeroGain: false, stats });
+        bought = true;
         break;
       }
     }
-
-    let fm;
-    let fps;
-    let actions;
-    if (feasible) {
-      fm = snapshots[d].sm;
-      fps = snapshots[d].sps;
-      actions = snapshots[d].actions;
-    } else {
-      const fresh = forkShadow(baseMatch, basePs);
-      fm = fresh.sm;
-      fps = fresh.sps;
-      actions = initActions.slice();
-      for (let s = 0; s <= d; s++) {
-        for (let k = 0; k < MAX_LAST_PREP_ACTIONS; k++) {
-          const remRef = d - s;
-          const freeNow = fps.shop?.freeRefreshes || 0;
-          const reserve = Math.max(0, remRef - freeNow) * refPrice;
-          const cand = pickBestShopBuy(fm, fps, reserve);
-          if (!cand) break;
-          if (!applySlotActionOnShadow(fm, fps, cand, actions)) break;
-        }
-        if (s < d) {
-          const needPaid = (fps.shop?.freeRefreshes || 0) <= 0;
-          if (needPaid && (fps.funds ?? 0) < refPrice) break;
-          if (!tryAction(() => fps.refresh())) break;
-          actions.push({ op: 'refresh', paid: needPaid });
-        }
-      }
-    }
-
-    equipLastPrepByExactO(fm, fps);
-    optimizeFinalBoardByExactO(fm, fps);
-    const finalO = evalO(fm, fps);
-    const finalFunds = fps.funds ?? 0;
-    results.push({ depth: d, finalO, finalFunds, actions });
+    if (bought) continue;
+    if ((sps.shop?.freeRefreshes || 0) > 0 && tryAction(() => sps.refresh())) continue;
+    if ((sps.funds ?? 0) >= refPrice && tryAction(() => sps.refresh())) continue;
+    break;
   }
-
-  return results;
 }
 
-function planBestLastPrepAction(m, ps, { bossProtectedUids = new Set() } = {}) {
-  const gd = gdOf(m, ps);
+function runLiquidationPhase(sm, sps, bossProtectedUids, stats) {
+  const liquidable = findLiquidablePieces(sm, sps, { excludeUids: bossProtectedUids, stats });
+  for (const entry of liquidable) {
+    const loc = sps.find(entry.uid);
+    if (!loc) continue;
+    const itemCount = loc.piece?.items?.length || 0;
+    const inHand = loc.area === 'hand';
+    if (countFreeHand(sps) + (inHand ? 1 : 0) < itemCount) continue;
+    const oBefore = evalO(sm, sps, sps.board, stats);
+    const { sm: tm, sps: tps } = trackedFork(sm, sps, stats);
+    const tPiece = tps.find(entry.uid)?.piece;
+    if (!tPiece) continue;
+    const itemUids = (tPiece.items || []).map((it) => it.uid);
+    if (!tryAction(() => tps.sell(entry.uid))) continue;
+    if (itemUids.length > 0) {
+      equipLastPrepByExactO(tm, tps, { equipZeroGain: true, stats });
+      const looseAfter = itemUids.some((iuid) => {
+        const iLoc = tps.find(iuid);
+        return iLoc && (iLoc.area === 'hand' || iLoc.area === 'temp');
+      });
+      if (looseAfter) continue;
+    }
+    if (evalInPlace(tm, tps, stats) < oBefore) continue;
+    if (tryAction(() => sps.sell(entry.uid))) {
+      if (itemUids.length > 0) equipLastPrepByExactO(sm, sps, { equipZeroGain: true, stats });
+    }
+  }
+}
+
+function runSearchGenerator(sm, sps, gd, genId, refPrice, price2Ratio, protectedUids, stats) {
+  let g3Fallback = false;
+  for (let step = 0; step < MAX_LAST_PREP_ACTIONS; step++) {
+    useImmediateConsumables(sm, sps, { takeOffers: () => pickOffersByExactO(sm, sps, { stats }) });
+    if (sps.offers?.length > 0) {
+      pickOffersByExactO(sm, sps, { stats });
+      continue;
+    }
+
+    let mode = 'g1';
+    if (genId === 'G2' && (sps.shop?.freeRefreshes || 0) > 0) mode = 'cost0';
+    else if (genId === 'G3' && !g3Fallback) mode = 'g3';
+
+    const { cand, g1Cand } = pickBestShopBuy(sm, sps, mode, price2Ratio, stats);
+    if (cand && applySlotAction(sm, sps, cand, stats)) continue;
+
+    if ((sps.shop?.freeRefreshes || 0) > 0) {
+      if (tryAction(() => sps.refresh())) continue;
+    }
+    if ((sps.funds ?? 0) >= refPrice) {
+      if (mode === 'g3' && g1Cand) {
+        g3Fallback = true;
+        if (applySlotAction(sm, sps, g1Cand, stats)) continue;
+      }
+      if (tryAction(() => sps.refresh())) continue;
+    }
+    if (mode === 'g3') {
+      g3Fallback = true;
+      continue;
+    }
+    break;
+  }
+  spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats);
+}
+
+function runStageEGenerator(sm, sps, gd, refPrice, protectedUids, stats) {
+  liquidateHiddenRoundDeadPieces(sm, sps);
+  useImmediateConsumables(sm, sps, { takeOffers: () => prtsTakeOffers(sm, sps) });
+  prtsTakeOffers(sm, sps);
+  if (shouldRunNaturalInfinite(sm, sps)) {
+    const gen = naturalInfinitePass(sm, sps, {
+      role: 'hyper',
+      reserve: 0,
+      useForesight: true,
+      maxActions: MAX_LAST_PREP_ACTIONS,
+      hold: null,
+    });
+    let guard = 0;
+    while (guard++ < MAX_LAST_PREP_ACTIONS && !gen.next().done) {
+      // Drain Stage E natural infinite loop synchronously.
+    }
+  }
+  prtsBossItemHunt(sm, sps, {
+    sellBench: false,
+    maxRefreshes: STAGE_E_HIDDEN_REFRESHES,
+    checkRefresh: null,
+    takeOffers: () => prtsTakeOffers(sm, sps),
+  });
+  spendRemainingToZero(sm, sps, gd, refPrice, protectedUids, stats);
+}
+
+function runOneGenerator(
+  m,
+  ps,
+  gd,
+  genId,
+  liquidateFirst,
+  refPrice,
+  price2Ratio,
+  bossProtectedUids,
+  liqBase = null,
+  includeLiqStats = false,
+) {
+  const t0 = Date.now();
+  const stats = {
+    forks: includeLiqStats && liqBase ? liqBase.stats.forks : 0,
+    evalCalls: includeLiqStats && liqBase ? liqBase.stats.evalCalls : 0,
+  };
+  const { sm, sps } = liqBase
+    ? trackedFork(liqBase.sm, liqBase.sps, stats)
+    : trackedFork(m, ps, stats);
+  const recorder = attachTapeRecorder(sps, { protectedUids: bossProtectedUids });
+
+  if (liquidateFirst && !liqBase) {
+    runLiquidationPhase(sm, sps, bossProtectedUids, stats);
+  }
+
+  if (genId === 'G0') {
+    runStageEGenerator(sm, sps, gd, refPrice, bossProtectedUids, stats);
+  } else {
+    runSearchGenerator(sm, sps, gd, genId, refPrice, price2Ratio, bossProtectedUids, stats);
+  }
+
+  equipLastPrepByExactO(sm, sps, { equipZeroGain: true, stats });
+  optimizeFinalBoardByExactO(sm, sps, { stats });
+  recorder.setRecording(false);
+
+  const finalEval = evalPrtsPrepEndExact(sm, sps, sps.board);
+  stats.evalCalls++;
+  const finalO = finalEval?.activeLayers ?? 0;
+  const finalFunds = sps.funds ?? 0;
+  const tape = liqBase && liqBase.tape.length > 0
+    ? [...liqBase.tape, ...recorder.tape]
+    : recorder.tape;
+  const ms = (Date.now() - t0) + (includeLiqStats && liqBase ? liqBase.ms : 0);
+
+  return {
+    id: `${genId}${liquidateFirst ? '+liq' : ''}`,
+    genId,
+    liquidateFirst,
+    finalO,
+    finalFunds,
+    actionsCount: tape.length,
+    tape,
+    stat: {
+      id: `${genId}${liquidateFirst ? '+liq' : ''}`,
+      genId,
+      liquidateFirst,
+      ms,
+      forks: stats.forks,
+      evalCalls: stats.evalCalls,
+      finalO,
+      finalFunds,
+      actionsCount: tape.length,
+    },
+  };
+}
+
+function chooseBestPlan(m, ps, gd, bossProtectedUids, log) {
   const refPrice = gd.refreshPrice || 1;
-  const variants = [{ liquidateFirst: false, initActions: [], sm: null, sps: null }];
+  const price2Ratio = computePrice2Ratio(gd);
 
-  const { sm: lBaseM, sps: lBasePs } = forkShadow(m, ps);
-  const liquidable = findLiquidablePieces(lBaseM, lBasePs, { excludeUids: bossProtectedUids });
-  if (liquidable.length > 0) {
-    const liqActions = [];
-    for (const entry of liquidable) {
-      if (!lBasePs.find(entry.uid)) continue;
-      const loc = lBasePs.find(entry.uid);
-      const itemCount = loc?.piece?.items?.length || 0;
-      const inHand = loc?.area === 'hand';
-      if (countFreeHand(lBasePs) + (inHand ? 1 : 0) < itemCount) continue;
-      const oBefore = evalO(lBaseM, lBasePs);
-      const { sm: tm, sps: tps } = forkShadow(lBaseM, lBasePs);
-      const tPiece = tps.find(entry.uid)?.piece;
-      if (!tPiece) continue;
-      const itemUids = (tPiece.items || []).map((it) => it.uid);
-      if (!tryAction(() => tps.sell(entry.uid))) continue;
-      if (itemUids.length > 0) {
-        equipLastPrepByExactO(tm, tps);
-        const looseAfter = itemUids.some((iuid) => {
-          const iLoc = tps.find(iuid);
-          return iLoc && (iLoc.area === 'hand' || iLoc.area === 'temp');
-        });
-        if (looseAfter) continue;
-      }
-      if (evalO(tm, tps) < oBefore) continue;
-      if (tryAction(() => lBasePs.sell(entry.uid))) {
-        liqActions.push({ op: 'sell', uid: entry.uid, id: entry.id, reason: 'liquidate', fromBoard: entry.area === 'board' });
-        if (itemUids.length > 0) equipLastPrepByExactO(lBaseM, lBasePs);
-      }
-    }
-    if (liqActions.length > 0) {
-      variants.push({ liquidateFirst: true, initActions: liqActions, sm: lBaseM, sps: lBasePs });
-    }
-  }
+  // Run liquidation once on a shared shadow base instead of repeating it across all +liq generators.
+  const liqT0 = Date.now();
+  const liqStats = { forks: 0, evalCalls: 0 };
+  const { sm: liqSm, sps: liqSps } = trackedFork(m, ps, liqStats);
+  const liqRecorder = attachTapeRecorder(liqSps, { protectedUids: bossProtectedUids });
+  runLiquidationPhase(liqSm, liqSps, bossProtectedUids, liqStats);
+  liqRecorder.setRecording(false);
+  const liqMs = Date.now() - liqT0;
+  const hasLiquidation = liqRecorder.tape.length > 0;
+  const liqBase = hasLiquidation
+    ? { sm: liqSm, sps: liqSps, tape: liqRecorder.tape, stats: liqStats, ms: liqMs }
+    : null;
+  const variants = hasLiquidation ? [false, true] : [false];
+  const genIds = ['G0', 'G1', 'G2', 'G3'];
 
-  let best = null;
-  for (const v of variants) {
-    const base = v.sm ? { sm: v.sm, sps: v.sps } : forkShadow(m, ps);
-    const maxDepth = Math.min(
-      MAX_FORESIGHT_DEPTH,
-      (base.sps.shop?.freeRefreshes || 0) + Math.floor((base.sps.funds ?? 0) / refPrice),
-    );
-    const plans = simulateDepthVariant(base.sm, base.sps, refPrice, maxDepth, v.initActions);
-    for (const p of plans) {
-      if (
-        !best
-        || p.finalO > best.finalO
-        || (p.finalO === best.finalO && p.actions.length > 0 && best.actions.length === 0)
-        || (p.finalO === best.finalO && p.finalFunds > best.finalFunds)
-        || (p.finalO === best.finalO && p.finalFunds === best.finalFunds && p.depth < best.depth)
-      ) {
-        best = { ...p, liquidateFirst: v.liquidateFirst };
-      }
+  const plans = [];
+  let g0O = -Infinity;
+  let reportedLiqStats = false;
+
+  for (const genId of genIds) {
+    for (const liq of variants) {
+      const includeLiq = liq && !reportedLiqStats;
+      if (includeLiq) reportedLiqStats = true;
+      const plan = runOneGenerator(
+        m,
+        ps,
+        gd,
+        genId,
+        liq,
+        refPrice,
+        price2Ratio,
+        bossProtectedUids,
+        liq ? liqBase : null,
+        includeLiq,
+      );
+      plans.push(plan);
+      log.generatorStats.push(plan.stat);
+      if (genId === 'G0' && plan.finalO > g0O) g0O = plan.finalO;
     }
   }
 
+  let best = plans[0];
+  for (const p of plans.slice(1)) {
+    if (
+      p.finalO > best.finalO
+      || (p.finalO === best.finalO && p.finalFunds > best.finalFunds)
+      || (p.finalO === best.finalO && p.finalFunds === best.finalFunds && p.actionsCount < best.actionsCount)
+    ) {
+      best = p;
+    }
+  }
+
+  log.chosenPlan = best.id;
+  log.chosenO = best.finalO;
+  log.g0O = g0O;
   return best;
 }
 
-function hasPositiveBuyInCurrentShop(m, ps) {
-  return pickBestShopBuy(m, ps, 0) != null;
-}
-
 /**
- * Exact shadow-search last-prep generator (Spec v2 Step 1).
- * Executes the best plan's actions in the current shop, replanning after every real refresh,
- * reward pick, liquidation sell, or merge/offer spawn.
+ * Execute winning generator's tape on the real seat, replanning only on a state-signature mismatch
+ * or UV34 boss-kill refusal (Amendment v2.1 B.3 + C).
  */
 export function* runPrtsLastPrepSearchSteps(m, ps) {
   const gd = gdOf(m, ps);
@@ -966,194 +1297,174 @@ export function* runPrtsLastPrepSearchSteps(m, ps) {
   const log = ensureLastPrepLog(ps, m.round);
   const bossProtectedUids = new Set();
   const bossCache = new Map();
-  const refPrice = gd.refreshPrice || 1;
-  const keepsLeftover = keepsLeftoverFunds(gd, ps);
 
   try {
-    for (let iter = 0; iter < MAX_LAST_PREP_ACTIONS; iter++) {
-      useImmediateConsumables(m, ps, { takeOffers: () => pickOffersByExactO(m, ps, { log }) });
-      if (ps.offers?.length > 0) {
-        pickOffersByExactO(m, ps, { log });
-        yield;
-        continue;
-      }
+    for (let replan = 0; replan <= MAX_REPLANS; replan++) {
+      const plan = chooseBestPlan(m, ps, gd, bossProtectedUids, log);
+      let mismatched = false;
 
-      const plan = planBestLastPrepAction(m, ps, { bossProtectedUids });
-      if (!plan || !plan.actions.length) {
-        // Ensure zero unspent funds on bands that discard leftover funds (Invariant 1).
-        if (!keepsLeftover && (ps.funds ?? 0) >= 1) {
-          if (hasPositiveBuyInCurrentShop(m, ps)) {
-            const best = pickBestShopBuy(m, ps, 0);
-            if (best) {
-              const actions = [];
-              const oBefore = evalO(m, ps);
-              if (applySlotActionOnShadow(m, ps, best, actions)) {
-                log.moves.push({ op: 'buy', id: best.slotId, oBefore, oAfter: evalO(m, ps) });
-                yield;
-                continue;
-              }
-            }
-          }
-          // Try buying any affordable slot (spend down) before refreshing to zero.
-          const slots = ps.shop?.slots || [];
-          let spent = false;
-          for (let i = 0; i < slots.length; i++) {
-            const sl = slots[i];
-            if (!sl || sl.sold) continue;
-            const price = ps.priceOf(sl);
-            if (price <= 0 || price > (ps.funds ?? 0)) continue;
-            if (freeSlot(ps.hand) < 0 && !freeLastPrepHandSlotByExactO(m, ps, { log, excludeUids: bossProtectedUids })) continue;
-            const oBefore = evalO(m, ps);
-            if (tryAction(() => ps.buy(i))) {
-              log.moves.push({ op: 'spend_buy', id: sl.id, oBefore, oAfter: evalO(m, ps) });
-              pickOffersByExactO(m, ps, { log });
-              equipLastPrepByExactO(m, ps, { log });
-              spent = true;
-              break;
-            }
-          }
-          if (spent) {
-            yield;
-            continue;
-          }
-          if ((ps.funds ?? 0) >= refPrice) {
-            if ((ps.shop?.freeRefreshes || 0) <= 0 && hasPositiveBuyInCurrentShop(m, ps)) {
-              log.paidRefreshesWithPositiveBuy++;
-            }
-            const oBefore = evalO(m, ps);
-            if (tryAction(() => ps.refresh())) {
-              log.moves.push({ op: 'refresh', oBefore, oAfter: evalO(m, ps) });
-              yield;
-              continue;
-            }
-          }
-        }
-        break;
-      }
+      for (let i = 0; i < plan.tape.length; i++) {
+        const step = plan.tape[i];
+        const { op, args } = step;
 
-      // Execute actions of this plan within the current shop; replan immediately after any
-      // real refresh, reward pick, liquidation sell, or merge/offer spawn (Spec v2 §2.5).
-      let needReplan = false;
-      for (let ai = 0; ai < plan.actions.length && !needReplan; ai++) {
-        const act = plan.actions[ai];
-        if (act.op === 'sell') {
-          if (act.reason === 'cycle') continue;
-          const loc = ps.find(act.uid);
+        if (op === 'sell') {
+          const uid = args[0];
+          const loc = ps.find(uid);
           if (!loc) {
-            needReplan = true;
+            log.planMismatches.push({ replan, step: i, reason: 'missing_sell_uid', op, uid });
+            mismatched = true;
             break;
           }
           if (loc.area === 'board') {
             const { sm: tm, sps: tps } = forkShadow(m, ps);
-            const tPiece = tps.find(act.uid)?.piece;
-            if (!tPiece || !tryAction(() => tps.sell(act.uid))) {
-              bossProtectedUids.add(act.uid);
-              needReplan = true;
+            if (!tryAction(() => tps.sell(uid))) {
+              bossProtectedUids.add(uid);
+              log.planMismatches.push({ replan, step: i, reason: 'shadow_sell_failed', op, uid });
+              mismatched = true;
               break;
             }
-            equipLastPrepByExactO(tm, tps);
+            equipLastPrepByExactO(tm, tps, { equipZeroGain: true });
             optimizeFinalBoardByExactO(tm, tps);
             const allowed = checkBossKillTime(
               m,
               ps,
               ps.board,
               tps.board,
-              { kind: 'sell_fielded', outId: act.id },
+              { kind: 'sell_fielded', outId: loc.piece?.id ?? null },
               log,
               bossCache,
             );
             if (!allowed) {
-              bossProtectedUids.add(act.uid);
-              needReplan = true;
+              bossProtectedUids.add(uid);
+              log.planMismatches.push({ replan, step: i, reason: 'uv34_refused', op, uid });
+              mismatched = true;
               break;
             }
           }
-          const oBefore = evalO(m, ps);
-          if (tryAction(() => ps.sell(act.uid))) {
-            const oAfter = evalO(m, ps);
-            log.moves.push({ op: 'sell', reason: act.reason, id: act.id, oBefore, oAfter });
-            if (loc.piece?.items?.length) equipLastPrepByExactO(m, ps, { log });
-            yield;
-            if (act.reason === 'liquidate') needReplan = true;
-            continue;
-          }
-          bossProtectedUids.add(act.uid);
-          needReplan = true;
-          break;
-        }
 
-        if (act.op === 'buy') {
+          const items = (loc.piece?.items || []).map((it) => it.id);
+          const itemUidSet = new Set((loc.piece?.items || []).map((it) => it.uid));
           const oBefore = evalO(m, ps);
-          const beforeUids = new Set(ps.allChess().map((p) => p.uid));
-          const looseBefore = new Set(looseItemsOf(ps).map((it) => it.uid));
-          if (!tryAction(() => ps.buy(act.slotIdx))) {
-            needReplan = true;
+          const res = ps.sell(...args);
+          if (res?.error || res?.ok === false) {
+            log.planMismatches.push({ replan, step: i, reason: res?.error || 'sell_failed', op, uid });
+            mismatched = true;
             break;
           }
-          log.moves.push({ op: 'buy', id: act.id, sellBack: !!act.sellBack, oBefore, oAfter: evalO(m, ps) });
-          if (ps.offers?.length > 0) {
-            pickOffersByExactO(m, ps, { log });
-            yield;
-            needReplan = true;
-            break;
+
+          // Atomic sell + re-equip (Amendment v2.1 C): consume immediately following equips of dropped items.
+          let lastSig = step.sigAfter;
+          while (items.length > 0 && i + 1 < plan.tape.length && plan.tape[i + 1].op === 'equip') {
+            const eqStep = plan.tape[i + 1];
+            const eqRes = ps.equip(...eqStep.args);
+            if (eqRes?.error || eqRes?.ok === false) break;
+            itemUidSet.delete(eqStep.args[0]);
+            lastSig = eqStep.sigAfter;
+            i++;
           }
-          useImmediateConsumables(m, ps, { takeOffers: () => pickOffersByExactO(m, ps, { log }) });
-          if (act.sellBack) {
-            const gained = ps.allChess().filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid));
-            for (const p of gained) {
-              if (!ps.find(p.uid) || (p.items?.length || 0) > 0) continue;
-              const sBefore = evalO(m, ps);
-              if (tryAction(() => ps.sell(p.uid))) {
-                log.moves.push({ op: 'sell', reason: 'cycle', id: p.id, oBefore: sBefore, oAfter: evalO(m, ps) });
-              }
-            }
-          } else {
-            const hasNewItem = looseItemsOf(ps).some((it) => !looseBefore.has(it.uid));
-            if (hasNewItem) equipLastPrepByExactO(m, ps, { log });
-            const newChessUids = new Set(
-              ps.allChess()
-                .filter((p) => p?.kind === 'chess' && !beforeUids.has(p.uid) && ps.find(p.uid)?.area === 'hand')
-                .map((p) => p.uid),
-            );
-            if (newChessUids.size > 0) {
-              optimizeFinalBoardByExactO(m, ps, { enforceBossKill: true, realMatch: m, realPs: ps, log, bossCache });
-            }
+          if (itemUidSet.size > 0) {
+            equipLastPrepByExactO(m, ps, { equipZeroGain: true });
+          }
+
+          log.moves.push({
+            op: items.length > 0 ? 'sell_and_reequip' : 'sell',
+            id: loc.piece?.id ?? null,
+            ...(items.length > 0 ? { items } : {}),
+            oBefore,
+            oAfter: evalO(m, ps),
+          });
+          if (itemUidSet.size === 0 && cheapStateSig(ps) !== lastSig) {
+            log.planMismatches.push({ replan, step: i, reason: 'sig_mismatch', op, expected: lastSig, actual: cheapStateSig(ps) });
+            mismatched = true;
+            break;
           }
           yield;
           continue;
         }
 
-        if (act.op === 'refresh') {
-          const isPaid = (ps.shop?.freeRefreshes || 0) <= 0;
-          if (isPaid && hasPositiveBuyInCurrentShop(m, ps)) {
-            log.paidRefreshesWithPositiveBuy++;
+        if (op === 'move' && args[1]?.area === 'hand') {
+          const uid = args[0];
+          const loc = ps.find(uid);
+          const nextStep = i + 1 < plan.tape.length && plan.tape[i + 1].op === 'move' && plan.tape[i + 1].args[1]?.area === 'board'
+            ? plan.tape[i + 1]
+            : null;
+          if (loc?.area === 'board') {
+            const { sps: tps } = forkShadow(m, ps);
+            let okSim = tryAction(() => tps.move(...args));
+            if (okSim && nextStep) okSim = tryAction(() => tps.move(...nextStep.args));
+            if (okSim) {
+              const allowed = checkBossKillTime(
+                m,
+                ps,
+                ps.board,
+                tps.board,
+                { kind: nextStep ? 'board_swap' : 'bench_fielded', outId: loc.piece?.id ?? null },
+                log,
+                bossCache,
+              );
+              if (!allowed) {
+                bossProtectedUids.add(uid);
+                log.planMismatches.push({ replan, step: i, reason: 'uv34_refused', op, uid });
+                mismatched = true;
+                break;
+              }
+            }
           }
-          const oBefore = evalO(m, ps);
-          if (!tryAction(() => ps.refresh())) {
-            needReplan = true;
-            break;
+          if (nextStep) {
+            const oBefore = evalO(m, ps);
+            const r1 = ps.move(...args);
+            if (r1?.error || r1?.ok === false) {
+              log.planMismatches.push({ replan, step: i, reason: r1?.error || 'move_failed', op });
+              mismatched = true;
+              break;
+            }
+            const r2 = ps.move(...nextStep.args);
+            if (r2?.error || r2?.ok === false) {
+              log.planMismatches.push({ replan, step: i + 1, reason: r2?.error || 'move_failed', op: 'move' });
+              mismatched = true;
+              break;
+            }
+            log.moves.push({ op: 'board_swap', oBefore, oAfter: evalO(m, ps) });
+            if (cheapStateSig(ps) !== nextStep.sigAfter) {
+              log.planMismatches.push({ replan, step: i + 1, reason: 'sig_mismatch', op: 'move', expected: nextStep.sigAfter, actual: cheapStateSig(ps) });
+              mismatched = true;
+              break;
+            }
+            i++;
+            yield;
+            continue;
           }
-          log.moves.push({ op: 'refresh', paid: isPaid, oBefore, oAfter: evalO(m, ps) });
-          yield;
-          needReplan = true;
+        }
+
+        const oBefore = evalO(m, ps);
+        const fn = ps[op];
+        if (typeof fn !== 'function') continue;
+        const res = fn.apply(ps, args);
+        if (res?.error || res?.ok === false) {
+          log.planMismatches.push({ replan, step: i, reason: res?.error || `${op}_failed`, op });
+          mismatched = true;
           break;
         }
-        break;
+        log.moves.push({ op, oBefore, oAfter: evalO(m, ps) });
+        if (cheapStateSig(ps) !== step.sigAfter) {
+          log.planMismatches.push({ replan, step: i, reason: 'sig_mismatch', op, expected: step.sigAfter, actual: cheapStateSig(ps) });
+          mismatched = true;
+          break;
+        }
+        yield;
       }
+
+      if (!mismatched) break;
     }
   } finally {
     log.elapsedMs += Date.now() - t0;
   }
 
-  pickOffersByExactO(m, ps, { log });
-  equipLastPrepByExactO(m, ps, { log });
+  equipLastPrepByExactO(m, ps, { log, equipZeroGain: true });
 }
 
 /**
- * Final Last-Prep Board, Item & Spend-to-Zero Polish (Spec v2 Step 1).
- * 1. Equips all loose items onto legal board carriers maximizing exact `O`.
- * 2. Adds/swaps bench pieces strictly raising exact `O`, with UV34 boss-kill-time check and rollback.
- * 3. Spends any remaining funds to 0 (when the band discards leftover funds) via exact search.
+ * Final Last-Prep Board, Item & Spend-to-Zero Polish (Amendment v2.1).
  */
 export function finishPrtsLastPrepBoardAndItems(m, ps) {
   const gd = gdOf(m, ps);
@@ -1164,7 +1475,7 @@ export function finishPrtsLastPrepBoardAndItems(m, ps) {
   const bossCache = new Map();
 
   try {
-    equipLastPrepByExactO(m, ps, { log });
+    equipLastPrepByExactO(m, ps, { log, equipZeroGain: true });
     optimizeFinalBoardByExactO(m, ps, { enforceBossKill: true, realMatch: m, realPs: ps, log, bossCache });
 
     if (!keepsLeftoverFunds(gd, ps) && (ps.funds ?? 0) >= 1) {
@@ -1173,10 +1484,12 @@ export function finishPrtsLastPrepBoardAndItems(m, ps) {
       while (guard++ < MAX_LAST_PREP_ACTIONS && !gen.next().done) {
         // Drain synchronously.
       }
-      equipLastPrepByExactO(m, ps, { log });
+      equipLastPrepByExactO(m, ps, { log, equipZeroGain: true });
       optimizeFinalBoardByExactO(m, ps, { enforceBossKill: true, realMatch: m, realPs: ps, log, bossCache });
     }
   } finally {
     log.elapsedMs += Date.now() - t0;
   }
 }
+
+export { computePrice2Ratio };
