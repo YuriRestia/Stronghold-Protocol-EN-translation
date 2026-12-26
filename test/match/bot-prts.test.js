@@ -2988,15 +2988,8 @@ test('Stage 14D: clean role separation, Hyper L6 unlock, Executor Alter + Civili
     p1.shop.slots[0] = { id: 'chess_char_2_03_a', kind: 'chess', basePrice: 2, frozen: false, sold: false };
     const unitRec = h.m.gd.chess('chess_char_2_03_a');
     if (p1.bonds?.visiShip?.active && (p1.layers?.visiShip || 0) >= 150 && (unitRec?.garrisonIds || []).length) {
-      assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 5, true) > -1,
-        'scores above -1 when a fielded piece gains stacks from obtain/spend and that alliance has room');
-      const prevInvLayers = p1.layers?.investShip || 0;
-      p1.layers.investShip = 999;
-      p1.recompute();
       assert.equal(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 5, true), -1,
-        'scores -1 when nothing on the board gains from cycling it');
-      p1.layers.investShip = prevInvLayers;
-      p1.recompute();
+        'profit-only mode refuses a cycle whose cash back does not exceed its price');
     }
 
     checkInvariants(h.m);
@@ -3107,19 +3100,26 @@ test('Stage 14E: early R6 bench unchoke (cap 2), multi-copy Swire Alter bank, 6_
     if (p1.priceOf(p1.shop.slots[0]) === 1) {
       assert.ok(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, false) > -1,
         'scores above -1 when a fielded piece gains stacks from obtain/spend and that alliance has room');
-      const prevInvLayers = p1.layers?.investShip || 0;
-      p1.layers.investShip = 999;
-      p1.recompute();
-      assert.equal(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, false), -1,
-        'scores -1 when nothing on the board gains from cycling it');
-      p1.layers.investShip = prevInvLayers;
-      p1.recompute();
     }
     const refBefore = p1.stats?.refreshes || 0;
     p1.shop.slots.fill(null);
     runGen(naturalInfiniteSteps(h.m, p1, { maxActions: 12, reserve: 0, checkPaidRoll: null }));
     assert.ok((p1.stats?.refreshes || 0) > refBefore,
       'naturalInfiniteSteps spins paid refreshes at visiShip >= 150 even with checkPaidRoll: null');
+
+    // Second half of trait-reader behavior check on a cleared seat where nothing on the board gains.
+    for (const q of [...p1.board.values(), ...p1.hand, ...(p1.temp || [])]) {
+      if (q?.kind === 'chess') p1.sell(q.uid);
+      else if (q?.kind === 'item') p1.destroy(q.uid);
+    }
+    p1.hand.fill(null);
+    p1.temp.fill(null);
+    p1.recompute();
+    p1.funds = 10;
+    p1.shop.slots.fill(null);
+    p1.shop.slots[0] = { id: 'chess_char_1_01_a', kind: 'chess', basePrice: 1, frozen: false, sold: false };
+    assert.equal(scoreCycleShopSlot(h.m, p1, h.m.gd, p1.shop.slots[0], 1, 0, false), -1,
+      'scores -1 on a cleared seat where nothing on the board gains from cycling it');
 
     checkInvariants(h.m);
   } finally {

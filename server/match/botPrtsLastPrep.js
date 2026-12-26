@@ -224,6 +224,7 @@ function ensureLastPrepLog(ps, round) {
         chosenLine: null,
         chosenBoard: null,
         chosenO: null,
+        chosenEvalBeforePolish: null,
         chosenEval: null,
         chosenSig: null,
         realisedSigAfterSearch: null,
@@ -267,6 +268,9 @@ function ensureLastPrepLog(ps, round) {
     }
     if (!Array.isArray(ps._prtsLastPrepLog.evalBuildFailureSamples)) {
       ps._prtsLastPrepLog.evalBuildFailureSamples = [];
+    }
+    if (ps._prtsLastPrepLog.chosenEvalBeforePolish === undefined) {
+      ps._prtsLastPrepLog.chosenEvalBeforePolish = null;
     }
   }
   return ps._prtsLastPrepLog;
@@ -1801,7 +1805,7 @@ function combatFallbackDir(gd, chessRec, r, c, model) {
  * and `placementEquivClass` dedup, stopping each trial deterministically at `bestSoFar` kill ticks (Part D).
  * Records millisecond split: `rehMs`, `evalOMs`, `otherMs` (Part H).
  */
-function fillFreeSlotsByUv37(cand, cdBudget, log, timings, { evalTarget = null } = {}) {
+export function fillFreeSlotsByUv37(cand, cdBudget, log, timings, { evalTarget = null } = {}) {
   const t0 = nowMs();
   const cm = cand?.sm;
   const cps = cand?.sps;
@@ -2279,6 +2283,9 @@ function selectAndPolishWinner(candidates, cdBudget, log, boardStats, timings) {
   const ranked = candidates.slice().sort((a, b) => -compareCandidates(a, b));
   let winner = ranked[0];
   const second = ranked[1] || null;
+  const prePolishEvalByCand = new Map();
+  prePolishEvalByCand.set(winner, serializeEval(winner.eval));
+  if (second) prePolishEvalByCand.set(second, serializeEval(second.eval));
 
   fillFreeSlotsByUv37(winner, cdBudget, log, timings, { evalTarget: winner.eval });
   polishWinnerByUv37(winner, cdBudget, log, boardStats, timings, { evalTarget: winner.eval });
@@ -2305,6 +2312,7 @@ function selectAndPolishWinner(candidates, cdBudget, log, boardStats, timings) {
   log.chosenLine = winner.line;
   log.chosenBoard = winner.board;
   log.chosenO = winner.eval.activeLayers;
+  log.chosenEvalBeforePolish = prePolishEvalByCand.get(winner) ?? serializeEval(winner.eval);
   log.chosenEval = serializeEval(winner.eval);
   log.chosenSig = winner.sig;
   return winner;
@@ -2464,7 +2472,7 @@ function chooseBestNonHyperUv37Plan(m, ps, gd, log, runLegacyPath, passNum = 1) 
   return selectAndPolishWinner(candidates, cdBudget, log, boardStats, timings);
 }
 
-function* replayWinnerTapeSteps(m, ps, winner, log, { faultAtStep = null } = {}) {
+export function* replayWinnerTapeSteps(m, ps, winner, log, { faultAtStep = null } = {}) {
   for (let i = 0; i < winner.tape.length; i++) {
     if (faultAtStep === i) {
       const reason = 'injected_fault';

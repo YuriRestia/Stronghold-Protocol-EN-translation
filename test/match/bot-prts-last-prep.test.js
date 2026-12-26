@@ -6,9 +6,11 @@ import {
   cheapStateSig,
   diffStateSigFields,
   equipLastPrepByExactO,
+  fillFreeSlotsByUv37,
   findBestSingleBoardMove,
   finishPrtsLastPrepBoardAndItems,
   optimizeBoardStep,
+  replayWinnerTapeSteps,
   runLiquidationPhase,
   runPrtsLastPrepSearchSteps,
 } from '../../server/match/botPrtsLastPrep.js';
@@ -25,6 +27,7 @@ import {
   prtsHiddenCoreArrangeSteps,
   rehearsePrtsBossWithPrepEnd,
 } from '../../server/match/botPrtsPlacement.js';
+import { forkShadow } from '../../server/match/botPrtsPlanner.js';
 import { legalTiles, parseKey, placeClass, tileKey } from '../../server/match/board.js';
 import { PLAN_DIRS } from '../../server/match/bot.js';
 import { DATA, give, giveItem, makeMatch } from './harness.js';
@@ -851,4 +854,75 @@ test('Step U3 Part H: cdPolish reports numeric rehMs, evalOMs, otherMs for Parts
     const sum = bucket.rehMs + bucket.evalOMs + bucket.otherMs;
     assert.ok(Math.abs(sum - bucket.ms) <= 1.0, `${key} split (${sum}) should match total ms (${bucket.ms})`);
   }
+  assert.ok(p0._prtsLastPrepLog.chosenEvalBeforePolish, 'chosenEvalBeforePolish must be logged');
+  assert.equal(typeof p0._prtsLastPrepLog.chosenEvalBeforePolish.activeLayers, 'number');
+});
+
+test('Step U3b Part C: kept board with one free deploy slot adds positional piece using multiple facings and replays cleanly', () => {
+  const { m, p0 } = makeHiddenSeat({ bandId: 'band_lisa', funds: 0 });
+  p0.layers.yanShip = 999;
+  p0.layers.arcaneShip = 999;
+  p0.layers.skillfulShip = 999;
+  attachTestBossWave(m, p0);
+
+  // Fill deployCap - 1 tiles (leaving [12, 5] free beside *Astgenne at [12, 4]) so Part C has exactly 1 slot to fill.
+  // Give alliances room to scale + spent funds so Saria facing *Astgenne strictly improves activeLayers/killTime.
+  p0.layers.yanShip = 200;
+  p0.layers.arcaneShip = 200;
+  p0.layers.skillfulShip = 200;
+  p0.round.spent = 12;
+  place(m, p0, ASTGENNE_ELITE, [12, 4], 'RIGHT');
+  const fillerIds = [GRAIN_BUDS, AROMA, MOUNTAIN, SILVERASH, ARCHETTO_ELITE, FLAMETAIL_ELITE];
+  const fillerTiles = [[10, 3], [10, 4], [10, 5], [10, 7], [11, 3], [11, 4]];
+  for (let i = 0; i < fillerIds.length && p0.deployCount < p0.deployCap - 1; i++) {
+    place(m, p0, fillerIds[i], fillerTiles[i], 'RIGHT');
+  }
+  give(m, p0, SARIA, 'hand');
+  p0.recompute();
+  assert.equal(p0.deployCount, p0.deployCap - 1, 'precondition: exactly 1 free deploy slot');
+
+  const { sm, sps } = forkShadow(m, p0);
+  const startEval = rehearsePrtsBossWithPrepEnd(sm, sps, sps.board);
+  assert.equal(startEval.ok, true, `precondition: startEval must build (${startEval.reason || 'ok'})`);
+  const cand = {
+    line: 'G0+keepStart',
+    board: 'start_board',
+    sm,
+    sps,
+    eval: startEval,
+    sig: cheapStateSig(sps),
+    tape: [],
+    actionsCount: 0,
+    summary: {},
+  };
+  const log = {
+    moves: [],
+    planMismatches: [],
+    evalBuildFailures: 0,
+    evalBuildFailureSamples: [],
+    cdPolish: {
+      budgetCap: 40,
+      budgetUsed: 0,
+      partC: { tried: 0, accepted: 0, earlyStopped: 0, ms: 0, rehMs: 0, evalOMs: 0, otherMs: 0, byLine: [] },
+    },
+  };
+  const timings = { partCMs: 0 };
+  const cdBudget = { used: 0, cap: 40 };
+
+  fillFreeSlotsByUv37(cand, cdBudget, log, timings, { evalTarget: startEval });
+  assert.ok(log.cdPolish.partC.tried >= 2, `positional piece SARIA must be tried in >1 facing (tried=${log.cdPolish.partC.tried})`);
+  assert.ok(log.cdPolish.partC.accepted >= 1, 'Part C must add the positional piece into the free slot');
+  assert.equal(sps.deployCount, sps.deployCap, 'shadow board must fill the free slot');
+  assert.ok(cand.tape.length >= 1, 'Part C must record the placement move onto cand.tape');
+
+  // Replay cand.tape onto the live seat p0 and verify bit-exact match.
+  const replayRes = (() => {
+    const gen = replayWinnerTapeSteps(m, p0, cand, log);
+    let step = gen.next();
+    while (!step.done) step = gen.next();
+    return step.value;
+  })();
+  assert.equal(replayRes.ok, true, 'Part C tape must replay cleanly onto live seat');
+  assert.equal(log.planMismatches.length, 0, 'Part C replay must have 0 mismatches');
+  assert.equal(cheapStateSig(p0), cand.sig, 'replayed live seat sig must match shadow sig');
 });

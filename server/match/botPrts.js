@@ -517,7 +517,9 @@ export const PRTS_ECONOMY = defineTactic({
     takeOffers(ctx) {
       const { match: m, player: ps } = ctx;
       if (isLastPrepCompleted(m, ps)) {
-        return ownHook('takeOffers', ctx, 'lastPrepU2Done', () => {});
+        return ownHook('takeOffers', ctx, 'lastPrepU2Done', () => {
+          protectPrtsBenchDiy(m, ps);
+        });
       }
       return ownHook('takeOffers', ctx, ps.offers?.length ? 'offers' : 'no offers', () => {
         protectInvestorMembers(m, ps);
@@ -544,7 +546,10 @@ export const PRTS_ECONOMY = defineTactic({
       const gd = gdOf(m, ps);
       if (isLastPrep(m, gd)) {
         if (opts.fillOnly) {
-          return yield* ownSteps(h, ctx, 'lastPrep:fill', noSteps());
+          return yield* ownSteps(h, ctx, 'lastPrep:fill', (() => {
+            protectPrtsBenchDiy(m, ps);
+            return noSteps();
+          })());
         }
         if (!ps._prtsBypassLastPrepJudge) {
           if (isHyperLastPrepCtx(ctx)) {
@@ -852,6 +857,7 @@ export const PRTS_PLACEMENT = defineTactic({
     *arrangeSteps(ctx) {
       const { match: m, player: ps, args: [opts = {}] } = ctx;
       if (isLastPrepCompleted(m, ps)) {
+        protectPrtsBenchDiy(m, ps);
         return yield* ownSteps(opts.final ? 'arrangeSteps:final' : 'arrangeSteps', ctx, 'lastPrepU2Done', noSteps());
       }
       const trace = opts.final ? prtsTraceOf(m) : null;
@@ -873,7 +879,9 @@ export const PRTS_PLACEMENT = defineTactic({
     resolveTemp(ctx) {
       const { match: m, player: ps } = ctx;
       if (isLastPrepCompleted(m, ps)) {
-        return ownHook('resolveTemp', ctx, 'lastPrepU2Done', () => {});
+        return ownHook('resolveTemp', ctx, 'lastPrepU2Done', () => {
+          protectPrtsBenchDiy(m, ps);
+        });
       }
       return ownHook('resolveTemp', ctx, 'temp', () => {
         protectInvestorMembers(m, ps);
