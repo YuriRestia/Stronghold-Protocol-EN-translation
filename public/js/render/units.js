@@ -1005,6 +1005,8 @@ export class UnitView {
     this.ammo = null;             // [rounds left, rounds in the magazine] while an ammo skill runs (sync; b.snap `ammo`)
     this.wolves = null;           // [狼影 left, the talent's maximum] of a 狼群 (sync; b.snap `wolves`)
     this.sign = null;             // [Sign left, max Sign] of Typhon Mod V (sync; b.snap `sign`)
+    this.extraSp = null;          // [[sp, spMax, state], ...] extra SP bars (sync; b.snap `extraSp`)
+    this._extraSpBars = [];       // pooled { bg, fill } sprites for extraSp
     this.fever = null;            // [fill, active] of the Ave Mujica Fever gauge (sync; b.snap `fever`)
     this._feverHud = null;        // the gauge's note glyphs (_updateFever)
     this.coins = null;            // [balance, cap] of 琳琅诗怀雅's skill purse, including zero
@@ -1621,7 +1623,7 @@ export class UnitView {
     if (hp < this.hp - 0.5 && this.isBoss) this.shake = 0.25;
     this.hp = hp;
     this.sp = s.sp; this.spMax = s.spMax;
-    this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.sign = s.sign || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
+    this.ammo = s.ammo || null; this.wolves = s.wolves || null; this.sign = s.sign || null; this.extraSp = s.extraSp || null; this.neg = s.neg > 0 ? Math.min(1, s.neg) : 0;
     this.fever = s.fever || null;   // [fill 0..1, active] — the Ave Mujica Fever gauge (b.snap `fever`, 丰川祥子)
     this.motes = s.motes && s.motes.n > 0 ? s.motes : null;
     this.tiles = s.tiles || null;   // (fork) [[row, col, n]…] its ability's tile stacks (b.snap `tiles`, render/vfx/tilefx.js)
@@ -2893,6 +2895,7 @@ export class UnitView {
     // ring above a knocked-down operator (b.snap `down`). The same switch first puts the magazine's count right under
     // the ammo bar, and the rows below move down by its height.
     let rowsTop = cy + bh / 2 + (showSp ? spH + 1.5 : 0);
+    rowsTop += this._updateExtraSpBars(showBars && !this.isEnemy && Array.isArray(this.extraSp) && this.extraSp.length > 0, x0, rowsTop, bw, Math.max(2, bh * 0.55));
     rowsTop += this._updateAmmoCount(showSp && !!ammo && this.ctx.settings?.ammoEnergyCount === true, x0 + bw / 2, rowsTop, s);
     const wolfH = this._updateWolfPips(showBars && !this.isEnemy && !!this.wolves, x0, rowsTop, s);
     this._updateSignPips(showBars && !this.isEnemy && !!this.sign, this.screen.x, this.screen.y, s, dt);
@@ -3011,6 +3014,44 @@ export class UnitView {
     }
     r.root.visible = true;
     return d + 2 + WOLF_PIPS.pad;
+  }
+
+  /**
+   * Stacked extra SP bars for multi-skill allies (e.g. Allied Steam Knight S2-S6, b.snap `extraSp`).
+   * Renders vertically below the primary SP bar and returns total height consumed.
+   */
+  _updateExtraSpBars(show, x0, top, bw, barH) {
+    const pool = this._extraSpBars;
+    if (!show) {
+      for (const b of pool) { b.bg.visible = false; b.fill.visible = false; }
+      return 0;
+    }
+    const list = this.extraSp;
+    const n = list.length;
+    const gap = 1.5;
+    while (pool.length < n) {
+      pool.push({
+        bg: bar(this.P, this.hud, COLORS.hpBack, 0.85),
+        fill: bar(this.P, this.hud, COLORS.sp),
+      });
+    }
+    for (let i = 0; i < pool.length; i++) {
+      const b = pool[i];
+      if (i >= n) { b.bg.visible = false; b.fill.visible = false; continue; }
+      const [sp, spMax, state] = list[i];
+      const k = spMax > 0 ? clamp(sp / spMax, 0, 1) : 0;
+      const by = top + gap + barH / 2 + i * (barH + gap);
+      b.bg.visible = true;
+      b.bg.position.set(x0 - 1, by);
+      b.bg.width = bw + 2;
+      b.bg.height = barH + 2;
+      b.fill.visible = true;
+      b.fill.position.set(x0, by);
+      b.fill.width = bw * k;
+      b.fill.height = barH;
+      b.fill.tint = state === 3 ? COLORS.spActive : state === 2 ? COLORS.ammo : state === 1 ? COLORS.spReady : COLORS.sp;
+    }
+    return n * (barH + gap);
   }
 
   /**

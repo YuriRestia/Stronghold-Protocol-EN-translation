@@ -34,7 +34,8 @@
 //     from the older snapshot like flags, so they step with the skill flag instead of sliding:
 //       `ammo`   [[id, rounds left, rounds in the magazine]]  → sample().ammo   [left, magazine] | null (whole numbers only)
 //       `wolves` [[id, 狼影 left, the talent's maximum]]      → sample().wolves [left, maximum]  | null
-//       `sign`   [[id, Sign left, max Sign]]                  → sample().sign   [left, maxSign]  | null
+//       `sign`    [[id, Sign left, max Sign]]                  → sample().sign   [left, maxSign]  | null
+//       `extraSp` [[id, [[sp, spMax, state], ...]]]          → sample().extraSp [[sp, spMax, state], ...] | null
 //       `neg`    [[id, fill]] (0.01–1: the negative-HP pool's share of its cap) → sample().neg  number (0: none)
 //       `motes`  [[id, count, wide]] (魔王的「微尘」: 环绕的枚数与 S2 的宽半径) → sample().motes { n, wide } | null
 //       `tiles`  [[id, [[row, col, n]…]]] (fork: the stacks an ability keeps on tiles — 圣聆初雪's 积雪 layers; sim
@@ -137,6 +138,21 @@ export function normalizeSnapshot(snap) {
   }
   const ammo = countList(snap.ammo, units), wolves = countList(snap.wolves, units), sign = countList(snap.sign, units), coins = countList(snap.coins, units);
   const energy = countList(snap.energy, units), charges = countList(snap.charges, units);
+  let extraSp = null;
+  if (Array.isArray(snap.extraSp)) {
+    for (const e of snap.extraSp) {
+      if (!Array.isArray(e) || !units.has(e[0]) || !Array.isArray(e[1])) continue;
+      const rows = [];
+      for (const r of e[1]) {
+        if (!Array.isArray(r) || r.length < 3) continue;
+        const [sp, spMax, state] = r;
+        if (!Number.isFinite(sp) || !Number.isFinite(spMax) || !(spMax > 0) || sp < 0) continue;
+        if (!Number.isSafeInteger(state) || state < 0 || state > 3) continue;
+        rows.push([Math.min(sp, spMax), spMax, state]);
+      }
+      if (rows.length) (extraSp || (extraSp = new Map())).set(e[0], rows);
+    }
+  }
   let layers = null;
   if (Array.isArray(snap.layers)) {
     for (const e of snap.layers) {
@@ -250,7 +266,7 @@ export function normalizeSnapshot(snap) {
       (face || (face = new Map())).set(e[0], e[1]);
     }
   }
-  return { t, units, down, ammo, wolves, sign, coins, energy, charges, layers, fxs, neg, motes, tiles, st, sh, stand, standCut, notes, fever, face, raw: snap };
+  return { t, units, down, ammo, wolves, sign, extraSp, coins, energy, charges, layers, fxs, neg, motes, tiles, st, sh, stand, standCut, notes, fever, face, raw: snap };
 }
 
 /**
@@ -513,7 +529,7 @@ export class SnapshotBuffer {
     const stamp = A.t;
     for (const [id, a] of A.units) {
       let o = out.get(id);
-      if (!o) { o = { id, x: 0, y: 0, hp: 0, maxHp: 0, sp: 0, spMax: 0, flags: 0, anim: 0, vx: 0, vy: 0, seen: 0, el: null, elFill: 0, elUntil: 0, elDur: 0, ammo: null, wolves: null, sign: null, neg: 0, motes: null, tiles: null, face: null }; out.set(id, o); }
+      if (!o) { o = { id, x: 0, y: 0, hp: 0, maxHp: 0, sp: 0, spMax: 0, flags: 0, anim: 0, vx: 0, vy: 0, seen: 0, el: null, elFill: 0, elUntil: 0, elDur: 0, ammo: null, wolves: null, sign: null, extraSp: null, neg: 0, motes: null, tiles: null, face: null }; out.set(id, o); }
       const b = B ? B.units.get(id) : null;
       if (b) {
         const dx = b[1] - a[1], dy = b[2] - a[2];
@@ -563,6 +579,7 @@ export class SnapshotBuffer {
       o.ammo = A.ammo ? A.ammo.get(id) || null : null;
       o.wolves = A.wolves ? A.wolves.get(id) || null : null;
       o.sign = A.sign ? A.sign.get(id) || null : null;
+      o.extraSp = A.extraSp ? A.extraSp.get(id) || null : null;
       o.coins = A.coins?.get(id) ?? null;
       o.energy = A.energy?.get(id) ?? null;
       o.charges = A.charges?.get(id) ?? null;
