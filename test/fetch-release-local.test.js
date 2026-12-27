@@ -159,3 +159,27 @@ test('entry selection: one optional top folder, no directories, nothing that lea
   assert.equal(groupRanges(ends).length, 1);
   assert.equal(groupRanges(ends, { max: 1 }).length, all.length);
 });
+
+test('falls back to latest release on 404 when no --tag is specified; explicit --tag stays strict', async (t) => {
+  const root = checkout('0.3.4-13'); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const zip = makeZip(FILES);
+  const f = fakeFetch(zip);
+  const impl = async (url, init = {}) => {
+    if (url === 'https://github.com/o/r/releases/latest') {
+      return new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases/tag/v0.4.2' } });
+    }
+    if (url.includes('/v0.3.4-13/') || url.includes('/v9.9.9/')) {
+      return new Response(null, { status: 404 });
+    }
+    return f.impl(url, init);
+  };
+  const r = await run({ repo: 'o/r' }, { ...quiet, root, fetchImpl: impl });
+  assert.equal(r.tag, 'v0.4.2');
+  assert.equal(r.installed, true);
+  assert.equal(read(root, 'data/local-assets.json'), FILES['Stronghold-Protocol/data/local-assets.json']);
+
+  await assert.rejects(
+    run({ repo: 'o/r', tag: 'v9.9.9' }, { ...quiet, root, fetchImpl: impl }),
+    /not found/,
+  );
+});

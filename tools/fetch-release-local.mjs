@@ -11,8 +11,8 @@
 // git-ignored.
 //
 // Steps:
-//   1. The release: v<package.json version> by default (the same version as this code, as DEPLOY.md asks), --tag to
-//      pick another, --latest for the newest. Its full zip is Stronghold-Protocol-<tag>.zip (not -lite / -update).
+//   1. The release: v<package.json version> by default (falling back to --latest on HTTP 404 when no --tag is
+//      specified), --tag to pick another, --latest for the newest. Its full zip is Stronghold-Protocol-<tag>.zip (not -lite / -update).
 //   2. The zip's central directory → the entries under <top>/public/assets/local/ and its <top>/data/local-*.json lists
 //      (local-assets.json; since 0.3.0 also local-fx.json, the official battle effects the server offers).
 //   3. Each entry into .cache/release-local/<tag>/ (CRC-checked; an entry already there with the right size and CRC
@@ -57,7 +57,7 @@ export async function readRange(url, start, end, { fetchImpl = fetch } = {}) {
   for (let i = 0; i < RETRIES; i++) {
     try {
       const res = await fetchImpl(url, { headers: { Range: range } });
-      if (res.status === 404) throw Object.assign(new Error(`not found: ${url}`), { fatal: true });
+      if (res.status === 404) throw Object.assign(new Error(`not found: ${url}`), { fatal: true, status: 404 });
       if (res.status !== 206) throw Object.assign(new Error(`${url}: HTTP ${res.status}, expected 206 (the server must answer range requests)`), { fatal: res.status === 200 });
       const total = Number(/\/(\d+)$/.exec(res.headers.get('content-range') || '')?.[1]);
       const buf = Buffer.from(await res.arrayBuffer());
@@ -239,6 +239,7 @@ function staged(file, e) {
 export async function run(opts = {}, { root = ROOT, fetchImpl = fetch, log = console.log, now = () => new Date() } = {}) {
   const say = opts.quiet ? () => {} : log;
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+  const autoTag = !opts.url && !opts.tag && !opts.latest;
   let tag = opts.tag, url = opts.url;
   if (!url) {
     if (!tag) tag = opts.latest ? await latestTag(opts.repo, { fetchImpl }) : `v${version}`;
@@ -247,7 +248,25 @@ export async function run(opts = {}, { root = ROOT, fetchImpl = fetch, log = con
   if (tag !== `v${version}` && !opts.url) log(`[local] note: ${tag} is not this checkout's version (v${version}); DEPLOY.md asks for the same version`);
   say(`[local] ${url}`);
 
-  const eocd = await readEocd(url, { fetchImpl });
+  let eocd;
+  try {
+    eocd = await readEocd(url, { fetchImpl });
+  } catch (e) {
+    if (e?.status === 404 && autoTag) {
+      const fallbackTag = await latestTag(opts.repo, { fetchImpl });
+      if (fallbackTag && fallbackTag !== tag) {
+        log(`[local] note: ${tag} not found on ${opts.repo}; falling back to latest release ${fallbackTag}`);
+        tag = fallbackTag;
+        url = zipUrl(opts.repo, tag);
+        say(`[local] ${url}`);
+        eocd = await readEocd(url, { fetchImpl });
+      } else {
+        throw e;
+      }
+    } else {
+      throw e;
+    }
+  }
   const { buf: cd } = await readRange(url, eocd.cdOffset, eocd.cdOffset + eocd.cdSize, { fetchImpl });
   const all = parseCentralDirectory(cd);
   if (all.length !== eocd.count) throw new Error(`central directory: ${all.length} entries, the zip says ${eocd.count}`);
