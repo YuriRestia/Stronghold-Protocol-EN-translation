@@ -75,6 +75,7 @@ import { DifficultyDetailsButton } from '../ui/difficultyDetails.js';
 import { NoticesButton } from '../ui/notices.js';
 import { VersionSwitch } from '../ui/versionPicker.js';
 import { RoomBrowser, askRoomPassword, PrivacyFields, StrategySwitch } from '../ui/largeRooms.js';
+import { PublicLobbiesPanel, PublicLobbiesDialog, usePublicLobbies } from '../ui/publicLobbies.js';
 import { ROOM_PASSWORD_RE } from '../../../shared/largeRoom.js';
 import { RegionPing } from '../ui/regionPicker.js';
 import { contentSet, retryContentSet } from '../content.js';
@@ -824,6 +825,7 @@ export function LobbyScreen() {
   const [soloOpen, setSoloOpen] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);   // (fork) 选择模拟协议 for 单人匹配
   const [largeOpen, setLargeOpen] = useState(false);   // (fork) the Grand Alliance room browser (ui/largeRooms.js)
+  const [pubOpen, setPubOpen] = useState(false);       // (fork) live public lobbies dialog (#115)
   const largeRooms = useStore((s) => s.largeRooms === true);
   const queue = useSoloQueue();
   const [code, setCode] = useState('');
@@ -842,6 +844,7 @@ export function LobbyScreen() {
   useEffect(() => () => { alive.current = false; }, []);
 
   const online = conn.status === 'online';
+  const pub = usePublicLobbies(online);
   const codeOk = CODE_RE.test(code);
   // official versions (DESIGN §35.23): the lobby's version, the difficulties it offers and the one shown — the remembered
   // one, or the server's fallback when the version lacks it (the pref is only overwritten when the player picks)
@@ -1007,6 +1010,7 @@ export function LobbyScreen() {
         <${ChallengesPlate} />
       </aside>
       <div class="hub-entries-area">
+        <${PublicLobbiesPanel} rooms=${pub.rooms} total=${pub.total} loaded=${pub.loaded} onExpand=${() => setPubOpen(true)} />
         <${ModsPrefButton} class="hub-mods-pref" />
         <section class=${`hub-entries${queue.queued ? ' is-queued' : ''}`} aria-label=${t('模拟方式')}>
           ${queue.queued ? html`<div class="create-box hub-queue"><${QueuePanel} busy=${busy} online=${online} run=${run} /></div>`
@@ -1033,6 +1037,7 @@ export function LobbyScreen() {
       onClose=${() => setMatchOpen(false)} onCreate=${joinQueue} busy=${busy} online=${online} difficulties=${coop}
       loading=${versionLoading} failed=${versionFailed} queueOpts=${queueOpts} action=${/* en: "Start Matchmaking" */ t('开始匹配')} hint=${false} />` : null}
     ${largeOpen ? html`<${RoomBrowser} onClose=${() => setLargeOpen(false)} onCreate=${createLarge} onJoin=${(k) => join(k)} busy=${busy} online=${online} />` : null}
+    ${pubOpen ? html`<${PublicLobbiesDialog} rooms=${pub.rooms} total=${pub.total} onClose=${() => setPubOpen(false)} onJoin=${(k) => join(k)} busy=${busy} online=${online} />` : null}
     ${grandOpen ? html`<${ProtocolSelect} roomMode="coop" modeId="grand" difficulty=${shownCoop} onDifficulty=${pickDifficulty}
       onClose=${() => setGrandOpen(false)} onCreate=${createGrand} busy=${busy} online=${online} difficulties=${coop}
       testMode=${testMode} asTest=${asTest} onTest=${setAsTest} action=${t('创建大同盟')} hint=${false}
