@@ -90,4 +90,14 @@ test('evaluateCustomChallenge: evaluates all optional victory goals accurately',
   assert.equal(fail.checks.find((c) => c.kind === 'bossMaxSeconds')?.ok, false);
   assert.equal(fail.checks.find((c) => c.kind === 'minManualRefreshes')?.ok, false);
   assert.equal(fail.checks.find((c) => c.kind === 'minShopLevel')?.ok, false);
+
+  const slowKill = evaluateCustomChallenge(ch, { ...passSnap, bossCleared: true, bossSeconds: 48, bossHpPct: 0 });
+  assert.deepEqual(slowKill.checks.find((c) => c.kind === 'bossMaxSeconds'), {
+    kind: 'bossMaxSeconds', target: 45, actual: 48, cleared: true, hpPct: 0, ok: false,
+  });
+
+  const aliveFail = evaluateCustomChallenge(ch, { ...passSnap, alive: false, bossCleared: false, bossSeconds: 180, bossHpPct: 24.5 });
+  assert.deepEqual(aliveFail.checks.find((c) => c.kind === 'bossMaxSeconds'), {
+    kind: 'bossMaxSeconds', target: 45, actual: 180, cleared: false, hpPct: 24.5, ok: false,
+  });
 });

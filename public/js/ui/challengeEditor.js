@@ -68,7 +68,9 @@ export function formatGoalCheck(check, bonds, gameData = null, { withActual = fa
   const base = fn ? fn(check, bonds, gameData) : String(check?.kind || '');
   if (!withActual || check?.ok) return base;
   if (check.kind === 'bossMaxSeconds' || check.kind === 'hiddenBossMaxSeconds') {
-    return `${base} (${check.actual != null ? `${check.actual}s` : t('未击败')})`;
+    if (check.cleared && check.actual != null) return `${base} (${t('耗时 {s} 秒击败', { s: check.actual })})`;
+    if (check.actual != null && check.hpPct != null) return `${base} (${t('战斗 {s} 秒后剩余 {pc}% 生命', { pc: check.hpPct, s: check.actual })})`;
+    return `${base} (${t('未击败')})`;
   }
   if (check.kind === 'surviveToEnd') {
     return `${base} (${t('止步第 {r} 回合', { r: (check.actual?.roundsPassed ?? 0) + 1 })})`;

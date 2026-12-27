@@ -3238,6 +3238,8 @@
   "覆盖首回合资金 (:= X)": "Override R1 Funds (:= X)",
   "禁止购买": "Ban Buying",
   "禁止出售": "Ban Selling",
+  "耗时 {s} 秒击败": "boss killed in {s}s",
+  "战斗 {s} 秒后剩余 {pc}% 生命": "boss alive at {pc}% HP after {s}s",
   "浏览公开房间（共 {n} 个）": "Browse public lobbies ({n} total)",
   "点击展开": "Click to expand",
   "原版房间": "Vanilla",

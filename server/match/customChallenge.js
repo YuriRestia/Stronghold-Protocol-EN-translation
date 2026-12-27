@@ -168,6 +168,8 @@ export function evaluateMatchChallenge(m, outcome) {
     hiddenCleared,
     bossSeconds: Number.isFinite(m.finalAssaultSec) ? m.finalAssaultSec : null,
     hiddenBossSeconds: Number.isFinite(m.hiddenCoreSec) ? m.hiddenCoreSec : null,
+    bossHpPct: Number.isFinite(m.finalAssaultHpPct) ? m.finalAssaultHpPct : null,
+    hiddenBossHpPct: Number.isFinite(m.hiddenCoreHpPct) ? m.hiddenCoreHpPct : null,
     layers: ps?.layers || {},
     leaks: ps?.stats?.leaks || 0,
     fundsGained: ps?.stats?.fundsGained || 0,

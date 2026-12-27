@@ -425,6 +425,8 @@ export function evaluateCustomChallenge(challenge, snap) {
   const hiddenCleared = !!snap?.hiddenCleared;
   const bossSeconds = Number.isFinite(snap?.bossSeconds) ? snap.bossSeconds : null;
   const hiddenBossSeconds = Number.isFinite(snap?.hiddenBossSeconds) ? snap.hiddenBossSeconds : null;
+  const bossHpPct = Number.isFinite(snap?.bossHpPct) ? snap.bossHpPct : null;
+  const hiddenBossHpPct = Number.isFinite(snap?.hiddenBossHpPct) ? snap.hiddenBossHpPct : null;
 
   const endReached = snap?.endedReason !== 'abandoned' && alive
     && (endAt.kind === 'prep' ? highestPrep >= endAt.round : roundsPassed >= endAt.round);
@@ -446,11 +448,11 @@ export function evaluateCustomChallenge(challenge, snap) {
   }
   if (g.bossMaxSeconds != null) {
     const ok = bossCleared && bossSeconds != null && bossSeconds <= g.bossMaxSeconds;
-    checks.push({ kind: 'bossMaxSeconds', target: g.bossMaxSeconds, actual: bossSeconds, ok });
+    checks.push({ kind: 'bossMaxSeconds', target: g.bossMaxSeconds, actual: bossSeconds, cleared: bossCleared, hpPct: bossHpPct, ok });
   }
   if (g.hiddenBossMaxSeconds != null) {
     const ok = hiddenCleared && hiddenBossSeconds != null && hiddenBossSeconds <= g.hiddenBossMaxSeconds;
-    checks.push({ kind: 'hiddenBossMaxSeconds', target: g.hiddenBossMaxSeconds, actual: hiddenBossSeconds, ok });
+    checks.push({ kind: 'hiddenBossMaxSeconds', target: g.hiddenBossMaxSeconds, actual: hiddenBossSeconds, cleared: hiddenCleared, hpPct: hiddenBossHpPct, ok });
   }
   if (g.maxLeaks != null) {
     checks.push({ kind: 'maxLeaks', target: g.maxLeaks, actual: leaks, ok: leaks <= g.maxLeaks });

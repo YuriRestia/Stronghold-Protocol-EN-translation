@@ -560,6 +560,8 @@ export class Match {
     this.challengeResult = null;
     this.finalAssaultSec = null;
     this.hiddenCoreSec = null;
+    this.finalAssaultHpPct = null;
+    this.hiddenCoreHpPct = null;
 
     // per-match setup (DESIGN §6.5)
     const chStart = this.customChallenge?.start;

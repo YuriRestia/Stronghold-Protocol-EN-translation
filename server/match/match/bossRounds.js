@@ -599,6 +599,11 @@ export class MatchBoss {
       if (!hidden && this.finalAssaultSec == null) this.finalAssaultSec = sec;
       if (hidden && this.hiddenCoreSec == null) this.hiddenCoreSec = sec;
     }
+    if (this.customChallenge && this.bossPool?.maxHp > 0) {
+      const hpPct = victory ? 0 : Math.max(0, Math.round((this.bossPool.hp / this.bossPool.maxHp) * 1000) / 10);
+      if (!hidden) this.finalAssaultHpPct = hpPct;
+      else this.hiddenCoreHpPct = hpPct;
+    }
     for (const f of this.fields) {
       const res = resultOf(f);
       this._collectSimErrors(f, res);
