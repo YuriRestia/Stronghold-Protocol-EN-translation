@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { chunkSeed, chunkArgv, chunkInfo, chunkFile, countDone, nextChunk, totalChunks, ready, loopState, retarget, jobThrottled, loadJobs } from '../tools/compute.mjs';
+import { chunkSeed, chunkArgv, chunkInfo, chunkFile, countDone, nextChunk, totalChunks, ready, loopState, retarget, jobThrottled, loadJobs, resolveRuntimeLimits, jobSignature, isComputePid } from '../tools/compute.mjs';
 
 const job = { id: 'j', argv: ['b.mjs', '--seed', '{seed}', '--seeds', '{size}', '--json', '{out}'], seed: 100, size: 4, count: 3 };
 
@@ -114,4 +114,50 @@ test('loadJobs merges by id so later dirs can override/disable earlier jobs', ()
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('resolveRuntimeLimits applies live overrides, boost expiry, and pause', () => {
+  const now = 1_700_000_000_000;
+  const base = { cpu: 80, mem: 80, max: 23, boostCpu: 0, boostUntil: 0 };
+  assert.deepEqual(resolveRuntimeLimits(base, null, now), {
+    cpu: 80, mem: 80, max: 23, paused: false, boostActive: false, boostUntil: 0,
+  });
+  const activeBoost = resolveRuntimeLimits(base, {
+    cpu: 70, mem: 75, max: 12, paused: true, boostCpu: 95, boostUntil: new Date(now + 60000).toISOString(),
+  }, now);
+  assert.deepEqual(activeBoost, {
+    cpu: 95, mem: 75, max: 12, paused: true, boostActive: true, boostUntil: now + 60000,
+  });
+  const expiredBoost = resolveRuntimeLimits(base, {
+    cpu: 70, mem: 75, max: 12, boostCpu: 95, boostUntil: new Date(now - 1000).toISOString(),
+  }, now);
+  assert.deepEqual(expiredBoost, {
+    cpu: 70, mem: 75, max: 12, paused: false, boostActive: false, boostUntil: 0,
+  });
+  const clearedBoost = resolveRuntimeLimits({ ...base, boostCpu: 95, boostUntil: now + 60000 }, { boostCpu: 0 }, now);
+  assert.equal(clearedBoost.boostActive, false);
+  assert.equal(clearedBoost.cpu, 80);
+});
+
+test('jobSignature ignores transient failed count and detects config edits', () => {
+  const a = { id: 'j', argv: ['x'], seed: 1, size: 1, count: 10, failed: 0 };
+  const b = { id: 'j', argv: ['x'], seed: 1, size: 1, count: 10, failed: 3 };
+  const c = { id: 'j', argv: ['x'], seed: 1, size: 1, count: 20, failed: 0 };
+  assert.equal(jobSignature(a), jobSignature(b));
+  assert.notEqual(jobSignature(a), jobSignature(c));
+});
+
+test('isComputePid validates killCheck and rejects reused non-compute PIDs on linux', () => {
+  assert.equal(isComputePid(0), false);
+  assert.equal(isComputePid(123, { killCheck: () => { throw new Error('ESRCH'); } }), false);
+  assert.equal(isComputePid(123, {
+    platform: 'linux',
+    killCheck: () => {},
+    readCmdline: () => '/usr/local/bin/node\x00tools/compute.mjs\x00--cpu\x0080\x00',
+  }), true);
+  assert.equal(isComputePid(123, {
+    platform: 'linux',
+    killCheck: () => {},
+    readCmdline: () => '/usr/bin/sleep\x0060\x00',
+  }), false);
 });

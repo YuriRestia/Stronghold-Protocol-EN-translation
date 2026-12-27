@@ -5,6 +5,7 @@
 //   node tools/compute.mjs --detach       same, but survives the terminal closing (log: compute/run.log)
 //   node tools/compute.mjs stop           ask a running one to stop after its running chunks (separate terminal)
 //   node tools/compute.mjs status         what is running, what is done
+//   node tools/compute.mjs config [...]   view or live-update runtime limits (--cpu, --mem, --max, --boost-cpu/--boost-hours, --pause/--resume, --clear) without restarting
 //   node tools/compute.mjs --cpu 80 --mem 80 --max 8     limits (percent, percent, most chunks at once)
 //
 // The entry point never changes; the work does. A JOB is a JSON file in compute/jobs/ (committed) or compute/local/jobs/
@@ -44,8 +45,50 @@ const JOB_DIRS = [path.join(DIR, 'jobs'), path.join(DIR, 'local', 'jobs')];
 const OUT = path.join(DIR, 'out');
 const PID = path.join(DIR, 'run.pid');
 const STOP = path.join(DIR, 'STOP');
+const RUNTIME_CFG = path.join(DIR, 'local', 'runtime.json');
 const HARD_CAP_MS = 10 * 60 * 1000;
 const TICK_MS = 5000;
+
+/** Resolve effective runtime limits from startup defaults plus optional live `compute/local/runtime.json` overrides. */
+export function resolveRuntimeLimits(base, cfg = null, now = Date.now()) {
+  const pct = (v, fb) => (Number.isFinite(Number(v)) && Number(v) >= 1 && Number(v) <= 100 ? Number(v) : fb);
+  const maxInt = (v, fb) => (Number.isInteger(Number(v)) && Number(v) >= 1 ? Number(v) : fb);
+  const cpuBase = pct(cfg?.cpu, pct(base?.cpu, 80));
+  const mem = pct(cfg?.mem, pct(base?.mem, 80));
+  const max = maxInt(cfg?.max, maxInt(base?.max, 1));
+  const paused = Boolean(cfg?.paused);
+
+  let boostCpu = Number(base?.boostCpu) || 0;
+  let boostUntil = Number(base?.boostUntil) || 0;
+  if (cfg && (cfg.boostCpu !== undefined || cfg.boostUntil !== undefined)) {
+    if (Number(cfg.boostCpu) === 0 || Number(cfg.boostUntil) === 0 || cfg.boostUntil === null) {
+      boostCpu = 0;
+      boostUntil = 0;
+    } else {
+      if (Number.isFinite(Number(cfg.boostCpu)) && Number(cfg.boostCpu) >= 1 && Number(cfg.boostCpu) <= 100) {
+        boostCpu = Number(cfg.boostCpu);
+      }
+      if (cfg.boostUntil != null) {
+        const parsed = typeof cfg.boostUntil === 'number' ? cfg.boostUntil : Date.parse(String(cfg.boostUntil));
+        if (Number.isFinite(parsed)) boostUntil = parsed;
+      }
+    }
+  }
+  const boostActive = boostCpu > 0 && boostUntil > now;
+  return {
+    cpu: boostActive ? boostCpu : cpuBase,
+    mem,
+    max,
+    paused,
+    boostActive,
+    boostUntil: boostActive ? boostUntil : 0,
+  };
+}
+
+/** Stable signature for a job definition (excluding transient `failed` counter) to detect on-disk edits. */
+export function jobSignature(job) {
+  return JSON.stringify({ ...job, failed: undefined });
+}
 
 const fill = (s, vars) => String(s).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 const nVariants = (job) => job.variants?.length || 1;
@@ -214,13 +257,46 @@ function checkoutFor(job) {
   return dir;
 }
 
-function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
+/** Check whether `pid` is an active `compute.mjs` process (guarded against PID reuse on Linux). */
+export function isComputePid(pid, { platform = process.platform, killCheck = (p) => process.kill(p, 0), readCmdline = (p) => fs.readFileSync(`/proc/${p}/cmdline`, 'utf8') } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { killCheck(pid); } catch { return false; }
+  if (platform === 'linux') {
+    try {
+      const cmd = String(readCmdline(pid) || '').replace(/\0/g, ' ');
+      return cmd.includes('compute.mjs');
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+const alive = (pid) => isComputePid(pid);
 const readPid = () => { try { return Number(fs.readFileSync(PID, 'utf8')); } catch { return 0; } };
+
+let lastCfgErr = '';
+function loadRuntimeConfig() {
+  if (!fs.existsSync(RUNTIME_CFG)) { lastCfgErr = ''; return null; }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RUNTIME_CFG, 'utf8'));
+    lastCfgErr = '';
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (e) {
+    if (e.message !== lastCfgErr) {
+      lastCfgErr = e.message;
+      console.error(`compute: ignoring invalid ${RUNTIME_CFG}: ${e.message}`);
+    }
+    return null;
+  }
+}
 
 function status() {
   const jobs = loadJobs();
   const pid = readPid();
   console.log(pid && alive(pid) ? `compute: running (pid ${pid})` : 'compute: not running');
+  const cfg = loadRuntimeConfig();
+  if (cfg) console.log(`  runtime config (${RUNTIME_CFG}): ${JSON.stringify(cfg)}`);
   for (const j of jobs) {
     const total = totalChunks(j);
     const done = countDone(j);
@@ -245,20 +321,29 @@ async function run(opts) {
   process.on('SIGINT', stopNow); process.on('SIGTERM', stopNow);
 
   const running = new Map(); // key -> { child, started, job }
-  const jobStats = new Map(); // id -> { failed, lastLaunch, wallMs }
+  const jobStats = new Map(); // id -> { failed, lastLaunch, wallMs, sig }
   const statsFor = (id) => {
     let s = jobStats.get(id);
-    if (!s) { s = { failed: 0, lastLaunch: 0, wallMs: 0 }; jobStats.set(id, s); }
+    if (!s) { s = { failed: 0, lastLaunch: 0, wallMs: 0, sig: '' }; jobStats.set(id, s); }
     return s;
   };
   const boostCpu = opts.boostCpu > 0 ? opts.boostCpu : 0;
   const boostHours = opts.boostHours > 0 ? opts.boostHours : 0;
-  let boostUntil = boostCpu && boostHours ? Date.now() + boostHours * 3600 * 1000 : 0;
-  const lim = { cpu: boostUntil ? boostCpu : opts.cpu, mem: opts.mem };
+  const baseOpts = {
+    cpu: opts.cpu,
+    mem: opts.mem,
+    max: opts.max,
+    boostCpu,
+    boostUntil: boostCpu && boostHours ? Date.now() + boostHours * 3600 * 1000 : 0,
+  };
+  let eff = resolveRuntimeLimits(baseOpts, loadRuntimeConfig(), Date.now());
+  const lim = { cpu: eff.cpu, mem: eff.mem };
+  let effMax = eff.max;
+  let lastEffSig = `${eff.cpu}:${eff.mem}:${eff.max}:${eff.paused}:${eff.boostActive}`;
   let target = 1, rr = 0, drain = null;
-  console.log(`compute: ${jobs.length} job(s), limits cpu ${lim.cpu}% mem ${lim.mem}%, at most ${opts.max} at once. Ctrl+C or \`node tools/compute.mjs stop\` ends it.`);
-  if (boostUntil) {
-    console.log(`compute: cpu boost active: ${boostCpu}% for ${boostHours}h (until ${new Date(boostUntil).toISOString()}), then reverting to ${opts.cpu}%.`);
+  console.log(`compute: ${jobs.length} job(s), limits cpu ${lim.cpu}% mem ${lim.mem}%, at most ${effMax} at once. Ctrl+C or \`node tools/compute.mjs stop\` ends it.`);
+  if (eff.boostActive) {
+    console.log(`compute: cpu boost active: ${eff.cpu}% (until ${new Date(eff.boostUntil).toISOString()}), then reverting to ${opts.cpu}%.`);
   }
 
   const launch = (job) => {
@@ -338,16 +423,29 @@ async function run(opts) {
   while (true) {
     if (fs.existsSync(STOP)) stopping = true;
     if (!stopping) {
-      // Live-reload job definitions so human edits (disabled flag, new model sizes) apply without restarting.
+      // Live-reload job definitions and runtime limits so edits apply within 5s without restarting.
       const freshAll = loadJobs();
-      for (const j of freshAll) j.failed = statsFor(j.id).failed;
-      const freshJobs = freshAll.filter((j) => !isDone(j));
-      if (boostUntil && Date.now() >= boostUntil) {
-        lim.cpu = opts.cpu;
-        boostUntil = 0;
-        console.log(`compute: cpu boost ended, reverting cpu limit to ${opts.cpu}%.`);
+      for (const j of freshAll) {
+        const st = statsFor(j.id);
+        const sig = jobSignature(j);
+        if (st.sig && st.sig !== sig) {
+          if (st.failed > 0) console.log(`compute: ${j.id} edited on disk, resetting failure count (was ${st.failed})`);
+          st.failed = 0;
+        }
+        st.sig = sig;
+        j.failed = st.failed;
       }
-      target = retarget(target, sampleLoad(), lim, opts.max);
+      const freshJobs = freshAll.filter((j) => !isDone(j));
+      eff = resolveRuntimeLimits(baseOpts, loadRuntimeConfig(), Date.now());
+      lim.cpu = eff.cpu;
+      lim.mem = eff.mem;
+      effMax = eff.max;
+      const effSig = `${eff.cpu}:${eff.mem}:${eff.max}:${eff.paused}:${eff.boostActive}`;
+      if (effSig !== lastEffSig) {
+        lastEffSig = effSig;
+        console.log(`compute: runtime config -> cpu ${eff.cpu}% mem ${eff.mem}% max ${effMax}${eff.paused ? ' [PAUSED]' : ''}${eff.boostActive ? ` [BOOST until ${new Date(eff.boostUntil).toISOString()}]` : ''}`);
+      }
+      target = retarget(target, sampleLoad(), lim, effMax);
       if (drain && (drain.disabled || (drain.failed || 0) >= 3 || isDone(drain))) drain = null;
       const runKeys = () => new Set(running.keys());
       const state = loopState(freshJobs, freshAll);
@@ -358,7 +456,7 @@ async function run(opts) {
         break;
       }
       const live = freshJobs.filter((j) => !j.disabled && (j.failed || 0) < 3 && !isDone(j) && ready(j, freshAll));
-      const openAll = live.filter((j) => nextChunk(j, runKeys()) !== -1);
+      const openAll = eff.paused ? [] : live.filter((j) => nextChunk(j, runKeys()) !== -1);
       const now = Date.now();
       let totalWallMs = 0;
       for (const s of jobStats.values()) totalWallMs += s.wallMs;
@@ -392,10 +490,54 @@ async function run(opts) {
   console.log('compute: stopped.');
 }
 
+function handleConfig(a) {
+  const val = (k) => { const i = a.indexOf(k); return i >= 0 && a[i + 1] != null ? Number(a[i + 1]) : null; };
+  const clear = a.includes('--clear');
+  if (clear) {
+    fs.rmSync(RUNTIME_CFG, { force: true });
+    console.log('compute: cleared runtime config overrides (reverted to startup limits within 5s).');
+    return;
+  }
+  const cpu = val('--cpu');
+  const mem = val('--mem');
+  const max = val('--max');
+  const boostCpu = val('--boost-cpu');
+  const boostHours = val('--boost-hours');
+  const pause = a.includes('--pause');
+  const resume = a.includes('--resume');
+  const clearBoost = a.includes('--clear-boost');
+  const hasChange = [cpu, mem, max, boostCpu, boostHours].some((v) => v != null) || pause || resume || clearBoost;
+  if (!hasChange) {
+    const cur = loadRuntimeConfig();
+    console.log(cur ? `compute: runtime config (${RUNTIME_CFG}): ${JSON.stringify(cur)}` : 'compute: runtime config: defaults (no compute/local/runtime.json)');
+    return;
+  }
+  const cur = loadRuntimeConfig() || {};
+  const next = { ...cur };
+  if (cpu != null && Number.isFinite(cpu)) next.cpu = cpu;
+  if (mem != null && Number.isFinite(mem)) next.mem = mem;
+  if (max != null && Number.isInteger(max)) next.max = max;
+  if (pause) next.paused = true;
+  if (resume) next.paused = false;
+  if (clearBoost) { delete next.boostCpu; delete next.boostUntil; }
+  else if (boostCpu != null && Number.isFinite(boostCpu)) {
+    next.boostCpu = boostCpu;
+    if (boostHours != null && Number.isFinite(boostHours) && boostHours > 0) {
+      next.boostUntil = new Date(Date.now() + boostHours * 3600 * 1000).toISOString();
+    }
+  }
+  fs.mkdirSync(path.dirname(RUNTIME_CFG), { recursive: true });
+  const tmp = `${RUNTIME_CFG}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+  fs.renameSync(tmp, RUNTIME_CFG);
+  console.log(`compute: updated ${RUNTIME_CFG} (takes effect within 5s): ${JSON.stringify(next)}`);
+}
+
 function main() {
   const a = process.argv.slice(2);
   const val = (k, d) => { const i = a.indexOf(k); return i >= 0 ? Number(a[i + 1]) : d; };
   if (a[0] === 'status') return status();
+  if (a[0] === 'config') return handleConfig(a.slice(1));
   if (a[0] === 'stop') {
     const pid = readPid();
     if (!pid || !alive(pid)) { console.log('compute: not running'); return; }
