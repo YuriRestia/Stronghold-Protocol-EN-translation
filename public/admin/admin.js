@@ -110,14 +110,14 @@ function selectionLabel() {
   return `${range}: ${files} game(s), ${fmtBytes(bytes)}`;
 }
 
-async function doDownload(days, label) {
+async function doDownload(days, label, extraQuery = '') {
   if (busy) return;
   if (Array.isArray(days) && !days.length) return;
   busy = true;
   renderDashboard();
   try {
     const q = days === 'all' ? 'all' : days.join(',');
-    const r = await fetch(`/admin/api/download?days=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
+    const r = await fetch(`/admin/api/download?days=${encodeURIComponent(q)}${extraQuery}`, { credentials: 'same-origin' });
     if (!r.ok) { status = { text: (await r.json().catch(() => ({}))).error || 'download failed', error: true }; return; }
     const id = r.headers.get('X-SP-Download-Id');
     const blob = await r.blob();
@@ -212,6 +212,7 @@ function renderDashboard() {
         <button id="dl-selected" ${selection && !busy ? '' : 'disabled'}>Download selected</button>
         <button id="dl-week" ${weekDays.length && !busy ? '' : 'disabled'}>Download last 7 days</button>
         <button id="dl-all" class="primary" ${stats.days.length && !busy ? '' : 'disabled'}>Download all time</button>
+        <button id="dl-challenges" ${stats.days.length && !busy ? '' : 'disabled'}>Download challenge logs</button>
       </div>
       ${pendingDownload ? `<div class="row" style="margin-top:10px"><button id="delete-downloaded" class="danger" ${busy ? 'disabled' : ''}></button></div>` : ''}
       <p class="msg" id="status"></p>
@@ -236,6 +237,7 @@ function renderDashboard() {
   app.querySelector('#dl-selected')?.addEventListener('click', () => doDownload(selectionDays(), 'selected'));
   app.querySelector('#dl-week')?.addEventListener('click', () => doDownload(weekDays, 'last-7-days'));
   allBtn.addEventListener('click', () => doDownload('all', 'all-time'));
+  app.querySelector('#dl-challenges')?.addEventListener('click', () => doDownload('all', 'challenges-all-time', '&only=challenges'));
   delBtn?.addEventListener('click', doDelete);
 
   const canvas = app.querySelector('#chart');

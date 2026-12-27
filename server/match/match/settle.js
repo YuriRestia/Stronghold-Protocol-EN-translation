@@ -13,6 +13,7 @@ import { creditedKillsOf } from '../../sim/spec.js';
 import { finishRecord } from '../records.js';
 import { settleChatWallet } from '../chatWallet.js';
 import { finishAwards, noteSettle } from '../autoAward.js';
+import { evaluateMatchChallenge } from '../customChallenge.js';
 
 export class MatchSettle {
   settle(plan, uniteResult) {
@@ -135,6 +136,10 @@ export class MatchSettle {
 
   afterSettle() {
     if (!this.alivePlayers().length) { this.finish({ victory: false, reason: 'eliminated' }); return; }
+    if (this.customChallenge?.endAt?.kind === 'battle' && this.round >= this.customChallenge.endAt.round) {
+      this.finish({ victory: true, reason: 'challenge_end' });
+      return;
+    }
     resetRoundCounters(this); // AI bot merge-counter resets each round (server/match/botEmotes.js)
     this.startRound(this.round + 1);
   }
@@ -156,6 +161,10 @@ export class MatchSettle {
     this.deadline = 0;
     for (const f of this.fields) f.live = false;
     this.outcome = { victory: !!victory, hiddenReached: this.hiddenReached, hiddenCleared: !!hiddenCleared, reason };
+    if (this.customChallenge) {
+      this.challengeResult = evaluateMatchChallenge(this, this.outcome);
+      this.outcome.victory = !!this.challengeResult?.victory;
+    }
     // (GitHub #125) the Risk tags the autoAward rule adds (null: none)
     try { this.awarded = finishAwards(this); } catch (e) { this.reportError('autoAward', e); this.awarded = null; this.awardNotes = null; }
     let result;

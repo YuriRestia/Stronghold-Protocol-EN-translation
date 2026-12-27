@@ -262,6 +262,7 @@ export function finishRecord(m, summary) {
     ...(m.awardNotes ? { awardNotes: structuredClone(m.awardNotes) } : {}),
     cs: m.cs ?? null,
     seed: m.seed >>> 0,
+    ...(m.customChallenge ? { customChallenge: { challenge: m.customChallenge, evaluation: summary?.challengeResult ?? m.challengeResult ?? null } } : {}),
     bossRound: m.gd.bossRound, hiddenRound: m.gd.hiddenRound ?? null,
     seats: [...m.players.values()].sort((a, b) => a.seat - b.seat).map((ps) => {
       const row = players.find((p) => p.playerId === ps.playerId);

@@ -194,6 +194,7 @@ export class PlayerEconomy {
    */
   buy(slotIdx) {
     const g = this._gate(); if (g) return g;
+    if (this.m.customChallenge?.start?.banBuy) return fail(ERR.CUSTOM_RULES, 'buying is banned in this challenge');
     if (!Number.isInteger(slotIdx) || slotIdx < 0 || slotIdx >= this.shop.slots.length) return fail(ERR.BAD_TARGET);
     const slot = this.shop.slots[slotIdx];
     if (!slot) return fail(ERR.BAD_TARGET);
@@ -225,6 +226,7 @@ export class PlayerEconomy {
       piece = this.acquireItem(slot.id, { source: 'buy', displayed: true });
     }
     this.stats.buys++;
+    if (slot.kind === 'chess') this.challengeStats.operatorBuys++;
     this.round.buys++;
     this.m.dispatch(this, 'onBuy', { piece, slot, price, kind: slot.kind });
     this._afterSpend(price, 'buy');
@@ -244,6 +246,7 @@ export class PlayerEconomy {
     this.shop.frozen = false;
     this.rollShop({ keepFrozen: false });
     this.stats.refreshes++;
+    this.challengeStats.manualRefreshes++;
     this.round.refreshes++;
     this.m.dispatch(this, 'onRefresh', { slots: this.shop.slots, free, price });
     this._afterSpend(price, 'refresh');
@@ -279,6 +282,7 @@ export class PlayerEconomy {
 
   sell(uid) {
     const g = this._gate(); if (g) return g;
+    if (this.m.customChallenge?.start?.banSell) return fail(ERR.CUSTOM_RULES, 'selling is banned in this challenge');
     const loc = this.find(uid);
     if (!loc) return fail(ERR.BAD_TARGET);
     if (loc.piece.kind !== 'chess') return fail(ERR.BAD_TARGET, loc.piece.kind === 'item' ? 'items cannot be sold' : 'tokens cannot be sold');

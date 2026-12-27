@@ -196,7 +196,7 @@ function scheduleRng(rng) {
  *   `factions` also carries the schedule as a non-enumerable `schedule` property ({ typeSlots, picks }), so callers
  *   that keep only the factions array (Match: buildNormalWave(gd, rng, this.factions, r)) get the official rounds.
  */
-export function setupMatchWaves(gd, rng, { stageId: chosenStage = null } = {}) {
+export function setupMatchWaves(gd, rng, { stageId: chosenStage = null, bossId: chosenBoss = null, hiddenBossId: chosenHiddenBoss = null } = {}) {
   // stage
   const stageIds = Array.isArray(gd.mode.stages) ? gd.mode.stages : [];
   const stagePairs = stageIds.map((id) => [id, gd.stage(id)]).filter(([, s]) => s && s.active !== false && Number(s.weight) > 0).map(([id, s]) => [id, s.weight]);
@@ -218,9 +218,11 @@ export function setupMatchWaves(gd, rng, { stageId: chosenStage = null } = {}) {
   const factions = chosen.slice().sort((a, b) => (types[a]?.sortId ?? 9) - (types[b]?.sortId ?? 9));
   // bosses
   const bw = gd.bossWeights(false);
-  const bossId = bw.length ? weightedPick(rng, bw) : null;
+  let bossId = bw.length ? weightedPick(rng, bw) : null;
+  if (chosenBoss && gd.raw.bosses?.[chosenBoss] && !gd.raw.bosses[chosenBoss].hidden) bossId = chosenBoss;
   const hw = gd.bossWeights(true);
-  const hiddenBossId = hw.length && gd.hiddenRound ? weightedPick(rng, hw) : null;
+  let hiddenBossId = hw.length && gd.hiddenRound ? weightedPick(rng, hw) : null;
+  if (chosenHiddenBoss && gd.raw.bosses?.[chosenHiddenBoss]?.hidden) hiddenBossId = chosenHiddenBoss;
   // the 15-round schedule and picks (own rng stream derived from the setup rng's state: the draws above and whatever
   // the caller draws next from `rng` are unchanged)
   const srng = scheduleRng(rng);

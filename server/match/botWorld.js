@@ -17,7 +17,7 @@ export const MATCH_FIELDS = Object.freeze(['roomCode', 'mode', 'difficulty', 'mo
   'clientCombat', 'aiPicksLast', 'offers', 'hostId', 'deadline', 'startedAt', 'roomScale', 'oneForAll',
   // (Fish Edition) the room's lobby rules (shared/rules.js): the prep reads them (deploy cap, funds, prices, the risk tags),
   // and the SPA-CC Patriot card's state (MatchSpDraft), which the risk bounties read
-  'lobbyRules', 'ccPatriotOffered', 'ccPatriotTaken']);
+  'lobbyRules', 'ccPatriotOffered', 'ccPatriotTaken', 'customChallenge']);
 
 /** A value that cannot cross as data (a function, a class instance the codec does not know). */
 export class BotWorldError extends Error {}

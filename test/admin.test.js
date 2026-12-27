@@ -271,6 +271,26 @@ describe('the admin dashboard over HTTP', () => {
     assert.ok(fetched.body.equals(gzBytes), 'single fetched record matches on-disk gzip bytes');
   });
 
+  test('records download with ?only=challenges filters to custom-challenge records only', async () => {
+    const day = '2026-12-23';
+    const normalFile = writeRecordFile(recordsDir, day, zlib.gzipSync(JSON.stringify({ v: 1, mode: 'solo', difficulty: 'NORMAL', seed: 1 })));
+    const chalFile = writeRecordFile(recordsDir, day, zlib.gzipSync(JSON.stringify({
+      v: 1, mode: 'solo', difficulty: 'NORMAL', seed: 2,
+      customChallenge: { challenge: { id: 'ch_1', name: 'Test' }, evaluation: { victory: true } },
+    })));
+    try {
+      const cookie = await login('fish', TOK_A);
+      const zipRes = await raw('GET', `/admin/api/download?days=${day}&only=challenges`, { cookie });
+      assert.equal(zipRes.status, 200);
+      const entries = unzipFiles(zipRes.body);
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].name, `${day}/${path.basename(chalFile)}`);
+    } finally {
+      fs.rmSync(normalFile, { force: true });
+      fs.rmSync(chalFile, { force: true });
+    }
+  });
+
   test('QA hardening: empty/malformed days -> 400 (never all), malformed cookie -> 401 (never 500), oversized login -> 413, re-login rotates session, method/content-type gates', async () => {
     const cookie = await login('fish', TOK_A);
 

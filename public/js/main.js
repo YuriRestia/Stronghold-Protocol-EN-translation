@@ -79,6 +79,7 @@ import { installRehearsal } from './battle/rehearsal.js';
 import { installBotHost } from './battle/botHost.js';
 import { recordResult, installStatsRecorder } from './ui/stats.js';
 import { completeFor } from './ui/challenges.js';
+import { recordChallengeAttempt } from './challenges/customPersist.js';
 import { installLoadoutSync, installOwnershipSync, installDiySync, installSkinsSync, installCardSync, installSettingsViews, loadoutStore } from './ui/loadoutSync.js';
 import { installOutfitSync } from './ui/outfits.js';
 import { startBuildGuard } from './ui/buildGuard.js';
@@ -383,6 +384,13 @@ function wireNet() {
       const rec = recordResult(res, { myId: s.me.playerId, roomMode: s.room?.mode ?? null, vs: s.room?.content?.vs ?? null, content: s.room?.content ?? null, rules: s.match.public?.rules ?? null, version: isDefaultVersion(version) ? null : version, now: Date.now() });
       // (fork, #192) Challenges: the match just stored is checked against the open cards (ui/challenges.js; local only)
       if (rec) completeFor(rec);
+    }
+    if (res?.challengeResult) {
+      recordChallengeAttempt(res.challengeResult, {
+        seed: res.seed ?? null,
+        roundsPassed: res.roundsPassed ?? 0,
+        reason: res.reason ?? null,
+      });
     }
   });
   net.on('m.toast', (msg) => {

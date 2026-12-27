@@ -557,7 +557,10 @@ export const C2S = {
     password: (v) => typeof v === 'string' && ROOM_PASSWORD_RE.test(v),
     // (fork) oneForAll: a Grand Alliance created in the One for All strategy mode (one secret room-wide strategy vote;
     // refused on a room that is not large: BAD_MSG)
-    oneForAll: isBool, $optional: ['test', 'difficulty', 'version', 'soloUnlimited', 'capacity', 'password', 'oneForAll'] },
+    oneForAll: isBool,
+    // (fork, YuriRestia#122) customChallenge: solo vanilla challenge definition validated by Lobby.create
+    customChallenge: (v) => !!v && typeof v === 'object' && !Array.isArray(v),
+    $optional: ['test', 'difficulty', 'version', 'soloUnlimited', 'capacity', 'password', 'oneForAll', 'customChallenge'] },
   // password: (fork) a locked Grand Alliance room's 4 letters (shared/largeRoom.js)
   // squad: (fork) with a ticket, the Grand Alliance squad room.move named (0 = seats 1–4, 1 = seats 5–8)
   // (fork) `carry`: the signed settings room.move handed a moved Doctor (DESIGN §90.2 "Arrive", Lobby.crossCarry)
