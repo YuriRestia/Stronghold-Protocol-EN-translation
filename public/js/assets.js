@@ -140,10 +140,10 @@ export function enemyIconUrl(m, enemyId) {
 }
 
 /** Token avatar: `tokens[id].skins[opts.skin]`, else the token's avatar, else its owner's (docs/ASSETS.md token
- * fallbacks, docs/SKINS.md). */
+ * fallbacks, docs/SKINS.md), else enemyIconUrl. */
 export function tokenAvatarUrl(m, tokenId, opts) {
   const rec = get(get(m, 'tokens'), str(tokenId) || '');
-  if (!rec) return null;
+  if (!rec) return enemyIconUrl(m, tokenId);
   const wanted = opts && str(opts.skin) ? String(opts.skin) : null;
   const skin = wanted ? get(get(rec, 'skins'), wanted) : null;
   return str(skin && skin.avatar) || str(rec.avatar) || (rec.owner ? avatarUrl(m, rec.owner) : null) || str(get(get(get(m, 'prof'), 'battlecard'), 'token'));

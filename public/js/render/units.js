@@ -1654,7 +1654,13 @@ export class UnitView {
     if ((this.isEnemy || this.info.defId === 'enemy_1533_stmkgt') && (s.face === -1 || s.face === 1) && !this.slide) this.visFacing = s.face;
     if ((prevFlags ^ this.flags) & UF.SKILL) this.setSkill(!!(this.flags & UF.SKILL));
     if (this.anim === ANIM.DIE && this.alive) this.die();
-    if (this.actor && this.alive) this.actor.setBase(this._baseFromAnim());
+    if (this.actor && this.alive) {
+      if (this.info.defId === 'enemy_1533_stmkgt') {
+        const spd = this.anim === ANIM.MOVE ? Math.hypot(Number(s.vx) || 0, Number(s.vy) || 0) : 0;
+        this.actor.setMoveScale?.(spd > 0.01 ? Math.max(1, spd / 0.25) : 1);
+      }
+      this.actor.setBase(this._baseFromAnim());
+    }
     // The spawn-time interval stands in for the sim's value (#729): a skill or buff that changed it in the same tick as
     // this attack makes the 'rate' event one step late, and the look-ahead would pace the swing with the old value.
     // UnitInfo is NOT refreshed by ordinary snapshots, so once a 'rate' event has been applied this copy is stale —
