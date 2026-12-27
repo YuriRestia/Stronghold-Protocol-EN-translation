@@ -540,6 +540,7 @@ const jobs = [
     seed: 940001,
     size: 4,
     count: 150,
+    'limit-is-soft': true,
     maxConcurrent: 2,
     minIntervalMs: 15000,
     variants: [
@@ -554,6 +555,7 @@ const jobs = [
     seed: 945001,
     size: 1,
     count: 150,
+    'limit-is-soft': true,
     maxConcurrent: 2,
     minIntervalMs: 15000,
     variants: [

@@ -4,7 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { chunkSeed, chunkArgv, chunkInfo, chunkFile, countDone, nextChunk, totalChunks, ready, loopState, retarget, jobThrottled, loadJobs, resolveRuntimeLimits, jobSignature, isComputePid } from '../tools/compute.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  chunkSeed, chunkArgv, chunkInfo, chunkFile, countDone, nextChunk, totalChunks, ready, loopState,
+  retarget, jobThrottled, loadJobs, resolveRuntimeLimits, jobSignature, isComputePid,
+  formatHelp, isSoftLimit, timeoutLimitOf, softMultiple, jobWeight, pickWeightedJob,
+} from '../tools/compute.mjs';
 
 const job = { id: 'j', argv: ['b.mjs', '--seed', '{seed}', '--seeds', '{size}', '--json', '{out}'], seed: 100, size: 4, count: 3 };
 
@@ -120,19 +125,19 @@ test('resolveRuntimeLimits applies live overrides, boost expiry, and pause', () 
   const now = 1_700_000_000_000;
   const base = { cpu: 80, mem: 80, max: 23, boostCpu: 0, boostUntil: 0 };
   assert.deepEqual(resolveRuntimeLimits(base, null, now), {
-    cpu: 80, mem: 80, max: 23, paused: false, boostActive: false, boostUntil: 0,
+    cpu: 80, mem: 80, max: 23, paused: false, allowQuiet: false, boostActive: false, boostUntil: 0,
   });
   const activeBoost = resolveRuntimeLimits(base, {
     cpu: 70, mem: 75, max: 12, paused: true, boostCpu: 95, boostUntil: new Date(now + 60000).toISOString(),
   }, now);
   assert.deepEqual(activeBoost, {
-    cpu: 95, mem: 75, max: 12, paused: true, boostActive: true, boostUntil: now + 60000,
+    cpu: 95, mem: 75, max: 12, paused: true, allowQuiet: false, boostActive: true, boostUntil: now + 60000,
   });
   const expiredBoost = resolveRuntimeLimits(base, {
     cpu: 70, mem: 75, max: 12, boostCpu: 95, boostUntil: new Date(now - 1000).toISOString(),
   }, now);
   assert.deepEqual(expiredBoost, {
-    cpu: 70, mem: 75, max: 12, paused: false, boostActive: false, boostUntil: 0,
+    cpu: 70, mem: 75, max: 12, paused: false, allowQuiet: false, boostActive: false, boostUntil: 0,
   });
   const clearedBoost = resolveRuntimeLimits({ ...base, boostCpu: 95, boostUntil: now + 60000 }, { boostCpu: 0 }, now);
   assert.equal(clearedBoost.boostActive, false);
@@ -160,4 +165,56 @@ test('isComputePid validates killCheck and rejects reused non-compute PIDs on li
     killCheck: () => {},
     readCmdline: () => '/usr/bin/sleep\x0060\x00',
   }), false);
+});
+
+test('formatHelp and -h / --help CLI exit 0 with usage', () => {
+  const help = formatHelp();
+  for (const needle of ['--help', '--allow-quiet', 'limit-is-soft', 'disable-after-n-timeouts', 'config']) {
+    assert.ok(help.includes(needle), `help should mention ${needle}`);
+  }
+  const outShort = execFileSync(process.execPath, ['tools/compute.mjs', '-h'], { encoding: 'utf8' });
+  const outLong = execFileSync(process.execPath, ['tools/compute.mjs', '--help'], { encoding: 'utf8' });
+  assert.equal(outShort, outLong);
+  assert.ok(outShort.includes('Usage: node tools/compute.mjs'));
+});
+
+test('limit-is-soft, 1/N^2 weighting, and after unblocking at original count', () => {
+  const soft = { id: 's', argv: ['x'], seed: 100, size: 1, count: 2, 'limit-is-soft': true };
+  const dep = { id: 'd', after: ['s'], argv: ['x'], seed: 1, size: 1, count: 1 };
+  assert.equal(isSoftLimit(soft), true);
+  assert.equal(softMultiple(soft, 0), 1);
+  assert.equal(softMultiple(soft, 1), 1);
+  assert.equal(softMultiple(soft, 2), 2);
+  assert.equal(softMultiple(soft, 4), 3);
+  assert.equal(jobWeight(soft, 0), 1);
+  assert.equal(jobWeight(soft, 2), 0.25);
+  assert.equal(jobWeight(soft, 4), 1 / 9);
+
+  const done2 = exists(new Set(['/s/100.json', '/s/101.json']));
+  assert.equal(ready(dep, [soft, dep], done2), true, 'after-dep unblocks once original count is done');
+  assert.equal(nextChunk(soft, new Set(), done2, { allowSoft: false }), -1);
+  assert.equal(nextChunk(soft, new Set(), done2, { allowSoft: true }), 2);
+
+  assert.equal(loopState([soft], [soft], done2, { allowQuiet: false }), 'runnable');
+  assert.equal(loopState([soft], [soft], done2, { allowQuiet: true }), 'done');
+});
+
+test('pickWeightedJob schedules 1 vs 0.25 at exact 4:1 ratio', () => {
+  const a = { id: 'a' };
+  const b = { id: 'b' };
+  const credits = new Map();
+  const counts = { a: 0, b: 0 };
+  for (let i = 0; i < 10; i++) {
+    const picked = pickWeightedJob([{ job: a, weight: 1 }, { job: b, weight: 0.25 }], credits);
+    counts[picked.job.id]++;
+  }
+  assert.deepEqual(counts, { a: 8, b: 2 });
+});
+
+test('resolveRuntimeLimits allowQuiet and timeoutLimitOf parsing', () => {
+  const res = resolveRuntimeLimits({ cpu: 80, mem: 80, max: 4, allowQuiet: false }, { 'allow-quiet': true });
+  assert.equal(res.allowQuiet, true);
+  assert.equal(timeoutLimitOf({ 'disable-after-n-timeouts': 3 }), 3);
+  assert.equal(timeoutLimitOf({ disableAfterNTimeouts: 2 }), 2);
+  assert.equal(timeoutLimitOf({}), null);
 });
