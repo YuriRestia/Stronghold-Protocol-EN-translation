@@ -595,3 +595,60 @@ describe('UnitView: Typhon Mod V Sign pips', () => {
     e.destroy();
   });
 });
+
+describe('UnitView: stacked extra SP bars', () => {
+  test('normalizeSnapshot and SnapshotBuffer handle `extraSp` (drops malformed, clamps sp, clears when absent)', () => {
+    const first = normalizeSnapshot({
+      t: 0, units: [tuple(1), tuple(2)],
+      extraSp: [[1, [[2, 4, 0], [120, 100, 2], [-1, 10, 0], [1, 0, 0], [1, 10, 9]]], [99, [[1, 2, 0]]]],
+    });
+    assert.deepEqual([...first.extraSp], [[1, [[2, 4, 0], [100, 100, 2]]]]);
+    const none = normalizeSnapshot({ t: 0, units: [tuple(1)] });
+    assert.equal(none.extraSp, null);
+
+    const buf = new SnapshotBuffer({ delay: 0 });
+    buf.push({ t: 0, units: [tuple(1)], extraSp: [[1, [[3, 4, 0], [60, 60, 1]]]] });
+    buf.push({ t: 1, units: [tuple(1)] });
+    assert.deepEqual(buf.sample(0).get(1).extraSp, [[3, 4, 0], [60, 60, 1]]);
+    assert.equal(buf.sample(1).get(1).extraSp, null);
+  });
+
+  test('renders vertically stacked SP bars below primary SP bar with state tints and hides when absent or enemy', () => {
+    const v = view({ defId: 'enemy_1533_stmkgt', tier: 3 });
+    v.sync(sample({ extraSp: [[2, 4, 0], [50, 50, 1], [100, 100, 2], [4, 8, 3]] }));
+    frames(v);
+    assert.equal(v._extraSpBars.length, 4);
+    for (let i = 0; i < 4; i++) {
+      assert.equal(v._extraSpBars[i].bg.visible, true);
+      assert.equal(v._extraSpBars[i].fill.visible, true);
+      if (i === 0) assert.ok(v._extraSpBars[i].bg.position.y > v.spBg.position.y, 'first extra SP bar sits below primary spBg');
+      else assert.ok(v._extraSpBars[i].bg.position.y > v._extraSpBars[i - 1].bg.position.y, 'stacked vertically downward');
+    }
+    assert.equal(v._extraSpBars[0].fill.tint, COLORS.sp);
+    assert.equal(v._extraSpBars[1].fill.tint, COLORS.spReady);
+    assert.equal(v._extraSpBars[2].fill.tint, COLORS.ammo);
+    assert.equal(v._extraSpBars[3].fill.tint, COLORS.spActive);
+
+    // Shrinking to 2 bars hides surplus pooled bars; absent hides all
+    v.sync(sample({ extraSp: [[1, 4, 0], [10, 50, 0]] }));
+    frames(v);
+    assert.equal(v._extraSpBars[0].bg.visible, true);
+    assert.equal(v._extraSpBars[1].bg.visible, true);
+    assert.equal(v._extraSpBars[2].bg.visible, false);
+    assert.equal(v._extraSpBars[3].bg.visible, false);
+
+    v.sync(sample({}));
+    frames(v);
+    for (const b of v._extraSpBars) {
+      assert.equal(b.bg.visible, false);
+      assert.equal(b.fill.visible, false);
+    }
+    v.destroy();
+
+    const e = view({ id: 2, side: 'enemy', kind: 'enemy', defId: 'enemy_x' });
+    e.sync(sample({ hp: 500, extraSp: [[1, 4, 0]] }));
+    frames(e);
+    assert.equal(e._extraSpBars.length, 0, 'enemies do not render extra SP bars');
+    e.destroy();
+  });
+});

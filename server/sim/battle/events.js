@@ -5,7 +5,7 @@
 import { bondTimerView } from '../content/bonds/timers.js';
 import { EVENT_BUFFER_CAP } from '../constants.js';
 import { elementView } from '../attack.js';
-import { unitInfo, snapshotUnits, ammoView, wolfView, signView, negView, moteView, tileStackView, coinView, statusView, shieldView, mysticView, layerView, chargeView, fxStateView } from '../snapshot.js';
+import { unitInfo, snapshotUnits, ammoView, wolfView, signView, extraSpView, negView, moteView, tileStackView, coinView, statusView, shieldView, mysticView, layerView, chargeView, fxStateView } from '../snapshot.js';
 
 export class BattleEvents {
   fx(kind, params = {}) {
@@ -123,6 +123,7 @@ export class BattleEvents {
    *   ammo: [[id, rounds left, rounds in the magazine]] — a running ammo skill, whole rounds (snapshot.js ammoView): the segmented bar;
    *   wolves: [[id, 狼影 left, the talent's maximum]] — 伺夜's 狼群 (snapshot.js wolfView): the pips under the HP bar;
    *   sign: [[id, Sign left, max Sign]] — Typhon Mod V's Sign pips (snapshot.js signView): bottom-left of her sprite;
+ *   extraSp: [[id, [[sp, spMax, state], ...]]] — extra SP bars for multi-skill allies (snapshot.js extraSpView);
    *   neg: [[id, fill]] — the share of its cap a negative-HP pool holds (snapshot.js negView; 斩业星熊's 我执): the red bar;
    *   st: [[id, status, endsAt, duration, value]] — the time left and the strength of each status icon (snapshot.js
    *       statusView): the ring around the icon and its number;
@@ -207,6 +208,8 @@ export class BattleEvents {
       if (wv) (wolves || (wolves = [])).push([u.id, wv[0], wv[1]]);
       const sg = signView(u);
       if (sg) (snap.sign || (snap.sign = [])).push([u.id, sg[0], sg[1]]);
+      const esp = extraSpView(u);
+      if (esp) (snap.extraSp || (snap.extraSp = [])).push([u.id, esp]);
       const ng = negView(u);
       if (ng) (neg || (neg = [])).push([u.id, ng]);
       const bar = shieldView(u);

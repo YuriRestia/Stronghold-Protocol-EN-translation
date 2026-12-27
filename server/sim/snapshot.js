@@ -221,6 +221,42 @@ export function signView(u) {
 }
 
 /**
+ * `extraSpView(u)` = `[[sp, spMax, state], ...]` for an ally with `unit.extraSkills` (e.g. Allied Steam Knight S2-S6):
+ * `state` = 0 (charging), 1 (ready), 2 (overcharged), 3 (active/draining). Disabled, passive, and 0-SP idle skills
+ * are omitted. Display only.
+ */
+export function extraSpView(u) {
+  if (u.side !== 'ally' || !Array.isArray(u.extraSkills) || !u.extraSkills.length) return null;
+  let out = null;
+  for (const sk of u.extraSkills) {
+    if (!sk || sk.noSkill || sk.disabled || sk.kind === 'passive') continue;
+    let sp, spMax, state;
+    if (sk.active && sk.isTimed) {
+      state = 3;
+      if (sk.kind === 'ammo') {
+        spMax = sk.spCost || Math.max(1, sk.ammoMax || sk.ammo || 1);
+        sp = spMax * (sk.ammoLeft / Math.max(1, sk.ammoMax || sk.ammo || 0, sk.ammoLeft));
+      } else if (Number.isFinite(sk.timeLeft) && sk.duration > 0) {
+        spMax = sk.spCost > 0 ? sk.spCost : sk.duration;
+        sp = spMax * Math.max(0, Math.min(1, sk.timeLeft / sk.duration));
+      } else {
+        continue;
+      }
+    } else {
+      const cost = sk.spCost;
+      const oc = sk.overchargeCost;
+      const max = oc > cost ? oc : cost;
+      if (!(max > 0)) continue;
+      spMax = max;
+      sp = Math.max(0, Math.min(max, sk.sp));
+      state = sk.overcharged ? 2 : (cost > 0 && sp >= cost - 1e-9 ? 1 : 0);
+    }
+    (out || (out = [])).push([r1(sp), r1(spMax), state]);
+  }
+  return out && out.length ? out : null;
+}
+
+/**
  * `negView(u)` = the share (0.01–1) of its cap that a unit's negative-HP pool holds, null without a pool: 斩业星熊's 我执
  * (kits/ops/op-hsgma2.js sets `unit.negFill`, the pool read when the snapshot is taken) — the red bar over the drained HP
  * bar. The pool itself, and the 1-HP floor she stands on, are the sim's and are not touched.

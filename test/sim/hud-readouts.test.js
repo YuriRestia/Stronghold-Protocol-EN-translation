@@ -281,3 +281,56 @@ test('Typhon Mod V: b.snap `sign` reflects combo Sign (6 with SilverAsh Alter + 
   checkInvariants(h.b);
   assert.deepEqual(h.b.errors, []);
 });
+
+test('Allied Steam Knight: b.snap `extraSp` lists enabled extraSkills (S2, S4, S6; S5 at 6+ Vic; S3 when active) and omits ordinary units', () => {
+  const vic3 = [
+    { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
+    { chessId: 'chess_char_2_05_a', row: 11, col: 3 },
+    { chessId: 'chess_char_2_10_a', row: 12, col: 3 },
+  ];
+  const h1 = makeBattle({
+    defs: DUMMY, timeLimit: 120, seed: 3, autoFinish: false,
+    bonds: { victoriaShip: { count: 3, active: true, tier: 1, layers: 0 } },
+    flags: { rules: { victoriaMod: 'B' } },
+    units: vic3,
+    enemies: [{ key: 'enemy_dummy', pos: [10, 8] }],
+  });
+  h1.step();
+  const sk1 = h1.b.allyUnits.find((u) => u.defId === 'enemy_1533_stmkgt');
+  assert.ok(sk1, 'Allied Steam Knight spawned');
+  const snap1 = h1.b.snapshot();
+  const row1 = (snap1.extraSp || []).find((e) => e[0] === sk1.id);
+  assert.ok(row1, 'extraSp present for Steam Knight');
+  assert.equal(row1[1].length, 3, 'S2 (4 SP), S4 (100 OC), S6 (60 SP) when S5 disabled and S3 idle');
+  assert.deepEqual(row1[1].map((r) => r[1]), [4, 100, 60]);
+  assert.equal((snap1.extraSp || []).some((e) => e[0] === h1.unit('chess_char_1_06_a').id), false, 'ordinary operator omitted');
+
+  // Triggering S3 (Unto My Last Breath) makes it appear as active/draining (state 3)
+  sk1.mem.skHybrid.state.pendingS3++;
+  h1.run(0.5);
+  const s3ActiveRow = (h1.b.snapshot().extraSp || []).find((e) => e[0] === sk1.id);
+  assert.equal(s3ActiveRow[1].length, 4, 'active S3 appears alongside S2, S4, S6');
+  assert.equal(s3ActiveRow[1][1][2], 3, 'S3 reported with state 3 (active/draining)');
+
+  const vic6 = [
+    { chessId: 'chess_char_1_06_a', row: 10, col: 3 },
+    { chessId: 'chess_char_2_05_a', row: 11, col: 3 },
+    { chessId: 'chess_char_2_10_a', row: 12, col: 3 },
+    { chessId: 'chess_char_4_07_a', row: 10, col: 4 },
+    { chessId: 'chess_char_5_06_a', row: 11, col: 4 },
+    { chessId: 'chess_char_6_05_a', row: 12, col: 4 },
+  ];
+  const h6 = makeBattle({
+    defs: DUMMY, timeLimit: 120, seed: 4, autoFinish: false,
+    bonds: { victoriaShip: { count: 6, active: true, tier: 2, layers: 0 } },
+    flags: { rules: { victoriaMod: 'B' } },
+    units: vic6,
+    enemies: [{ key: 'enemy_dummy', pos: [10, 9] }],
+  });
+  h6.step();
+  const sk6 = h6.b.allyUnits.find((u) => u.defId === 'enemy_1533_stmkgt');
+  const row6 = (h6.b.snapshot().extraSp || []).find((e) => e[0] === sk6.id);
+  assert.deepEqual(row6[1].map((r) => r[1]), [4, 100, 50, 60], '6+ Vic enables S5 (50 SP)');
+  checkInvariants(h6.b);
+  assert.deepEqual(h6.b.errors, []);
+});
