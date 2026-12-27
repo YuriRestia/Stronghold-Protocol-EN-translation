@@ -407,6 +407,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
   const faceBy = (dx) => {
     if (Math.abs(dx) <= 0.05) return;
     unit.dir = dx < 0 ? 'LEFT' : 'RIGHT';
+    unit.facing = dx < 0 ? -1 : 1;
     st.dir = unit.dir === 'LEFT' ? [0, -1] : [0, 1];
   };
 
@@ -1205,6 +1206,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
   unit.skill = s1;
   unit.extraSkills = [s2, s3, s4, s5, s6];
   unit.mem.steamKnight = true;
+  unit.mem.publishFacing = true;
   unit.mem.swiftEligible = true;
   unit.mem.skHybridStats = stats;
   unit.mem.skHybrid = {
