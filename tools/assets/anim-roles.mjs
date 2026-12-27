@@ -242,8 +242,8 @@ function resolveRun(find, form) {
  * second form Stun_2), Dizzy_Begin / Dizzy_Loop / Dizzy_End (斩胄之剑 / 破胄之锤, stun-immune in this mode). Without a role
  * a stunned enemy freezes its current clip.
  */
-function resolveStun(find) {
-  const stun = find('Stun') ?? find('Stun_1') ?? find('Dizzy_Loop');
+function resolveStun(find, form) {
+  const stun = find('Stun') ?? (form ? form('Stun') : null) ?? find('Stun_1') ?? find('Dizzy_Loop');
   const begin = find('Stun_Begin') ?? find('Dizzy_Begin');
   if (stun) return clip(begin, stun, find('Stun_End') ?? find('Dizzy_End'));
   if (begin) return clip(null, begin, null);
@@ -303,7 +303,7 @@ export function resolveRoles(animationNames, opts = {}) {
     skill: skills[String(indices[0])] ?? null,
     die: resolveDie(names, find, form),
     move: resolveMove(names, find, form),
-    stun: resolveStun(find),
+    stun: resolveStun(find, form),
   };
   const run = resolveRun(find, form);
   if (run) roles.run = run;
