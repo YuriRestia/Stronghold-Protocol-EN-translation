@@ -2071,6 +2071,9 @@ export async function createFieldView(host, options = {}) {
       const coming = roster.map(([key]) => ({ id: `roster:${key}`, info: { id: `roster:${key}`, kind: 'enemy', side: 'enemy', defId: key } }));
       wiring.begin([...infos.values()].map((info) => ({ id: info.id, info })).concat(coming)).catch(() => {});
     }
+    if (!battleMeta.prep && ([...infos.values()].some((info) => info?.defId === 'enemy_1533_stmkgt') || roster.some(([key]) => key === 'enemy_1533_stmkgt'))) {
+      skFx.ensure();
+    }
     return true;
   }
 
@@ -2265,6 +2268,7 @@ export async function createFieldView(host, options = {}) {
       case 'spawn': {
         const info = applyInfo(e[1]);
         if (!info) break;
+        if (info.defId === 'enemy_1533_stmkgt') skFx.ensure();
         gone.delete(info.id);
         const reused = views.get(info.id);   // a 重生 / a second life keeps the view: re-seed its pacing (#729)
         const v = battleView(info.id);

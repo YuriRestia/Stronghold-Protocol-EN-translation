@@ -821,6 +821,7 @@ export class SpineActor {
     this.attackVariant = null;    // (fork) the clip the next / current attack plays by the official pick (FxWiring.attackClip)
     this.skillVariant = null;     // (fork) that clip when it stands in for the skill role's loop (_attackClip, _isSkillLoop)
     this.runMode = false;         // move on the model's own Run cycle (setRunMode)
+    this.moveScale = 1;           // walk animation timeScale when base === 'move' (setMoveScale)
     this.castRole ??= null;       // (fork) the skill role of the cast to come (setCastRole), over the skill slot's
     this.formRoles = null;        // the clip set of the form in force (setForm), over the unit's own roles
     this.skillOn = false;
@@ -1110,6 +1111,17 @@ export class SpineActor {
     this._applyRoles();
   }
 
+  /** Scale the walk loop's playback speed with MSPD (floored at 1x by the caller). */
+  setMoveScale(scale) {
+    const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    if (Math.abs(s - this.moveScale) < 1e-4) return;
+    this.moveScale = s;
+    if (this.mode === 'base' && this.base === 'move' && !this.frozen) {
+      const e = this.spine.state.tracks[0];
+      if (e && e.animation?.name === this._baseName()) e.timeScale = s;
+    }
+  }
+
   /** The unit's own roles (the manifest's, its skill slot's clip and the Run cycle applied) under the form in force. */
   _applyRoles() {
     const anims = this.entry?.anims || {};
@@ -1276,12 +1288,13 @@ export class SpineActor {
     return this._idleName();
   }
 
-  _play(name, loop, { timeScale = 1, mix, track = 0, start = 0 } = {}) {
+  _play(name, loop, { timeScale, mix, track = 0, start = 0 } = {}) {
     if (!this.has(name)) return false;
     const st = this.spine.state;
     const e = st.setAnimation(track, name, loop);
     if (e) {
-      e.timeScale = timeScale;
+      const ts = timeScale != null ? timeScale : (this.mode === 'base' && this.base === 'move' && name === this.roles.move?.loop ? this.moveScale : 1);
+      e.timeScale = ts;
       // with the official crossfade (officialMix) the entry keeps what AnimationStateData gave it, as in the client;
       // `mix: 0` stays: the deploy clip (a fresh model's first clip, which the client starts with no mix either) and
       // the re-pose of an immediate form switch (syncFormPose), which the client has no clip change for

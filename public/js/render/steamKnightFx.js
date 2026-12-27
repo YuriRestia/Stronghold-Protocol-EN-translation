@@ -125,6 +125,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   // at empty; the effect runs from Boost_A to that vent.
   const BOOST_KEY = 'stmkgt_presure_buff_01', BOOST_CLIP = 'Boost_A';
   const boostWait = new Map(); // knight id → s before this pressurization's effect starts (0: it runs)
+  const boostPuff = new Map(); // knight id → s until next procedural boost puff (when BOOST_KEY is missing)
   const pressVents = new Map(); // knight id → his vent count when he was pressurized (a new vent ends it)
   let simBoost = false;        // the sim sends `boost`: Boost_A follows it, not the gauge
   /** He is pressurized now (Boost_A starting): his Boost look starts with it (its glow at once, as the client's).
@@ -134,21 +135,30 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
     for (const [id, v] of views) {
       if (v?.info?.defId !== 'enemy_1533_stmkgt') continue;
       const g = v.skGauge;
-      if (!g?.seen) continue;
-      if (pressVents.has(id) && g.vents !== pressVents.get(id)) { pressVents.delete(id); boostWait.delete(id); }
+      if (g?.seen && pressVents.has(id) && g.vents !== pressVents.get(id)) { pressVents.delete(id); boostWait.delete(id); }
       // (the sim sends `boost` once per pressurization — Dev 87's piece 5 — and Boost_A plays from it alone; this stand-in
       // is only for the sandbox's demo gauge, where no sim sends one: it played a second Boost_A before the sim's)
-      if (gaugeMockOn() && !pressVents.has(id) && !simBoost && (g.reward || g.v >= 0.5) && !v.skUp && v.playOnce?.(BOOST_CLIP)) pressurize(id, v);
+      if (g?.seen && gaugeMockOn() && !pressVents.has(id) && !simBoost && (g.reward || g.v >= 0.5) && !v.skUp && v.playOnce?.(BOOST_CLIP)) pressurize(id, v);
       if (boostWait.get(id) > 0) boostWait.set(id, Math.max(0, boostWait.get(id) - step));
       const want = pressVents.has(id) && !v.destroyed && v.alive !== false && boostWait.get(id) === 0;
       let h = steam.get(id);
       if (!want) {
         if (h) { try { h.stop?.(); } catch { /* gone */ } steam.delete(id); }
+        boostPuff.delete(id);
         continue;
       }
       if (!h && has(BOOST_KEY)) {
         h = wiring.playOn?.(BOOST_KEY, v, { follow: true, loop: true, important: true, clientDelay: true });
         if (h) steam.set(id, h);
+      } else if (!h && !has(BOOST_KEY)) {
+        const left = (boostPuff.get(id) ?? 0) - step;
+        if (left <= 0) {
+          boostPuff.set(id, 0.25);
+          const p = proj(v.x, v.y, 0.5);
+          fx.burst(p.x, p.y, p.s, 4, STEAM, { speed: 1.4, life: 0.35, size: 0.35 });
+        } else {
+          boostPuff.set(id, left);
+        }
       }
     }
   };
@@ -397,7 +407,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const puffs = [];            // { h, left }
   const puff = (j) => {
     const key = twin(PUFF_KEY, j.v);
-    if (!has(key)) return;
+    if (!has(key)) {
+      const p = proj(j.v.x - j.dc * PUFF_BACK, j.v.y - j.dr * PUFF_BACK, 0.35);
+      fx.burst(p.x, p.y, p.s, 6, STEAM, { speed: 2.0, life: 0.4, size: 0.45 });
+      return;
+    }
     const t = -SKELETON_TILT / 2 * Math.PI / 180;
     const h = ofx.spawn(key, { pos: [j.v.x - 10 - j.dc * PUFF_BACK, j.v.y - 9 - j.dr * PUFF_BACK, -(j.v.z || 0)], groundZ: -(j.v.z || 0), rootRot: [Math.sin(t), 0, 0, Math.cos(t)], flipY: j.dc < 0 }, { important: true, skip: PUFF_SKIP });
     if (h) puffs.push({ h, left: PUFF_LIFE });
@@ -410,7 +424,14 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const faceOf = (v) => (Number.isFinite(v?.visFacing) && v.visFacing ? v.visFacing : v?.facing);
   /** Light his thrusters `skip` s into the flame's own fade-in, kept on him until douse. */
   const ignite = (j, skip = 0) => {
-    if (j.hs || !has(JET_KEY)) return;
+    if (j.hs) return;
+    if (!has(JET_KEY)) {
+      j.hs = [];
+      j.face = faceOf(j.v);
+      const p = proj(j.v.x - j.dc * 0.6, j.v.y - j.dr * 0.6, 0.45);
+      fx.burst(p.x, p.y, p.s, 8, HOT, { speed: 2.4, life: 0.35, size: 0.45 });
+      return;
+    }
     j.hs = [];
     j.face = faceOf(j.v);   // the side he faces as they light (frame: relit the other way if he turns)
     // the jets point down the model's plane; turned in that plane to point against the boost (dc, dr: board right / up)
@@ -1274,7 +1295,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const SQUARE_TINT = [SQUARE.alpha, SQUARE.alpha, SQUARE.alpha, SQUARE.alpha];
   const squares = new Map();   // `${fxKey}:${enemy id}` → { t0, end, entry }
   const shrinkTile = (fxKey, tv, x, y, dur, id = null) => {
-    if (!has(fxKey) || !(dur > 0)) return;
+    if (!(dur > 0)) return;
+    if (!has(fxKey)) {
+      fx.ring(Math.round(x), Math.round(y), 0, 0.55, 0.1, ORANGE, Math.min(1.2, dur), 'ring');
+      return;
+    }
     const key = `${fxKey}:${id ?? `${Math.round(x)},${Math.round(y)}`}`;
     const live = squares.get(key);
     if (live && shellT < live.end) {
@@ -1378,8 +1403,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'boost':   // (when the sim sends it) his Boost: Boost_A now, the heat from stepBoost
           if (v) { simBoost = true; v.playOnce?.(BOOST_CLIP); pressurize(id, v); }
           break;
-        case 'gauge':
         case 'vent':
+          if (id != null) { pressVents.delete(id); boostWait.delete(id); boostPuff.delete(id); }
+          if (v) v.skGauge = gaugeEvent(v.skGauge, d);
+          break;
+        case 'gauge':
         case 'overdrive':   // the dial's overdrive look (its red glow + the thermometer, steamKnightGauge.js)
           if (v) v.skGauge = gaugeEvent(v.skGauge, d);
           break;
@@ -1457,7 +1485,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
             const tv = views.get(t), land = fall + (offs ? Number(offs[i]) || 0 : i * (Number(d.gap) || 0));
             if (!tv) return;
             const from = ox && oy && Number.isFinite(ox[i]) && Number.isFinite(oy[i]) ? fanOrigin(ox[i], oy[i]) : origin;
-            mark(`s${t}`, 'stmkgt_skill_02_marker_01', tv, land);
+            const markerKey = has('stmkgt_skill_02_marker_01') ? 'stmkgt_skill_02_marker_01' : 'enemy_vtsk_skill_01_marker_01';
+            mark(`s${t}`, markerKey, tv, land);
             // the sway's phase: spread over the wave's missiles so they do not sway in step
             queueBomb(land, tv.x, tv.y, tv, (i * 2.4 + (Number(d.shot) || 0)) % (2 * Math.PI), t, d.look ?? null, d.fx ?? null, from);
             shrinkTile('stmkgt_skill_02_range_01', tv, tv.x, tv.y, land, t);
@@ -1540,7 +1569,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           // the official leap marker (stmkgt_skill_02_marker_01, the HeroBomb's mark on its target) on the enemy he boosts at,
           // until the impact
           const tv = d.target != null ? views.get(d.target) : null;
-          if (tv && has('stmkgt_skill_02_marker_01')) { const h = wiring.playOn?.('stmkgt_skill_02_marker_01', tv, { loop: true }); if (h) marks.set(id, h); }
+          const markerKey = has('stmkgt_skill_02_marker_01') ? 'stmkgt_skill_02_marker_01' : 'enemy_vtsk_skill_01_marker_01';
+          if (tv && has(markerKey)) { const h = wiring.playOn?.(markerKey, tv, { loop: true }); if (h) marks.set(id, h); }
+          else if (tv) fx.ring(tv.x, tv.y, 0, 0.45, 0.15, HOT, 0.6, 'ring');
           // the propulsion (the user, 2026-11-24: "the steam ... blast out behind his back and legs as he's boosting"): his
           // thrusters, burning since the charge's end (lit at full here if they were not), and one ground blast (the
           // take-off's skill_02_begin_02) where he sets off. The pile's glow is the charge's own, still on it
@@ -1563,7 +1594,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           if (zanAt !== clock) { zanAt = clock; sound('zanHit'); }
           spell(id, v);
           const tv = d.target != null ? views.get(d.target) : null;
-          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, { by: v }))) official('stmkgt_skill_01_hit_01', x, y);
+          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, { by: v })) && !official('stmkgt_skill_01_hit_01', x, y)) {
+            if (!official('enemy_emppnt_attack_01_hit', x, y)) {
+              const p = proj(x, y, 0.45);
+              fx.burst(p.x, p.y, p.s, 10, HOT, { speed: 3.2, life: 0.4, size: 0.5 });
+            }
+          }
           break;
         }
         case 'retarget': {
@@ -1571,7 +1607,8 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           const old = marks.get(id);
           if (old) { try { old.stop?.(); } catch { /* gone */ } marks.delete(id); }
           const tv = d.target != null ? views.get(d.target) : null;
-          const h = tv && has('stmkgt_skill_02_marker_01') ? wiring.playOn?.('stmkgt_skill_02_marker_01', tv, { loop: true }) : null;
+          const markerKey = has('stmkgt_skill_02_marker_01') ? 'stmkgt_skill_02_marker_01' : 'enemy_vtsk_skill_01_marker_01';
+          const h = tv && has(markerKey) ? wiring.playOn?.(markerKey, tv, { loop: true }) : null;
           if (h) marks.set(id, h);
           break;
         }
@@ -1581,7 +1618,12 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'dragHit': {
           // the boost's blow on one he dragged: the target's own hit effect (the blow's sound is the impact's)
           const tv = d.target != null ? views.get(d.target) : null;
-          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, { by: v }))) official('stmkgt_skill_01_hit_01', x, y);
+          if (!(tv && has('stmkgt_skill_01_hit_01') && wiring.playOn?.('stmkgt_skill_01_hit_01', tv, { by: v })) && !official('stmkgt_skill_01_hit_01', x, y)) {
+            if (!official('enemy_emppnt_attack_01_hit', x, y)) {
+              const p = proj(x, y, 0.45);
+              fx.burst(p.x, p.y, p.s, 8, HOT, { speed: 2.8, life: 0.35, size: 0.45 });
+            }
+          }
           break;
         }
         case 'shove': {
@@ -1683,7 +1725,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
       for (const b of [...bodies]) dropBody(b);
       flights.clear();
       steam.clear(); leapOk.clear(); marks.clear();
-      boostWait.clear(); pressVents.clear(); simBoost = false; landTrims.length = 0;
+      boostWait.clear(); boostPuff.clear(); pressVents.clear(); simBoost = false; landTrims.length = 0;
       for (const p of parts.splice(0)) stopPart(p);
       if (warmFx) { for (const h of warmFx.hs) { try { h.stop?.(); } catch { /* gone */ } } warmFx = null; }
       heldOff.clear(); pre = null; preTried = false;   // (a battle's views, the pre-built one too, go with the field: render/app.js clearViews)
