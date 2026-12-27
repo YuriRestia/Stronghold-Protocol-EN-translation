@@ -735,6 +735,14 @@ export function TokenDetail({ token, piece, ownerId = null, skin = null, snapHp 
   // what the summon does lives in its talent (凯瑟琳's 支援装置: "使攻击范围内一名友方干员获得…屏障") or token skill (诅咒娃娃)
   const talents = (v0?.talents || []).filter((t) => t && t.name && t.desc);
   const skill = v0?.skill && v0.skill.desc && !/^skcom_withdraw/.test(String(v0.skill.skillId || '')) ? v0.skill : null;
+  const hybridSkills = token?.tokenId === 'enemy_1533_stmkgt' ? [
+    [t('蒸汽增压'), t('45技力（初始25），持续15秒：移动速度+0.3，攻击速度+100，受到的伤害降低30%，获得控制免疫（仅一阶段）。')],
+    [t('猛烈攻势'), t('4点攻击回复技力：短暂蓄力后对目标发动3次125%攻击力的物理斩击。')],
+    [t('直到生命尽头'), t('生命阈值或濒死触发：升空并向最多1/2名（一/二阶段）高生命上限目标所在3×3区域发射8枚50%/40%攻击力法术导弹，首次触发【重铸】。')],
+    [t('战术飞跃'), t('50技力（可蓄力至100过载）：跃向密集地面敌人，造成100%/200%攻击力物理伤害；过载时范围扩大、改为微推并获得10秒攻速+100。')],
+    [t('奋力冲锋'), t('50技力（6维多利亚或维娜联动启用）：蓄力后向目标冲锋，沿途拖拽或推开敌人，命中造成500%攻击力物理伤害并力度6推开。')],
+    [t('炮击'), t('60技力：原地连续发射5枚分散炮弹，继承【直到生命尽头】导弹伤害与附加效果，期间保持阻挡。')],
+  ] : null;
   const hint = piece ? summonDeployHint(token) : null;
   return html`
     <div class="dhead dhead--item">
@@ -752,6 +760,7 @@ export function TokenDetail({ token, piece, ownerId = null, skin = null, snapHp 
     </div>
     ${hint ? html`<p class="dhint"><${Icon} name="info" />${hint}</p>` : null}
     ${token.descRaw || token.desc ? html`<${Section} title=${t('说明')}><${RichText} as="p" text=${token.descRaw || token.desc} class="dtext" /><//>` : null}
+    ${hybridSkills ? html`<${Section} title=${t('技能')} micro="SKILL">${hybridSkills.map(([name, desc], i) => html`<p class="dtext" key=${i}><b>${name}</b> ${desc}</p>`)}<//>` : null}
     ${skill ? html`<${Section} title=${t('技能')}><p class="dtext"><b>${skill.name}</b> ${skill.desc}</p><//>` : null}
     ${talents.length ? html`<${Section} title=${t('天赋')}>${talents.map((t, i) => html`<p class="dtext" key=${i}><b>${t.name}</b> ${t.desc}</p>`)}<//>` : null}`;
 }
