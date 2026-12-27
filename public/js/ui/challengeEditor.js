@@ -71,7 +71,7 @@ export function formatGoalCheck(check, bonds, gameData = null, { withActual = fa
     return `${base} (${check.actual != null ? `${check.actual}s` : t('未击败')})`;
   }
   if (check.kind === 'surviveToEnd') {
-    return `${base} (${t('止步第 {r} 回合', { r: check.actual?.roundsPassed ?? 0 })})`;
+    return `${base} (${t('止步第 {r} 回合', { r: (check.actual?.roundsPassed ?? 0) + 1 })})`;
   }
   if (['stacks', 'minFundsGenerated', 'minManualRefreshes', 'minOperatorPurchases', 'minShopLevel', 'maxShopLevel', 'maxLeaks', 'minOperatorCopies', 'minItemCopies', 'surviveToPrepRound'].includes(check.kind)) {
     return `${base} (${check.actual ?? 0})`;

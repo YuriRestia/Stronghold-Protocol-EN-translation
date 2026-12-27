@@ -3233,7 +3233,7 @@
   "累计获得 {name} ≥ {n} 份": "Lifetime {name} copies ≥ {n}",
   "中途退出挑战": "Abandoned scenario",
   "未击败": "not defeated",
-  "止步第 {r} 回合": "stopped at R{r}",
+  "止步第 {r} 回合": "you died on Round {r}",
   "强制战场": "Forced Stage",
   "覆盖首回合资金 (:= X)": "Override R1 Funds (:= X)",
   "禁止购买": "Ban Buying",
