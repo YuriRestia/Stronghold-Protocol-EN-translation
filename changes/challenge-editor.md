@@ -8,7 +8,7 @@ Kind: player
 
 News:
 
-- point: Added an opt-in Custom Challenge Editor in Settings to build, share, and play solo challenges
+- point: Added a Scenario Editor for nerds, which you can enable in settings.
   zh: 设置中新增可选开关「挑战编辑器」，支持创建、导入导出与游玩单人自定义挑战
   ja: 設定に「チャレンジエディター」を追加し、ソロ向けカスタムチャレンジの作成・共有・プレイに対応しました
   ko: 설정에 '도전 편집기'를 추가하여 솔로 사용자 지정 도전을 제작, 공유 및 플레이할 수 있습니다
