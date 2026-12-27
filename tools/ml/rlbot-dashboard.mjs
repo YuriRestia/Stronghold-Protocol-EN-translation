@@ -447,12 +447,68 @@ const cycle1Rows = cycle1BenchSpecs.map(([label, dir]) => {
   return `<tr><td><b>${esc(label)}</b></td><td>${s.n}</td><td>${s.wins} (${s.wr}%)</td><td>${s.hwr}%</td><td>${s.avgR}</td><td>${s.prepMs} ms</td></tr>`;
 }).join('');
 
+const renderBenchRows = (specs) => specs.map(([label, dir]) => {
+  const s = summarizeBenchDir(dir);
+  if (!s) return `<tr><td>${esc(label)}</td><td colspan="5" class="muted">pending</td></tr>`;
+  return `<tr><td><b>${esc(label)}</b></td><td>${s.n}</td><td>${s.wins} (${s.wr}%)</td><td>${s.hwr}%</td><td>${s.avgR}</td><td>${s.prepMs} ms</td></tr>`;
+}).join('');
+
+const cycle2Rows = renderBenchRows([
+  ['solo:ABYSS prts-anchor-fast', 'compute/out/ml-c2-prts-fast-solo/prts-anchor-fast'],
+  ['solo:ABYSS prts-noplan', 'compute/out/ml-c2-prts-fast-solo/prts-noplan'],
+  ['solo:ABYSS prts-r1plan', 'compute/out/ml-c2-prts-fast-solo/prts-r1plan'],
+  ['solo:ABYSS c2-evo-s32 (confirm)', 'compute/out/ml-c2-evo-confirm-s32'],
+  ['coop4:ABYSS prts-noplan', 'compute/out/ml-c2-prts-fast-coop/prts-noplan'],
+  ['coop4:ABYSS prts-r1plan', 'compute/out/ml-c2-prts-fast-coop/prts-r1plan'],
+]);
+
+const cycle3Rows = renderBenchRows([
+  ['c3-hybrid-solo: evobot', 'compute/out/ml-c3-hybrid-solo/evobot'],
+  ['c3-hybrid-solo: evo+prts-draft', 'compute/out/ml-c3-hybrid-solo/evo-prts-draft'],
+  ['c3-hybrid-solo: evo+prts-items', 'compute/out/ml-c3-hybrid-solo/evo-prts-items'],
+  ['c3-hybrid-solo: evo+prts-place', 'compute/out/ml-c3-hybrid-solo/evo-prts-place'],
+  ['c3-hybrid-solo: evo+prts-hybrid', 'compute/out/ml-c3-hybrid-solo/evo-prts-hybrid'],
+  ['c3-hybrid-solo: prts-fair-only', 'compute/out/ml-c3-hybrid-solo/prts-fair-only'],
+  ['c3-hybrid-coop: evobot', 'compute/out/ml-c3-hybrid-coop/evobot'],
+  ['c3-hybrid-coop: evo+prts-place', 'compute/out/ml-c3-hybrid-coop/evo-prts-place'],
+  ['c3-hybrid-coop: evo+prts-hybrid', 'compute/out/ml-c3-hybrid-coop/evo-prts-hybrid'],
+  ['c3-hybrid-coop: prts-fair-only', 'compute/out/ml-c3-hybrid-coop/prts-fair-only'],
+  ['c3-vstate: clean-loose', 'compute/out/ml-c3-eval-vstate-clean/vstate-clean-loose'],
+  ['c3-vstate: clean-strict', 'compute/out/ml-c3-eval-vstate-clean/vstate-clean-strict'],
+  ['c3-vstate: level-only', 'compute/out/ml-c3-eval-vstate-clean/vstate-level-only'],
+  ['c3-confirm-solo: evobot', 'compute/out/ml-c3-confirm-solo/evobot'],
+  ['c3-confirm-solo: evo-solo-best', 'compute/out/ml-c3-confirm-solo/c3-evo-solo-best'],
+  ['c3-confirm-solo: evo-coop-best', 'compute/out/ml-c3-confirm-solo/c3-evo-coop-best'],
+  ['c3-confirm-coop: evobot', 'compute/out/ml-c3-confirm-coop/evobot'],
+  ['c3-confirm-coop: prts-r1plan', 'compute/out/ml-c3-confirm-coop/prts-r1plan'],
+  ['c3-confirm-coop: evo-coop-best', 'compute/out/ml-c3-confirm-coop/c3-evo-coop-best'],
+  ['c3-confirm-coop: evo-solo-best', 'compute/out/ml-c3-confirm-coop/c3-evo-solo-best'],
+  ['c3b-400-solo: evobot', 'compute/out/ml-c3b-confirm-solo-400/evobot'],
+  ['c3b-400-solo: evo-s64-best', 'compute/out/ml-c3b-confirm-solo-400/c3b-evo-solo-s64-best'],
+  ['c3b-multimode: evobot', 'compute/out/ml-c3b-multimode/evobot'],
+  ['c3b-multimode: evo-s64-best', 'compute/out/ml-c3b-multimode/c3b-evo-solo-s64-best'],
+  ['c3b-multimode: evo-coop-best', 'compute/out/ml-c3b-multimode/c3-evo-coop-best'],
+]);
+
 const evoArch = readJson('compute/out/ml-v2/evo-archive.json');
+const evoArchC2 = readJson('compute/out/ml-v2/evo-archive-s32.json');
+const evoArchC3Solo = readJson('compute/out/ml-v3/evo-archive-solo-s24.json');
+const evoArchC3Coop = readJson('compute/out/ml-v3/evo-archive-coop-s12.json');
+const evoArchC3S64 = readJson('compute/out/ml-v3/evo-archive-solo-s64.json');
 const vstateBest = readJson('compute/out/ml-v2/vstate/best.json');
 const vstateLatest = readJson('compute/out/ml-v2/vstate/latest.json');
 const vstateHist = vstateLatest?.trainMeta?.history || [];
 const vstateLast = vstateHist.at(-1);
+const vstateC3Best = readJson('compute/out/ml-v3/vstate/best.json');
+const vstateC3Latest = readJson('compute/out/ml-v3/vstate/latest.json');
+const vstateC3V2Best = readJson('compute/out/ml-v3/vstate-v2/best.json');
+const vstateC3V2Latest = readJson('compute/out/ml-v3/vstate-v2/latest.json');
 const evoCellsFilled = evoArch?.cells ? Object.keys(evoArch.cells).length : 0;
+const formatEvoPilot = (label, a) => `<tr><td><b>${esc(label)}</b></td><td>${a ? `${a.totalEvals || 0} evals · ${(a.totalCpuHrs || 0).toFixed(2)}/${a.maxCpuHrs || '?'} CPU-hrs` : 'pending'}</td><td>${a?.best ? `fit ${a.best.fitness} (${a.best.winrate}% WR, ${a.best.avgRounds} RP)` : '-'}</td><td>${a ? `cells=${Object.keys(a.cells || {}).length}/16 · cell=${esc(a.best?.cellKey ?? '-')}` : '-'}</td></tr>`;
+const formatVsPilot = (label, best, latest) => {
+  const last = latest?.trainMeta?.history?.at(-1);
+  return `<tr><td><b>${esc(label)}</b></td><td>${latest ? `${latest.trainMeta?.trees || 0} trees (${last?.trainSamples || 0} train / ${last?.valSamples || 0} val)` : 'pending'}</td><td>${best?.trainMeta?.valRmse != null ? `RMSE ${best.trainMeta.valRmse} · AUC ${best.trainMeta.valWinAuc ?? '-'}` : '-'}</td><td>${last?.valBrier != null ? `Brier ${last.valBrier}` : '-'}</td></tr>`;
+};
 
 const html = `<!doctype html>
 <html><head><meta charset="utf-8"><title>rlbot Training Dashboard</title>
@@ -520,6 +576,27 @@ const html = `<!doctype html>
       </tr>
     </table>
   </div>
+</div>
+
+<div class="grid">
+  <div class="card"><h3>Cycle 2 Final Scorecard</h3>
+    <table><tr><th>Bench</th><th>Games</th><th>Wins (%)</th><th>Hidden %</th><th>Avg RP</th><th>Avg Prep</th></tr>${cycle2Rows}</table>
+  </div>
+  <div class="card"><h3>Cycle 3 Pilots (Fair Modular Tactics v3 &amp; Clean V(state))</h3>
+    <table>
+      <tr><th>Pilot</th><th>Progress / Budget</th><th>Best Metric</th><th>Details</th></tr>
+      ${formatEvoPilot('C2 MAP-Elites s32', evoArchC2)}
+      ${formatVsPilot('C3 V(state) 400t', vstateC3Best, vstateC3Latest)}
+      ${formatEvoPilot('C3 MAP-Elites Solo s24', evoArchC3Solo)}
+      ${formatEvoPilot('C3 MAP-Elites Coop s12', evoArchC3Coop)}
+      ${formatEvoPilot('C3b MAP-Elites Solo s64', evoArchC3S64)}
+      ${formatVsPilot('C3c V(state) v2 400t', vstateC3V2Best, vstateC3V2Latest)}
+    </table>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:16px;"><h3>Cycle 3 Live Benchmarks (Hybridization, Clean V(state), Confirmations &amp; Multi-Mode)</h3>
+  <table><tr><th>Bench</th><th>Games</th><th>Wins (%)</th><th>Hidden %</th><th>Avg RP</th><th>Avg Prep</th></tr>${cycle3Rows}</table>
 </div>
 
 <div class="grid">

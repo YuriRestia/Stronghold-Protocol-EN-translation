@@ -840,10 +840,26 @@ export const PRTS_PLACEMENT = defineTactic({
   },
 });
 
+/** Fair modular preamble tactic for hybrid profiles: populates prtsState (role/focus/second) without foresight. */
+export const PRTS_PREAMBLE = defineTactic({
+  id: 'prts-preamble',
+  describe: 'populates PRTS round state (role, focus, second) without foresight, then passes to next tactic',
+  params: {
+    stance: { type: 'choice', choices: ['auto', 'anchor', 'hyper', 'support'], default: 'auto' },
+  },
+  at: {
+    prepPreamble(ctx) {
+      prtsPrepPreamble(ctx.match, ctx.player, { stance: ctx.params?.stance ?? 'auto', foresight: false });
+      return ctx.next();
+    },
+  },
+});
+
 export const PRTS_TACTICS = Object.freeze([
   PRTS_DIY,
   PRTS_DIY_T6,
   PRTS_DRAFT,
+  PRTS_PREAMBLE,
   PRTS_ECONOMY,
   PRTS_ITEMS,
   PRTS_PLACEMENT,

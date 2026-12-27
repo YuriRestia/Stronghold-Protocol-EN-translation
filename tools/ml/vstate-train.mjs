@@ -311,4 +311,44 @@ if (opt.profile) {
   writeAtomic(path.resolve(String(opt.profile)), prof);
 }
 
+// Emit 3 clean (no surrogate-arrange) ablation profiles if --profile-dir is given
+const profileDirOpt = opt['profile-dir'] ?? opt.profileDir;
+if (profileDirOpt) {
+  const bestModel = opt.best && fs.existsSync(String(opt.best))
+    ? JSON.parse(fs.readFileSync(String(opt.best), 'utf8'))
+    : model;
+  const pdir = path.resolve(String(profileDirOpt));
+  const cleanSpecs = [
+    {
+      file: 'vstate-clean-loose.json',
+      id: 'vstate-clean-loose',
+      buyGainMin: 0.005,
+      levelGainMin: 0.01,
+    },
+    {
+      file: 'vstate-clean-strict.json',
+      id: 'vstate-clean-strict',
+      buyGainMin: 0.02,
+      levelGainMin: 0.03,
+    },
+    {
+      file: 'vstate-level-only.json',
+      id: 'vstate-level-only',
+      buyGainMin: 0.99,
+      levelGainMin: 0.015,
+    },
+  ];
+  for (const sp of cleanSpecs) {
+    writeAtomic(path.join(pdir, sp.file), {
+      id: sp.id,
+      models: { vstate: bestModel },
+      tactics: [
+        { tactic: 'vstate-shop', params: { buyGainMin: sp.buyGainMin, levelGainMin: sp.levelGainMin, fromRound: 2 } },
+        { tactic: 'sell-singles', params: { fromRound: 9, maxTier: 2 } },
+        { tactic: 'plan-items', params: { set: 'both', fromRound: 5, reserve: 9 } },
+      ],
+    });
+  }
+}
+
 console.log(`vstate-train (trees=${meta.trees}/${maxTrees}, backfilled=${backfilled}): files=${trainFilesLoaded}+${valFilesLoaded} train=${trainX.length} val=${valX.length} valRmse=${valRmse} valAuc=${valWinAuc} valBrier=${valBrier}${isBest ? ' [BEST]' : ''}`);

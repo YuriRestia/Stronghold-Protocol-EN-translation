@@ -78,9 +78,9 @@ const ITEM_SETS = Object.freeze(['stack', 'coin', 'both']);
  * Pure & deterministic.
  * @param {string} id
  * @param {Record<string, number>} genome
- * @param {{ surrogateModel?: object|null }} [opts]
+ * @param {{ surrogateModel?: object|null, vstateModel?: object|null }} [opts]
  */
-export function buildEvoProfileDef(id, genome = {}, { surrogateModel = null } = {}) {
+export function buildEvoProfileDef(id, genome = {}, { surrogateModel = null, vstateModel = null } = {}) {
   const g = genome || {};
   const sellFromRound = clamp(Math.round(g.sellFromRound ?? 9), 0, 14);
   const sellMaxTier = clamp(Math.round(g.sellMaxTier ?? 2), 1, 5);
@@ -104,17 +104,42 @@ export function buildEvoProfileDef(id, genome = {}, { surrogateModel = null } = 
   const fieldDiyFromRound = clamp(Math.round(g.fieldDiyFromRound ?? 6), 1, 14);
   const surrogateTopM = clamp(Math.round(g.surrogateTopM ?? 0), 0, 5);
 
+  const usePrtsDraft = (g.usePrtsDraft ?? 0) >= 0.5;
+  const prtsDiyT6 = (g.prtsDiyT6 ?? 0) >= 0.5;
+  const usePrtsItems = (g.usePrtsItems ?? 0) >= 0.5;
+  const usePrtsPlace = (g.usePrtsPlace ?? 0) >= 0.5;
+  const useVStateLevel = (g.useVStateLevel ?? 0) >= 0.5;
+  const vstateLevelMin = Math.round(clamp(Number(g.vstateLevelMin ?? 0.015), 0.005, 0.05) * 10000) / 10000;
+
   const tactics = [];
-  const preset = DIY_PRESET_NAMES[diyIdx];
-  if (preset !== 'nothing') {
-    tactics.push({ tactic: 'diy-picks', params: { preset } });
-    tactics.push({ tactic: 'field-picks', params: { fromRound: fieldDiyFromRound, max: 2 } });
+  if (usePrtsItems || usePrtsPlace) {
+    tactics.push({ tactic: 'prts-preamble', params: { stance: 'auto' } });
+  }
+  if (usePrtsDraft) {
+    tactics.push('prts-draft');
+  }
+  if (prtsDiyT6) {
+    tactics.push('prts-diy-t6');
+  } else {
+    const preset = DIY_PRESET_NAMES[diyIdx];
+    if (preset !== 'nothing') {
+      tactics.push({ tactic: 'diy-picks', params: { preset } });
+      tactics.push({ tactic: 'field-picks', params: { fromRound: fieldDiyFromRound, max: 2 } });
+    }
   }
   if (useCompRouter) {
     tactics.push({ tactic: 'comp-router', params: { mode: 'adaptive' } });
   }
   if (useComboIso) {
     tactics.push({ tactic: 'combo-isomorph' });
+  }
+  const models = {};
+  if (vstateModel && useVStateLevel) {
+    models.vstate = vstateModel;
+    tactics.push({
+      tactic: 'vstate-shop',
+      params: { buyGainMin: 0.99, levelGainMin: vstateLevelMin, fromRound: 2 },
+    });
   }
   tactics.push({
     tactic: 'level-curve-v2',
@@ -139,8 +164,13 @@ export function buildEvoProfileDef(id, genome = {}, { surrogateModel = null } = 
     tactic: 'plan-items',
     params: { set: ITEM_SETS[itemSetIdx], fromRound: itemFromRound, reserve: itemReserve },
   });
+  if (usePrtsItems) {
+    tactics.push({ tactic: 'prts-items', params: { useLastPrepSearch: false } });
+  }
+  if (usePrtsPlace) {
+    tactics.push({ tactic: 'prts-placement', params: { useLastPrepSearch: false } });
+  }
 
-  const models = {};
   if (surrogateModel && surrogateTopM >= 1) {
     models.surrogate = surrogateModel;
     tactics.push({ tactic: 'surrogate-arrange', params: { generateN: 16, topM: surrogateTopM } });
