@@ -68,6 +68,7 @@ export function assetCoverage({ root, sets = versionAssetData(root), assets = re
     for (const [id, rec] of Object.entries(all.tokens)) {
       const checks = { picture: status(present(unitPictureUrl(assets, id))),
         model: EFFECT_TOKENS.has(id) ? 'effect/marker (same as default)' : status(model(spine(id))) };
+      if (id === 'enemy_1533_stmkgt') Object.assign(checks, { picture: 'local-only dev sandbox token (no web icon)', model: 'local-only dev sandbox token (spineLocal)' });
       if (fx) checks.fx = status(!!fx.units?.[id]);
       add('token', id, rec.name, checks);
     }
@@ -75,6 +76,7 @@ export function assetCoverage({ root, sets = versionAssetData(root), assets = re
       const sp = spine(id);
       const checks = { icon: status(present(assets.enemies?.[id]?.icon)), model: status(model(sp)), clips: status(clips(sp)) };
       if (id === 'enemy_9016_acstmr') Object.assign(checks, { model: 'icon diamond (same as default)', clips: 'no Spine (same as default)' });
+      if (id === 'enemy_1533_stmkgt') Object.assign(checks, { icon: 'local-only dev sandbox ally (no web icon)', model: 'local-only dev sandbox ally (spineLocal)', clips: 'local-only dev sandbox ally (spineLocal)' });
       if (fx) checks.fx = status(!!fx.units?.[id]);
       add('enemy', id, rec.name, checks, assets.enemies?.[id]?.spineAliasOf ? `existing alias: ${assets.enemies[id].spineAliasOf}` : '');
     }

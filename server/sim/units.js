@@ -27,7 +27,7 @@ export class Unit {
    */
   constructor(init) {
     // Heavy references are non-enumerable so assertion diffs / logs never walk the whole battle graph.
-    for (const k of ['def', 'player', 'ownerUnit', 'kit', 'profile', 'skill', 'route', 'bossPool', 'blockedBy', 'blocking', 'carry', 'mem', 'trait']) {
+    for (const k of ['def', 'player', 'ownerUnit', 'kit', 'profile', 'skill', 'extraSkills', 'route', 'bossPool', 'blockedBy', 'blocking', 'carry', 'mem', 'trait']) {
       Object.defineProperty(this, k, { value: null, writable: true, enumerable: false, configurable: true });
     }
     this.id = init.id;
@@ -81,6 +81,7 @@ export class Unit {
     this.motion = init.motion ?? 'GROUND'; // enemies: 'WALK' | 'FLY'
     this.profile = null;        // resolved profession/attack profile
     this.skill = null;          // SkillRuntime
+    this.extraSkills = null;    // SkillRuntime[] (additional independent skill bars)
     this.kit = null;
     this.atkCd = 0;
     this.lastAttackAt = -Infinity;
@@ -264,6 +265,11 @@ export class Unit {
 
   get spMax() { return this.skill ? this.skill.spCost : 0; }
   get sp() { return this.skill ? this.skill.sp : 0; }
+  /** All active/idle SkillRuntimes on this unit (`this.skill` followed by `this.extraSkills`). */
+  get allSkills() {
+    if (!this.extraSkills?.length) return this.skill ? [this.skill] : [];
+    return this.skill ? [this.skill, ...this.extraSkills] : this.extraSkills.slice();
+  }
 
   isOp() { return this.kind === 'op'; }
   isEnemy() { return this.side === 'enemy'; }

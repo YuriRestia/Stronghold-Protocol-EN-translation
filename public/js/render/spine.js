@@ -1168,7 +1168,7 @@ export class SpineActor {
    * the form's resting clip (予愿安洁莉娜 S2's Skill_2_Takeoff_End, which ends faded out high above her, goes straight on
    * to the chant's `_afterEndAnim` Skill_2_Begin: a resting frame between them showed her for a frame).
    */
-  setForm(roles, change = null, end = null, hold = false) {
+  setForm(roles, change = null, end = null, hold = false, fit = 0, lead = 0, mix = 0) {
     const anims = this._baseRoles();
     this.formRoles = roles || null;   // kept over a later skill slot (_applyRoles)
     this.roles = roles ? { ...anims, ...roles } : anims;
@@ -1179,7 +1179,7 @@ export class SpineActor {
       this.endAt = this.clock + Math.max(0, end.in - this.dur(end.clip));
       this.endRoles = end.roles || null;
     }
-    if (change && this.has(change)) this._change(change, hold);
+    if (change && this.has(change)) this._change(change, hold, fit, lead, mix);
     else if (this.mode === 'change' && this.changeUntil === Infinity) { this.mode = 'base'; this._play(this._baseName(), true); }
     else if (this.mode === 'base') this._play(this._baseName(), true);
     else if (this.mode === 'stun' && this.has(this.roles.stun?.loop)) this._play(this.roles.stun.loop, true);
@@ -1226,15 +1226,33 @@ export class SpineActor {
    * Play a form's transition clip once; attacks and the resting state wait for it (mode 'change') — with `hold`, on its
    * last frame until the next setForm.
    */
-  _change(clip, hold = false) {
+  _change(clip, hold = false, fit = 0, lead = 0, mix = 0) {
     if (this.mode !== 'change') this.stunWanted = this.mode === 'stun';
     this.frozen = false;
     this.mode = 'change';
-    this._play(clip, false, { mix: 0.08 });
-    this.changeUntil = hold ? Infinity : this.clock + this.dur(clip);
+    // (fork) `fit` (game s): the clip is played faster or slower so that it ends in `fit` s (the Steam Knight's stance)
+    const ts = fit > 0 ? this.dur(clip) / fit : 1;
+    // (fork) `lead` (game s): start this far into the clip, so a clip's strike frame can be aligned with the sim's damage
+    // event (the Steam Knight's blow; the local feed runs 0.2 s behind — FORMS skBlow)
+    const start = Math.max(0, Math.min(Number(lead) || 0, this.dur(clip) - 1 / 30));
+    // (fork) `mix` (game s): the crossfade into the clip when the sim sends one (the Steam Knight's Pile Driver draw: the
+    // phase fx's `blend`, the user, 2026-11-28: "the interpolation happens too fast"); else the usual 0.08
+    const m = Number(mix) > 0 ? Number(mix) : 0.08;
+    const opts = ts !== 1 ? { mix: m, timeScale: ts, start } : { mix: m, start };
+    this._play(clip, false, opts);
+    this.changeUntil = hold ? Infinity : this.clock + Math.max(0, (fit > 0 ? fit : this.dur(clip)) - start);
   }
 
-  has(name) { return !!name && this.names.has(name); }
+  // (fork) a clip added to the data after this actor was built (render/steamKnightClips.js) counts once it is there
+  has(name) {
+    if (!name) return false;
+    if (this.names.has(name)) return true;
+    // (its clip list, not findAnimation: that may answer any name — test fakes do)
+    const list = this.spine?.spineData?.animations;
+    const a = Array.isArray(list) && list.some((x) => x && x.name === name);
+    if (a) this.names.add(name);
+    return a;
+  }
   dur(name) { const d = this.durations[name]; return typeof d === 'number' && d > 0 ? d : this._durFromData(name); }
 
   _durFromData(name) {

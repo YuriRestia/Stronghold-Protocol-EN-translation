@@ -42,7 +42,8 @@ const readJson = (rel) => JSON.parse(readFileSync(path.join(ROOT, rel), 'utf8'))
 const SLUGS = ['enemy_1305_mhslim', 'enemy_1305_mhslim_2'];
 const EARLIER = ['enemy_1201_sfzhi', 'enemy_1249_lysdb', 'enemy_1254_lypa', 'enemy_1275_dwlock',
   'enemy_1373_ltnhor_2', 'enemy_1376_ltndru'];
-const LOCAL_ENEMIES = [...SLUGS, ...EARLIER].sort();
+const FORK_LOCAL = ['enemy_1533_stmkgt'];
+const LOCAL_ENEMIES = [...SLUGS, ...EARLIER, ...FORK_LOCAL].sort();
 const COMMITTED = readJson(LOCAL_ENEMY_SPINES_FILE).models;
 const MANIFEST = readJson('data/assets.json');
 
@@ -119,6 +120,10 @@ describe('D3: the official slug models are an optional overlay of the web alias'
       if (EARLIER.includes(id)) {
         assert.ok(validSpine(spineEntry(MANIFEST, id, { local: localManifest([id]) })), `${id}: official local model`);
         assert.ok(e.icon, `${id}: icon fallback without a local install`);
+        continue;
+      }
+      if (FORK_LOCAL.includes(id)) {
+        assert.ok(validSpine(spineEntry(MANIFEST, id, { local: localManifest([id]) })), `${id}: official local model`);
         continue;
       }
       assert.ok(validSpine(spineEntry(MANIFEST, id)), `${id}: a web model without the local client`);

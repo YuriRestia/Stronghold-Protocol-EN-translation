@@ -59,6 +59,7 @@ export class BattleDeploy {
     this._refreshRange(u); // also rebuilds baseRangeKeys (initial range incl. permanent rangeExtend)
     if (!u.skill) this._setupUnit(u);
     u.skill.reset(restoreLater ? null : cs);
+    if (u.extraSkills) for (const esk of u.extraSkills) esk.reset(null);
     const sk = u.skill;
     // "自动操作具有3s冷却，在完成一次操作或作战开始时部署的单位将进入冷却" (PRTS 卫戍协议/帮助; skills.js)
     if (initial) sk.opReadyAt = this.time + this.flags.startOpCooldown;
@@ -115,9 +116,11 @@ export class BattleDeploy {
     // while the removal bookkeeping runs, a skill onEnd handler must not redeploy the unit (it would come back
     // alive but without its tile in _occ, its buffs wiped and a respawn timer pending) — redeploy from `death` instead
     unit._removing = true;
-    if (unit.skill && unit.skill.active) {
-      this._safe(() => unit.skill.end('death'), 'skill.end', unit);
-      unit.skill.active = false;
+    for (const sk of unit.allSkills) {
+      if (sk.active) {
+        this._safe(() => sk.end('death'), 'skill.end', unit);
+        sk.active = false;
+      }
     }
     unit._removing = false;
     if (unit.side === 'ally') {

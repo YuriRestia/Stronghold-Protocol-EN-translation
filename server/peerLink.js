@@ -61,6 +61,43 @@ export function peerRoomRow(r, region) {
   };
 }
 
+/**
+ * A public lobby browser row from another server (#115), only its known fields, or null.
+ * @param {any} r @param {string} region
+ */
+export function peerPublicLobbyRow(r, region) {
+  if (!r || typeof r.code !== 'string' || !/^[A-Za-z0-9]{1,12}$/.test(r.code)) return null;
+  if (r.capacity !== 4 && r.capacity !== 8) return null;
+  if (!Array.isArray(r.seats) || r.seats.length !== r.capacity) return null;
+  const seats = r.seats.map((s) => {
+    if (s === null) return null;
+    if (!s || typeof s !== 'object') return null;
+    if (s.reserved === true) return { name: '', reserved: true };
+    return {
+      name: typeof s.name === 'string' ? s.name.slice(0, 32) : '',
+      ...(s.isBot === true
+        ? { isBot: true, ...(typeof s.bot === 'string' ? { bot: s.bot.slice(0, 32) } : {}) }
+        : { ...(typeof s.avatar === 'string' ? { avatar: s.avatar.slice(0, 48) } : {}) }),
+      ...(s.host === true ? { host: true } : {}),
+    };
+  });
+  const risk = Number.isInteger(r.risk) && r.risk > 0 ? r.risk : 0;
+  const other = Number.isInteger(r.other) && r.other > 0 ? r.other : 0;
+  return {
+    code: r.code,
+    difficulty: typeof r.difficulty === 'string' ? r.difficulty : undefined,
+    capacity: r.capacity,
+    seats,
+    vanilla: r.vanilla === true,
+    ...(risk > 0 ? { risk } : {}),
+    ...(other > 0 ? { other } : {}),
+    ...(r.oneForAll === true ? { oneForAll: true } : {}),
+    ...(typeof r.version === 'string' ? { version: r.version.slice(0, 40) } : {}),
+    at: Number(r.at) || 0,
+    region,
+  };
+}
+
 const hmac = (secret, text) => createHmac('sha256', secret).update(text).digest('hex');
 const same = (a, b) => {
   const x = Buffer.from(String(a));
@@ -145,6 +182,7 @@ export class PeerLink {
     this.directRetryAt = 0;
     /** the other regions' rooms as the room browser last got them (noticeRooms) */
     this.roomsKey = '[]';
+    this.publicLobbiesKey = '[]';
   }
 
   start() {
@@ -188,15 +226,44 @@ export class PeerLink {
     return out;
   }
 
+  /** The other regions' public joinable lobbies for Lobby.publicLobbyList (#115). */
+  peerPublicLobbies() {
+    const me = { gen: this.gen, proto: PROTOCOL_VERSION, cs: this.cs };
+    const out = [];
+    const seen = new Set([this.config.self]);
+    const add = (id, rows) => {
+      if (seen.has(id) || !Array.isArray(rows) || !this.config.list.some((r) => r.id === id)) return;
+      seen.add(id);
+      for (const r of rows.slice(0, MAX_PEER_ROOMS)) { const row = peerPublicLobbyRow(r, id); if (row) out.push(row); }
+    };
+    for (const { id, state } of this.freshPeers()) {
+      if (!compatible(me, state)) continue;
+      add(id, state.publicLobbies);
+      for (const [r, rows] of Object.entries(state.others?.publicLobbies || {})) add(r, rows);
+    }
+    return out;
+  }
+
   /** The other regions' rooms changed (or went away): the pages watching the room browser get the list again. */
   noticeRooms() {
-    if (typeof this.lobby.roomListChanged !== 'function') return;
-    try {
-      const key = JSON.stringify(this.peerRooms());
-      if (key === this.roomsKey) return;
-      this.roomsKey = key;
-      this.lobby.roomListChanged();
-    } catch (e) { this.log.error?.('[peer] room list failed', e); }
+    if (typeof this.lobby.roomListChanged === 'function') {
+      try {
+        const key = JSON.stringify(this.peerRooms());
+        if (key !== this.roomsKey) {
+          this.roomsKey = key;
+          this.lobby.roomListChanged();
+        }
+      } catch (e) { this.log.error?.('[peer] room list failed', e); }
+    }
+    if (typeof this.lobby.publicLobbiesChanged === 'function') {
+      try {
+        const key = JSON.stringify(this.peerPublicLobbies());
+        if (key !== this.publicLobbiesKey) {
+          this.publicLobbiesKey = key;
+          this.lobby.publicLobbiesChanged();
+        }
+      } catch (e) { this.log.error?.('[peer] public lobby list failed', e); }
+    }
   }
 
   /** This server, as the other regions read it. */
@@ -209,6 +276,8 @@ export class PeerLink {
       digest: this.lobby.crossTicket ? this.lobby.crossDigest() : null,
       // the open Grand Alliance rooms, for the other regions' room browsers (only while large rooms are on here)
       rooms: this.lobby.largeRooms === true && typeof this.lobby.ownRoomList === 'function' ? this.lobby.ownRoomList() : null,
+      // all public joinable lobbies (#115)
+      publicLobbies: typeof this.lobby.ownPublicLobbyList === 'function' ? this.lobby.ownPublicLobbyList().slice(0, MAX_PEER_ROOMS) : null,
     };
   }
 
@@ -346,7 +415,7 @@ export class PeerLink {
       if (gen === (msg.gen ?? null)) { cmds.push(cmd); continue; }
       try { this.onResult?.(msg.region, { id: cmd.id, kind: cmd.kind, ok: false, member: cmd.member }); } catch (e) { this.log.error?.('[peer] result failed', e); }
     }
-    const rest = { online: 0, searching: {}, byRegion: {}, rooms: {} };
+    const rest = { online: 0, searching: {}, byRegion: {}, rooms: {}, publicLobbies: {} };
     for (const { id, state } of this.freshPeers()) {
       if (id === msg.region) continue;
       rest.online += Number(state.online) || 0;
@@ -354,6 +423,7 @@ export class PeerLink {
       for (const [d, n] of Object.entries(state.searching || {})) rest.searching[d] = (rest.searching[d] || 0) + (Number(n) || 0);
       // a third region's rooms, for the asker's room browser: only when they share a build
       if (Array.isArray(state.rooms) && compatible(msg, state)) rest.rooms[id] = state.rooms;
+      if (Array.isArray(state.publicLobbies) && compatible(msg, state)) rest.publicLobbies[id] = state.publicLobbies;
     }
     this.noticeRooms();
     return { ...this.state(), digest: null, others: rest, cmds };

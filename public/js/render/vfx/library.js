@@ -174,7 +174,52 @@ export class FxLibrary {
     return isObj(e) && typeof e.path === 'string' ? e.path : null;
   }
 
-  has(key) { return this.pluginFx?.descriptors.has(String(key || '').toLowerCase()) || !!this.url('fx/prefabs', String(key || '').toLowerCase()); }
+  has(key) {
+    const k = String(key || '').toLowerCase();
+    return this.pluginFx?.descriptors.has(k) || !!this.custom?.has(k) || !!this.url('fx/prefabs', k);
+  }
+
+  /**
+   * (fork) An effect built in code (render/steamKnightLanding.js): its fx-prefab descriptor and the meshes it names
+   * (fx-mesh records by key), played by `key` like an extracted prefab; its textures are the extracted ones it names.
+   * Registering the key again replaces it.
+   */
+  register(key, desc, meshes = {}) {
+    const k = String(key || '').toLowerCase();
+    if (!k || !isObj(desc)) return false;
+    for (const [mk, m] of Object.entries(isObj(meshes) ? meshes : {})) this.meshes.set(mk, normalizeMesh(m));
+    (this.custom ||= new Map()).set(k, desc);
+    this.descs.set(k, Promise.resolve(desc));
+    this.defs.delete(k);
+    return true;
+  }
+
+  /**
+   * (fork) A texture made in code at load time (render/steamKnightLanding.js: the crest's blurred glows): `make(lib,
+   * half)` resolves to what a file texture gives — `{ image, flipped, info }` — or null. `loadTexture` asks it before
+   * the file list, under the same cache; a maker may read its sources with `decodeTexture`. Registering again remakes it.
+   */
+  registerTexture(key, make) {
+    if (!key || typeof make !== 'function') return false;
+    (this.makers ||= new Map()).set(key, make);
+    for (const h of [0, 1]) {
+      const id = `${key}|${h}`;
+      this.images.get(id)?.image?.close?.();
+      this.images.delete(id); this.imageLoads.delete(id); this.onGpu.delete(id);
+    }
+    return true;
+  }
+
+  /**
+   * A file texture decoded afresh, `{ image, flipped }` or null (for a maker: the cached image may already be released
+   * once it is on the GPU). Under the parallel-load limit.
+   */
+  async decodeTexture(key, half = false) {
+    await this.init();
+    const e = this.groups?.['fx/tex']?.[key];
+    const url = isObj(e) ? (half && typeof e.half === 'string' ? e.half : e.path) : null;
+    return url ? this._limit(() => this._image(url)) : null;
+  }
 
   async _json(url) {
     if (!url || !this.fetch) return null;
@@ -308,7 +353,9 @@ export class FxLibrary {
     if (this.onGpu.has(id)) return Promise.resolve(null);
     let p = this.imageLoads.get(id);
     if (!p) {
+      const make = this.makers?.get(key);
       p = Promise.all([this.init(), this.texInfo()]).then(async ([, infos]) => {
+        if (make) { const r = await make(this, !!half); return r && r.image ? { image: r.image, flipped: !!r.flipped, info: r.info || {} } : null; }
         const e = this.groups?.['fx/tex']?.[key];
         const url = isObj(e) ? (half && typeof e.half === 'string' ? e.half : e.path) : null;
         if (!url) return null;

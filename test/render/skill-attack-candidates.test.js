@@ -35,6 +35,16 @@ function indexFor(id, skillId) {
   return { units: { [id]: { kind: 'char', modes, skills: { [skillId]: { mode } } } } };
 }
 
+/**
+ * A model without `name`, as a real one lacks it: gone from the actor's name cache AND from its skeleton's clip list
+ * (SpineActor.has also reads the skeleton's list, so a clip loaded after the actor was built still counts).
+ */
+function dropClip(a, name) {
+  a.names.delete(name);
+  const list = a.spine?.spineData?.animations;
+  if (Array.isArray(list)) a.spine.spineData.animations = list.filter((x) => x?.name !== name);
+}
+
 function actor(id, slot, { face = 'front', down = false, index = null, entry } = {}) {
   entry ||= structuredClone(assets.chars[id].spine[face]);
   const a = new SpineActor({ animations: Object.keys(entry.animations).map(name => ({ name })) }, entry);
@@ -120,7 +130,7 @@ test('cosmetic attack roles, missing clips, held loops and distinct skill idles 
     const a = actor(id, slot, { entry });
     a.setSkill(true);
     assert.equal(a._attackClip(), a.roles.attack, 'use the installed skin role, not a default skeleton literal');
-    a.names.delete('SkinStrike');
+    dropClip(a, 'SkinStrike');
     assert.equal(a._attackClip(), a.roles.skill, 'missing normal role retains the skin skill');
   }
   const entry = structuredClone(assets.chars.char_1020_reed2.spine.front);

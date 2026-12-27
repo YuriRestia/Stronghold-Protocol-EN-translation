@@ -84,6 +84,8 @@ import { needNow } from '../loadLater.js';
 import { MoteRing } from './motes.js';
 import { UF, ANIM } from '../../../shared/constants.js';
 import { SpineActor } from './spine.js';
+import { ensureEmpireClips } from './steamKnightClips.js';
+import { steamKnightGauge, gaugeEvent } from './steamKnightGauge.js';
 import { skillAttackMode } from './skillAttack.js';
 import { ATTACK_CLIPS } from './vfx/wiring.js';
 import { MANIFOLD, isManifold, manifoldCopyForm, manifoldAttackForm } from './manifold.js';
@@ -91,6 +93,7 @@ import { diamondTexture, shadowTexture, fxAtlas, tierChip, statusTexture, itemTe
 import { COLORS, TIER_COLORS, ENEMY_FRAME, UNIT, PROJ, statusIconKey, statusIconSuppressed, statusValueLabel } from './style.js';
 import { drawCrate, rowDepthKey, ROW_KEY, deviceBoxOf, DEVICE_BOX } from './tiles.js';
 import { startAtkInterval, nextAtkInterval, clampAtkInterval } from './attackRate.js';
+import { hitRectAt } from './pick.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const DIRS = ['UP', 'RIGHT', 'DOWN', 'LEFT'];
@@ -104,6 +107,24 @@ export function unitDir(info) {
  * Official size factor of an enemy's model (enemies.json `modelScale`: its battle prefab's scale / the standard 0.27;
  * 1 when absent or unusable) — applied on top of UNIT.modelScale to the skeleton and to the head (bar) height.
  */
+/**
+ * (fork) The Steam Knight slice's "Armor of the Empire" look (the user, 2026-11-27; sandbox panel `sk-look=empire`): his
+ * own skeleton drawn with enemy_10027_vtsk's texture — a reskin of him, 41 of his 42 atlas regions under the same names;
+ * his Eye, which it lacks, sits on a transparent corner (hidden). The three files (`<his name>_empire.skel` / `.atlas` /
+ * `.png`) are in his private art folder beside his own; the reskin's page is premultiplied (its atlas `pma: true`).
+ */
+const SK_EMPIRE = new WeakMap();
+function steamKnightEmpire(e) {
+  let out = SK_EMPIRE.get(e);
+  if (!out) {
+    const swap = (u) => String(u).replace(/enemy_1533_stmkgt\.(skel|atlas|png)$/, 'enemy_1533_stmkgt_empire.$1');
+    // (its fallback stays his own entry's: naming his own model there would read as "no change" to retryAssets)
+    out = { ...e, skel: swap(e.skel), atlas: e.atlas ? swap(e.atlas) : e.atlas, textures: (e.textures || []).map(swap), pma: true };
+    SK_EMPIRE.set(e, out);
+  }
+  return out;
+}
+
 export function enemyModelScale(rec) {
   const k = Number(rec && rec.modelScale);
   return Number.isFinite(k) && k > 0.05 && k < 20 ? k : 1;
@@ -455,6 +476,18 @@ const clipSet = (idle, move, die, attack = null) => Object.freeze({
 });
 /** A clip set without its `skill` role: the unit's own skill slot clips (anims.skills, setSkillSlot) play in that form. */
 const withoutSkill = (roles) => Object.freeze(Object.fromEntries(Object.entries(roles).filter(([k]) => k !== 'skill')));
+/** (fork) The Steam Knight's second-form clips (enm_art_17's _B set): FORMS enemy_1533_stmkgt sk…2. */
+const SK_B = withoutSkill(clipSet('Idle_B', 'Move_B', 'Die_B', 'Attack_B'));
+/**
+ * (fork) The form his view takes for a sim form `kind` (render/steamKnightFx.js sets the flags): the revive holds
+ * skReborn until `form2`; after it, his second form: no form → sk2 (the _B set), each move → its _B twin.
+ */
+const skFormKind = (v, kind) => {
+  if (v._skReborn) return 'skReborn';
+  if (!v._skForm2) return kind;
+  if (kind == null) return 'sk2';
+  return FORMS.enemy_1533_stmkgt[`${kind}2`] ? `${kind}2` : kind;
+};
 const EMBER = Object.freeze({
   husk: Object.freeze({ change: 'Die', end: 'Revive', next: 'revived', roles: clipSet('Idle_2', 'Move_2', 'Die_2') }),
   revived: Object.freeze({ change: null, roles: Object.freeze({}) }),
@@ -589,6 +622,36 @@ export const FORMS = Object.freeze({
     Default: Object.freeze({ roles: { ...clipSet('Idle_1', null, 'Stun', 'Attack'), deploy: 'Start', stun: loop('Stun') } }),
     Melee: Object.freeze({ change: 'Change_A', combat: 'A_Combat', roles: { ...clipSet('A_Idle', null, 'Die', 'A_Attack'), deploy: 'A_Start', stun: loop('A_Stun'), attackDown: null } }),
     Range: Object.freeze({ change: 'Change_B', combat: 'B_Combat', roles: { ...clipSet('B_Idle', null, 'B_Die', 'B_Attack'), deploy: 'B_Start', stun: loop('B_Stun'), attackDown: null } }),
+  }),
+  // (fork) the Steam Knight slice (sim content/steamKnight.js, the 'phase' fx forms): the official clips of enm_art_17's
+  // first-form set — the landing Skill_2_End_A (1.5 s), the stance Skill_1_Begin_A (5 s, played to fit the fx `dur`: `fit`)
+  // held until the dash, Boost_A held while he boosts, the blow Skill_1_Attack_A (2.5 s) and the take-off Skill_2_Begin_A
+  // (1.2 s) held while he is away
+  enemy_1533_stmkgt: Object.freeze({
+    skDrop: Object.freeze({ change: 'Skill_2_End_A', replay: true, roles: Object.freeze({}) }),
+    skStance: Object.freeze({ change: 'Skill_1_Begin_A', hold: true, fit: true, roles: Object.freeze({}) }),
+    skDash: Object.freeze({ change: 'Boost_A', hold: true, roles: Object.freeze({}) }),
+    // `lead`: the clip starts this far in, so its OnAttack frame (0.7 s of Skill_1_Attack_A) lands with the sim's damage
+    // event — the local feed plays events 0.2 s behind the sim (render/app.js LOCAL_LOOKAHEAD), which otherwise put the
+    // pile's extension after the impact (the user, 2026-11-24)
+    skBlow: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, roles: Object.freeze({}) }),
+    skBlowAgain: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, roles: Object.freeze({}) }),   // a boost aimed at its next target
+    skLeapUp: Object.freeze({ change: 'Skill_2_Begin_A', hold: true, roles: Object.freeze({}) }),
+    // the artillery opening: Armor of the Empire's Skill_1 (6.033 s) ported onto his skeleton (render/steamKnightClips.js)
+    skArty: Object.freeze({ change: 'Empire_Skill_1', roles: Object.freeze({}) }),
+    // his revive after the first defeat (Dev 87's `reborn`, render/steamKnightFx.js): the official Die_A, 8 s, held for
+    // the fx `dur` (the revive's own 8 s), standing again on `form2`
+    skReborn: Object.freeze({ change: 'Die_A', hold: true, fit: true, roles: Object.freeze({}) }),
+    // his second form (`form2`, skFormKind): his model's _B set — Idle_B / Move_B / Attack_B, Die_B his real death — and
+    // each move's _B twin; his skeleton has no Boost_B, so the dash keeps Boost_A, and no Empire twin for the artillery
+    sk2: Object.freeze({ change: null, roles: SK_B }),
+    skDrop2: Object.freeze({ change: 'Skill_2_End_B', replay: true, roles: SK_B }),
+    skStance2: Object.freeze({ change: 'Skill_1_Begin_B', hold: true, fit: true, roles: SK_B }),
+    skDash2: Object.freeze({ change: 'Boost_A', hold: true, roles: SK_B }),
+    skBlow2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, roles: SK_B }),
+    skBlowAgain2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, roles: SK_B }),
+    skLeapUp2: Object.freeze({ change: 'Skill_2_Begin_B', hold: true, roles: SK_B }),
+    skArty2: Object.freeze({ change: 'Empire_Skill_1', roles: SK_B }),
   }),
   enemy_9011_acrefr: Object.freeze({
     stopped: Object.freeze({ change: null, roles: clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack') }),
@@ -879,6 +942,8 @@ export class UnitView {
     // enemies: the official prefab's size factor (1 for operators, summons and enemies at the standard size)
     const def = this.isEnemy && ctx.lookupDef ? ctx.lookupDef(info) : null;
     this.modelK = this.isEnemy ? enemyModelScale(def) : 1;
+    // its hit rectangle (render/pick.js hitRectAt; the Steam Knight's draw order inside it: steamKnightArmSort)
+    this.hitArea = this.isEnemy && def && def.hitArea ? def.hitArea : null;
     // a fast enemy walks on its model's own Run cycle when it has one (PR #275 by @xcdoge: 猎狗pro, moveSpeed 1.9, Run_Loop
     // 0.53 s next to Move_Loop 0.80 s; also 深池侦察犬 1.7). [ASSUMED] the threshold: faster than the standard 1
     this.moveFast = this.isEnemy && Number(def?.stats?.moveSpeed) > 1;
@@ -994,7 +1059,8 @@ export class UnitView {
     this.destroyed = false;
     // the unit's model form: an enemy's mode, a 傀儡师's 替身 (setForm, FORMS); (fork) an S2 丰川祥子's timbre (piano at first)
     this.form = typeof info.form === 'string' ? info.form : this.prep ? null : oblvnsStartForm(info, this.skillIndex);
-    this._dieForm = null;         // the form it died in (die): a model built while it lies down shows that form's death
+    this._formAt = typeof info.form === 'string' ? nowMs() : 0;   // (fork) when the form began (a `replay` form, see the model build)
+    this._dieForm = null;        // the form it died in (die): a model built while it lies down shows that form's death
 
     // --- display objects
     this.shadow = new P.Sprite(ctx.shadowTex || shadowTexture());
@@ -1146,7 +1212,8 @@ export class UnitView {
     const id = this._modelId(); // (fork) the outfit model when the manifest has it
     // 皮肤 (docs/SKINS.md): `info.skin` is the owner's chosen appearance; sparkineEntry falls back to the operator's own
     // model when the manifest holds no such skin (or no model for it), so a view always resolves something to draw
-    return a && a.spineEntry && id ? a.spineEntry(id, this.info.skin ? { back, skin: this.info.skin } : { back }) || null : null;
+    const e = a && a.spineEntry && id ? a.spineEntry(id, this.info.skin ? { back, skin: this.info.skin } : { back }) || null : null;
+    return this.skLook === 'empire' && e ? steamKnightEmpire(e) : e;
   }
 
   /** @param {boolean} [retry] load again even after a remembered failure (assets.js acquire `{ retry }`) */
@@ -1217,14 +1284,17 @@ export class UnitView {
       if (this.destroyed || req !== this._spineReq) { this._releaseEntry(entry); return; }
       this._spineTries = 0;
       this._retryAt = 0;
+      // (fork) the Steam Knight slice: Armor of the Empire's artillery clips on his skeleton (render/steamKnightClips.js)
+      if (this.info.defId === 'enemy_1533_stmkgt') ensureEmpireClips(data, a);
       let actor = null;
       try {
         // (fork) a spare actor the field view built ahead of this spawn (render/warm.js), else a new one; skinned and
-        // drawn on the GPU (render/spinegpu.js) where the field view has it
-        actor = this.ctx.warmer?.take(data) || null;
+        // drawn on the GPU (render/spinegpu.js) where the field view has it (the Steam Knight keeps pixi-spine so his split arm layer works)
+        const isSteamKnight = this.info.defId === 'enemy_1533_stmkgt';
+        actor = !isSteamKnight ? (this.ctx.warmer?.take(data) || null) : null;
         if (!actor) {
           actor = new SpineActor(data, entry);
-          if (this.ctx.spineGpu) this.ctx.spineGpu.adopt(actor);
+          if (!isSteamKnight && this.ctx.spineGpu) this.ctx.spineGpu.adopt(actor);
         }
         actor.setSkillIndex(this.skillIndex ?? undefined);
         // Query at attack time: late index loads, skill slots and facing changes need no new model or request.
@@ -1238,7 +1308,11 @@ export class UnitView {
         };
         actor.setRunMode(this.moveFast);
         // enemies play their attack clip once per attack, then walk on (GitHub #58: the sim stands them for that clip)
-        actor.clipPerAttack = this.isEnemy;
+        // (fork) the Steam Knight too, though he fights for the player: an enemy record whose clip never stretches slower
+        // than its own 2 s (his data attackAnim.maxScale 1). As an operator's rhythm loop it swung on and on at 0.8×
+        // over his 2.5 s interval, the arm hanging between strikes (the user, 2026-11-28: "the cancelled attacks look
+        // really annoying"); per attack it plays once at its own speed (faster only when the attacks come quicker), then rests
+        actor.clipPerAttack = this.isEnemy || this.info.defId === 'enemy_1533_stmkgt';
         actor.shot = this.shot;
       } catch (err) {
         console.warn('[render] spine build failed', id, err?.message || err);
@@ -1260,6 +1334,10 @@ export class UnitView {
       this._actorEntry = entry;
       this.baseTint = (!entry.local && ALIAS_TINT[id]) || 0xffffff;   // the web alias of a local-only model
       this.body.addChild(this.actor.spine);
+      if (this.info.defId === 'enemy_1533_stmkgt') {
+        this._skArm = steamKnightArm(this.P, this, this.actor.spine);
+        if (this._skArm) this.ctx.layers.units.addChild(this._skArm);
+      }
       this.spineReady = true;
       this.swapT = instantSwap ? 1 : 0;
       this.actor.spine.alpha = instantSwap ? 1 : 0;
@@ -1274,7 +1352,10 @@ export class UnitView {
       // one lies in the form it died in (a 替身 knocked out: the sim resets the form at once, but the Front model it lies
       // down with facing UP, §22.1, is built a frame later; a model rebuilt while it is down)
       const f = this._formSpec() || (this.alive ? null : this._dieForm);
-      if (f) this.actor.setForm(f.roles);
+      // (fork) a form with `replay` (the Steam Knight's landing) whose model was still loading when it began plays its change
+      // clip from the start now, while it is recent: the model drops in instead of appearing already standing
+      const replay = f && f.replay && this._formAt > 0 && nowMs() - this._formAt < 1400;
+      if (f) this.actor.setForm(f.roles, replay ? f.change : null);
       this._castRoles(true);
       this._wearDisc();
       // replay current state (a dead model resumes its Die clip where it would be — a knocked-down one holds its end)
@@ -1359,11 +1440,13 @@ export class UnitView {
    * barrier, a broken charge …) changes nothing. Kept for a model built later.
    */
   setForm(kind, fx = null) {
+    if (this.info.defId === 'enemy_1533_stmkgt') kind = skFormKind(this, typeof kind === 'string' ? kind : null);
     const k = typeof kind === 'string' ? kind : null;
     if (k === this.form) return;
     if (k && !FORMS[this.info.spine || this.info.defId]?.[k]) return;
     const prev = this._formSpec();
     this.form = k;
+    this._formAt = nowMs();
     this.info.form = k;
     const f = this._formSpec();
     if (!this.actor) return;
@@ -1373,12 +1456,32 @@ export class UnitView {
     // an fx handed out late (render/app.js: a stall, a hidden tab) skips a change clip that would already have ended
     const late = fx && Number(fx.late) > 0 ? Number(fx.late) : 0;
     const change = f && f.change && !(late > 0 && late >= (this.actor.dur?.(f.change) ?? Infinity)) ? f.change : null;
-    if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold);
+    // the sim may time the change clip itself (the Steam Knight's blow sends `lead`: the clip starts this far in, so its
+    // strike frame is the sim's hit for that run); a form's own `lead` is the fallback
+    const lead = fx && Number(fx.lead) >= 0 && fx.lead != null ? Number(fx.lead) : f?.lead && !late ? f.lead : 0;
+    // and may set the crossfade into it (the Steam Knight's Pile Driver draw sends `blend`, game s); without it the usual one
+    const blend = fx && Number(fx.blend) > 0 ? Number(fx.blend) : 0;
+    // (fork) the Steam Knight's Pile Driver draw speeds up with his attack speed (Dev 87's `drawScale`, the user's "W1:
+    // draw only"): its clip, fitted to the stance's `dur`, plays drawScale × faster and ends with the shortened wind-up
+    const scale = fx && Number(fx.drawScale) > 1 ? Number(fx.drawScale) : 1;
+    if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold, f.fit && dur > 0 ? dur / scale : 0, lead, blend);
     else if (prev) this.actor.setForm(null, prev.leave && !(late > 0 && late >= (this.actor.dur?.(prev.leave) ?? Infinity)) ? prev.leave : null);
     // a swing already running (the freeing attack's own: ON_BEFORE_ATTACK switches the mode before the attack starts, so the
     // swing must show the new mode's clip, not the old form's) goes on in the new set's attack clip at the same point
     // [src: official buff_template_holder.ab enemy_liberty_listener[warning]: SwitchMode on event 26 ON_BEFORE_ATTACK]
     if (f?.swing && this.actor.mode === 'attack' && !change) this.actor.syncFormPose();
+  }
+
+  /**
+   * (fork) Play `clip` once over what the model is doing, back to its clips after it (the Steam Knight's Boost_A as his
+   * gauge reaches 50 %: render/steamKnightFx.js). Only while no form runs (a sim form — his stance, blow, leap — owns the
+   * model then) and he stands or attacks; a look only, the sim is not told. Returns whether it played.
+   */
+  playOnce(clip) {
+    const a = this.actor;
+    if (this.form || !a || a.dead || !a.has?.(clip) || (a.mode !== 'base' && a.mode !== 'attack')) return false;
+    a._change(clip);
+    return true;
   }
 
   // ---- HUD -------------------------------------------------------------------------------------------------
@@ -1401,6 +1504,9 @@ export class UnitView {
     h.addChild(this.spGlow);
     // nothing shows until the first HUD update decides (a culled or prep view never draws bars)
     for (const b of [this.hpBg, this.hpGhost, this.hpFill, this.negFill, this.shieldBar, this.barrierFill, this.spBg, this.spFill, this.spGlow]) b.visible = false;
+    // the Steam Knight's pressure dial and Pile Driver pips (steamKnightGauge.js), fed by his `gauge` / `vent` fx
+    // (steamKnightFx.js → this.skGauge); hidden until the first one
+    this._skGauge = this.info.defId === 'enemy_1533_stmkgt' ? steamKnightGauge(P, h) : null;
     this.chip = null;
     // operators only: summon tokens have no tier (hand and field alike)
     if (!this.isEnemy && !this.isToken && this.info.kind !== 'device') {
@@ -1540,7 +1646,10 @@ export class UnitView {
     }
     if (this.isEnemy && !this.slide?.keepFacing && Math.abs(s.vx) > 0.08) this.visFacing = s.vx < 0 ? -1 : 1;
     // a scripted sign (心虚设计师, b.snap face) wins while the unit stands: a block freezes vx, so velocity never turns it
-    if (this.isEnemy && (s.face === -1 || s.face === 1) && !this.slide) this.visFacing = s.face;
+    // (fork) the Steam Knight fights on the player's side, but the sim turns him like an enemy (b.snap `face`: toward his
+    // step, his blocked enemies, his boost — combat flow v2, Dev 87); without it he walked left facing right (the user,
+    // 2026-11-28: "the man is moonwalking backwards")
+    if ((this.isEnemy || this.info.defId === 'enemy_1533_stmkgt') && (s.face === -1 || s.face === 1) && !this.slide) this.visFacing = s.face;
     if ((prevFlags ^ this.flags) & UF.SKILL) this.setSkill(!!(this.flags & UF.SKILL));
     if (this.anim === ANIM.DIE && this.alive) this.die();
     if (this.actor && this.alive) this.actor.setBase(this._baseFromAnim());
@@ -1584,7 +1693,8 @@ export class UnitView {
    * (the sample in between is a lerp or a snap towards the destination). From then on it eases from there into the
    * sampled position — the destination, and the walk the enemy resumes from it —, so it lands without a jump. Without
    * `at` the destination counts as shown. A unit that dies on the way finishes the slide: its body lies where the push
-   * put it (the sim's position); a dead one is placed there, a knocked-down one is left to setDown.
+   * put it (the sim's position); a dead one is placed there, a knocked-down one is left to setDown. (fork) `corpse`: a
+   * body a kit pushes on purpose (content/steamKnight.js) slides while it is still falling.
    */
   slideTo(x, y, opts = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -1593,7 +1703,8 @@ export class UnitView {
     if (this.down) { this.slide = null; return; }
     const dx = x - this.x, dy = y - this.y;
     const D = Math.hypot(dx, dy);
-    if (!this.alive || !(D > 0.05)) { this.x = x; this.y = y; this.slide = null; return; }
+    const slides = this.alive || (opts.corpse === true && this.dying > 0);
+    if (!slides || !(D > 0.05)) { this.x = x; this.y = y; this.slide = null; return; }
     const f = Number.isFinite(opts.friction) && opts.friction > 0 ? opts.friction : SLIDE_FRICTION;
     // the sim's 失衡 time (game s) at the playback rate; a slippery tile (f < 1) slides longer
     const rate = this.ctx.animRate?.() || 1;
@@ -1707,8 +1818,12 @@ export class UnitView {
    * @param {string|string[]} names
    * @param {{ x: number, up: number, angle: number, flip: number }} [out]
    * @param {boolean} [strike]
+   * @param {number[]} [local] (fork) a point in the bone's own frame (skeleton units) instead of its origin: the
+   *   Steam Knight's barrel tip on his Cannon_A bone (render/steamKnightFx.js SK_MUZZLE)
+   * @param {{ anim: any, time: number }|null} [pose] (fork) the bone as that clip poses it at that time (bonePose), in
+   *   place of the frame drawn now: the Steam Knight's barrel at a shot's full recoil (steamKnightFx.js skShotPose)
    */
-  boneOffset(names, out = { x: 0, up: 0, angle: 0, flip: 1 }, strike = false) {
+  boneOffset(names, out = { x: 0, up: 0, angle: 0, flip: 1 }, strike = false, local = null, pose = null) {
     const a = this.actor;
     const sp = a && this.spineReady && !this.destroyed ? a.spine : null;
     const sk = sp && sp.skeleton;
@@ -1716,12 +1831,13 @@ export class UnitView {
     let b = null;
     for (const n of Array.isArray(names) ? names : [names]) if (n && (b = boneOf(sk, n))) break;
     if (!b) return null;
-    const hit = strike && typeof a.strikePose === 'function' ? a.strikePose() : null;
+    const hit = pose && pose.anim ? pose : strike && typeof a.strikePose === 'function' ? a.strikePose() : null;
     if (hit) b = bonePose(sp, b, hit.anim, hit.time) || b;
     else if (!a._applied && !a.frozen) b = bonePose(sp, b) || b;
     // pixi-spine keeps the bone's world transform in `matrix` (skeleton space, y down; spine-ts's worldX / worldY else)
     const m = b.matrix;
-    const tx = m ? m.tx : b.worldX, ty = m ? m.ty : b.worldY;
+    let tx = m ? m.tx : b.worldX, ty = m ? m.ty : b.worldY;
+    if (local && m) { tx += m.a * local[0] + m.c * local[1]; ty += m.b * local[0] + m.d * local[1]; }
     if (!Number.isFinite(tx) || !Number.isFinite(ty)) return null;
     const flip = this.modelFlip();
     const k = UNIT.modelScale * this.modelK;
@@ -1783,6 +1899,7 @@ export class UnitView {
   /** Destroy the current Spine actor and release its asset entry (model swap / destroy). */
   _dropActor() {
     if (this.moteRing) { this.moteRing.destroy(); this.moteRing = null; }
+    if (this._skArm) { this._skArm.split(false); this._skArm.destroy(); this._skArm = null; }
     this._plane = null;   // (fork) the next model's skin has its own plane depth (_planeDepth)
     this._tint = undefined;   // the next model gets the current tint on its first frame (a knocked-down one its grey)
     const old = this.actor;
@@ -1797,6 +1914,26 @@ export class UnitView {
    * (fork) This unit's model-plane depth along the camera's view (unitDepthKey): its official skin's (render/vfx index)
    * once the index is in, else PLANE_DEPTH by side.
    */
+  /**
+   * (fork) An operator standing in the Steam Knight's shadow is drawn darker (the user, 2026-11-27: "something to give
+   * off the feeling that he's covering for the operators he's on"): full shade at his feet, none at the shadow's edge
+   * (SK_SHADOW.width across, a ground ellipse), eased in and out over a quarter second as he lands, leaps or dies.
+   */
+  _skShade(tint, dt) {
+    const k = this.ctx.skFront?.v;
+    let want = 0;
+    if (k && k !== this && k.alive && !k.destroyed && !(k.lift > 0) && k.root?.visible !== false) {
+      const rx = SK_SHADOW.width / 2, ry = rx * SK_SHADOW.depthK;
+      const dx = (this.x + this.gx - (k.x + k.gx)) / rx, dy = (this.y + this.gy - (k.y + k.gy)) / ry;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < 1) want = SK_SHADOW.shade * (1 - d * d);
+    }
+    const cur = this._skShadeK || 0;
+    const step = dt / 0.25;
+    this._skShadeK = want > cur ? Math.min(want, cur + step) : Math.max(want, cur - step);
+    return this._skShadeK > 0.001 ? mixTint(tint, SK_SHADOW.color, this._skShadeK) : tint;
+  }
+
   _planeDepth() {
     if (this._plane != null) return this._plane;
     const skin = this.ctx.skinOfView ? this.ctx.skinOfView(this) : undefined;
@@ -2470,7 +2607,43 @@ export class UnitView {
     if (lungeK) { const q = cam.project(this.x + this.gx + lx, this.y + this.gy + ly, this.z + this.hover + this.lift, LG_P); bx = q.x; by = q.y; }
     this.root.position.set(bx, by);
     this.root.alpha = alpha;
-    this.root.zIndex = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, this._planeDepth());
+    // (fork) the Steam Knight ally sorts by depth exactly like an operator, no special order (the user, 2026-11-27: "let's
+    // get rid of special cases"). He is an enemy record, so his skin's plane would be the enemies' (PLANE_DEPTH.enemy, 5
+    // over every operator of his row): as an ally he takes the allies' plane. `skFront` is his shadow's (_skShade).
+    const sk = this.info.defId === 'enemy_1533_stmkgt';
+    // (fork) his view built ahead at his `entrance` (steamKnightFx.js warmView) waits unseen until his first snapshot:
+    // drawn at alpha 0.01 so the GPU takes his model now, not in the frame he drops in; no HUD, shadow or arm to see
+    if (sk && this._seen === false) {
+      this._skEarly = true;
+      this.root.alpha = 0.01;
+      this.hud.visible = false;
+      this.shadow.visible = false;
+      if (this._skArm) this._skArm.alpha = 0.01;
+    } else if (this._skEarly) {   // seen: back to normal once (the culling owns these from now on)
+      this._skEarly = false;
+      this.hud.visible = !this.culled;
+      this.shadow.visible = !this.culled;
+      if (this._skArm) this._skArm.alpha = 1;
+    }
+    let zi = unitDepthKey(cam, this.x + this.gx, this.y + this.gy, this.lift, sk ? PLANE_DEPTH.ally : this._planeDepth());
+    // ... except against the operator on the tile his feet are centred on: he draws over her (the user, 2026-11-28: "he
+    // still sorts like before, it's just that he's above the operator on the 'center' tile he's on"). An operator stands
+    // on her tile's centre on the allies' plane, so her key is that tile's; he takes it plus less than one column's
+    // tie-break (0.001), so everyone else — the next column, the row in front — sorts against him as before
+    // ... and since the pile bunker arm is its own layer (steamKnightArm), only that arm draws over her: his body goes
+    // just behind her (the user, 2026-11-28, after the mock-up: "Yes"). Up in a leap both stay over everything.
+    if (sk) {
+      const tile = unitDepthKey(cam, Math.round(this.x + this.gx), Math.round(this.y + this.gy), 0, PLANE_DEPTH.ally);
+      const arm = Math.max(zi, tile + 0.0005);
+      if (this._skArm?.on && !(this.lift > 0)) zi = Math.min(zi, tile - 0.0005);
+      else zi = arm;
+      // the arm's key before the enemies' turn (render/app.js steamKnightArmSort)
+      this._skArmZ = this.lift > 0 ? zi : arm;
+      if (this._skArm) this._skArm.zIndex = this._skArmZ;
+    }
+    // (not his view built ahead and still unseen: steamKnightFx.js prebuild, waiting mid-board)
+    if (sk && !this._skEarly) this.ctx.skFront = { v: this, z: zi };
+    this.root.zIndex = zi;
     const spineGpuRec = this.actor?.spine?.__gpu;
     if (spineGpuRec) {
       spineGpuRec.depthZ = (this.ctx.unitDepthZ && this.info?.inPen && this.lift <= 0)
@@ -2488,7 +2661,9 @@ export class UnitView {
     placeOnGround(this.ctx, this.shadow, this.ctx.layers.shadow, this.y + this.gy, shz);
     const sh = cam.project(this.x + this.gx, this.y + this.gy, shz, SH_P);
     this.shadow.position.set(sh.x, sh.y);
-    const shw = s * (this.isBoss ? 1.6 : 0.95) / this.shadow.texture.width;
+    // (fork) the Steam Knight casts a wide shadow over the operators he guards (the user, 2026-11-27: "his shadow can
+    // be bigger"); [ASSUMED] SK_SHADOW.width tiles across, waiting for the user's look
+    const shw = s * (this.info.defId === 'enemy_1533_stmkgt' ? SK_SHADOW.width : this.isBoss ? 1.6 : 0.95) / this.shadow.texture.width;
     this.shadow.scale.set(shw, shw * (this.shadow.texture === shadowTexture() ? 1 : 1.05));
     this.shadow.alpha = 0.5 * alpha * (this.lift > 0 ? 0.6 : 1);
 
@@ -2505,6 +2680,7 @@ export class UnitView {
       else if (this.flags & UF.FROZEN) tint = 0x9fd4ff;
       else if (this.flags & UF.COLD) tint = 0xcfe6ff;
       if (flashK > 0) tint = mixTint(tint, 0xff8a80, flashK * 0.8);
+      if (!this.isEnemy) tint = this._skShade(tint, dt);
       let animDt = dt * (this.ctx.animRate?.() || 1);
       if (this._offDt > 0) { animDt += Math.min(0.5, this._offDt); this._offDt = 0; }
       let clipFlip = false;
@@ -2522,6 +2698,9 @@ export class UnitView {
       // `officialBody`) it is posed but not drawn — without that layer it keeps the restored setup alpha
       this.bodyOff = !!(this.actor.flatHidden && (this.officialBody || (!this.alive && this.deadBodyOff)));
       this._drawDirect(sc, flip, tint, animDt, held);
+      if (this._skArm) this._skArm.split(true);
+    } else if (this._skArm) {
+      this._skArm.split(false);
     }
     // the diamond is only needed while no model shows (a cross-fade keeps whatever diamond was already up)
     if (!spineShown) this._ensurePicture();
@@ -2572,8 +2751,11 @@ export class UnitView {
     // keep the original short-circuit: many views never build an actor (prep chips, diamonds, tests), so the model
     // only counts when a spine is actually shown
     const actor = spineShown ? this.actor : null;
+    // (fork) the Steam Knight fights on your side but is an enemy's tall model: his bars go above his head from his model's
+    // own box, as an enemy's do, not at an operator's fixed headroom (that put them on his chest: the user, 2026-11-28, "it's
+    // just on the middle of his body. Maybe move it above his head")
     const headTiles = this._headTiles = headTilesForUnit({
-      isEnemy: this.isEnemy, isBoss: this.isBoss, spineShown,
+      isEnemy: this.isEnemy || this.info.defId === 'enemy_1533_stmkgt', isBoss: this.isBoss, spineShown,
       bounds: actor && actor.entry ? actor.entry.bounds : null,
       modelK: this.modelK, modelKY: this.modelKY,
     });
@@ -2676,6 +2858,10 @@ export class UnitView {
       this.spGlow.position.set(x0 + bw, this._spY);
       this.spGlow.scale.set((spH * 5) / 128);
       this.spGlow.alpha = pulse;
+    }
+    if (this._skGauge) {
+      this._skGauge.update(dt, t, { show: showBars, x0, bw, cy, bh, g: this.skGauge,
+        feed: (d) => (this.skGauge = gaugeEvent(this.skGauge, d, true)) });
     }
     // tier chip (left of the bars in battle; above the head in prep)
     if (this.chip) {
@@ -3502,6 +3688,86 @@ const ICON_TMP = [];
  * her (youtu.be/L1yV18aMIos 0:25: the robot covers her reindeer's antlers).
  */
 export const PLANE_DEPTH = Object.freeze({ ally: -0.1, enemy: -0.152 });
+/**
+ * (fork) The Steam Knight's shadow over the operators he guards (the user, 2026-11-27). No official source.
+ * [ASSUMED] width 2.6 tiles (his tile and half of each side's), depth 0.7 of that, shade up to 45 % towards a cool
+ * grey: start values waiting for the user's look
+ */
+const SK_SHADOW = Object.freeze({ width: 2.6, depthK: 0.7, shade: 0.45, color: 0x3a3a4a });
+/**
+ * (fork) The Steam Knight's pile bunker arm, drawn as a layer of its own (the user, 2026-11-28: "his pile bunker arm"
+ * over the operator on his tile, "while his body is behind"; and "above enemies that are in front of him, under enemies
+ * behind him"). Its slots — the arm, hand, forearm, chains and the bunker itself (skeleton names L_*, Chains,
+ * Weapon_H*) — come last in his skeleton's draw order, so drawing them later never covers a part of his own.
+ * pixi-spine puts every slot container back into the skeleton on each update (SpineBase.update), so the slots stay
+ * there, hidden (`renderable` off: their transforms still update), and this layer draws them at its own zIndex.
+ */
+const SK_ARM = /^(L_Arm|L_Hand|L_Forearm|Chains|Weapon_H)/;
+// [ASSUMED] the enemies the arm sorts against by side: within 2.5 tiles along the row and 1.2 tiles across of him (the
+// reach of his pile bunker drawn on screen; the user, 2026-11-28: "without cheating the draw order too much"), waiting
+// for the user's look
+const SK_ARM_NEAR = Object.freeze({ along: 2.5, across: 1.2 });
+/**
+ * After every view has its key (render/app.js, each frame): the arm layer goes over every ally near him (the operators
+ * he guards: the user, 2026-11-28, saw it "above vina but below horn") and over the enemies near him on the side he
+ * faces, under the ones near him at his back (the user: "his pile bunker should be above enemies that are in front of
+ * him, under enemies behind him"). The side is his facing on the board (visFacing: −1 left, +1 right), which only
+ * changes when he turns — taken from where the arm was drawn, it flipped as the boost and the Zantetsuken swung the arm
+ * across his body ("it just seems random whether the PB is above or below the enemy"). Only those units move the arm;
+ * his body and everyone else keep their depth order, and the arm never sinks under his own body.
+ * @param {any} k the Steam Knight's view (ctx.skFront.v), or nothing
+ * @param {Iterable<any>} views every unit view
+ */
+export function steamKnightArmSort(k, views) {
+  if (!k || !k.alive || k.destroyed || !k.root) return;
+  // (Dev 87 / the user, 2026-11-29: "since he can dash into the boss area, big bosses like opfor armor would drawn over
+  // him (but not over his arm)") standing inside a huge boss's hit area (巨型单位, data `hitArea`: the sim's hit
+  // rectangle, render/pick.js hitRectAt), his body draws in front of that boss, the arm layer staying over his body
+  if (!(k.lift > 0)) {
+    for (const e of views) {
+      if (!e || e === k || !e.hitArea || !e.alive || e.destroyed || !e.root || e.down) continue;
+      const R = hitRectAt(e.x, e.y, e.hitArea);
+      if (R && k.x >= R.x0 && k.x <= R.x1 && k.y >= R.y0 && k.y <= R.y1 && k.root.zIndex <= e.root.zIndex) {
+        k.root.zIndex = e.root.zIndex + 0.0005;
+        if (k._skArm && k._skArmZ < k.root.zIndex) { k._skArmZ = k.root.zIndex + 0.0001; k._skArm.zIndex = k._skArmZ; }
+      }
+    }
+  }
+  const arm = k._skArm;
+  if (!arm || !arm.on || k.lift > 0) return;
+  const side = k.visFacing < 0 ? -1 : 1;
+  let lo = -Infinity, hi = Infinity;
+  for (const e of views) {
+    if (!e || e === k || !e.alive || e.destroyed || !e.root || e.down) continue;
+    const along = (e.x - k.x) * side, across = Math.abs(e.y - k.y);
+    if (across > SK_ARM_NEAR.across || Math.abs(along) > SK_ARM_NEAR.along) continue;
+    if (!e.isEnemy || along > 0) lo = Math.max(lo, e.root.zIndex); else hi = Math.min(hi, e.root.zIndex);
+  }
+  let z = k._skArmZ;
+  if (lo > -Infinity) z = Math.max(z, lo + 0.0005);
+  if (hi < Infinity && z >= hi) z = lo > -Infinity ? Math.max(lo + 0.0005, hi - 0.0005) : hi - 0.0005;
+  arm.zIndex = Math.max(z, k.root.zIndex + 0.0001);
+}
+function steamKnightArm(P, view, spine) {
+  const parts = spine.skeleton.drawOrder.filter((s) => SK_ARM.test(s.data.name)).map((s) => spine.slotContainers[s.data.index]).filter(Boolean);
+  if (!parts.length) return null;
+  const layer = new P.Container();
+  layer.parts = parts;
+  layer.on = false;
+  /** Split on: the skeleton skips the arm and this layer draws it; off: the skeleton draws it again. */
+  layer.split = (on) => {
+    if (layer.on === on) return;
+    layer.on = on;
+    layer.visible = on;
+    for (const c of parts) c.renderable = !on;
+  };
+  layer.render = (renderer) => {
+    if (!layer.on || !view.root.visible || !spine.parent || !spine.worldVisible) return;
+    for (const c of parts) { c.renderable = true; c.render(renderer); c.renderable = false; }
+  };
+  layer.visible = false;
+  return layer;
+}
 /** The camera's view direction in the Unity battle frame (z = −height): the official 30° pitch. */
 const VIEW_F = [0, Math.sin(Math.PI / 6), Math.cos(Math.PI / 6)];
 

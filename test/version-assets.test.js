@@ -37,7 +37,7 @@ test('presentation union retains the operators behind reused chess ids and their
   assert.ok(all.operators.char_198_blackd.skills.some((s) => s.skillId === 'skchr_blackd_2'));
   assert.ok(all.enemies.enemy_1254_lypa);
   assert.ok(all.bands.band_zumama);
-  assert.equal(Object.keys(all.tokens).length, 61, 'including enemy/char-backed summons');   // (fork) + 莫菲丝's 卡尔顿
+  assert.equal(Object.keys(all.tokens).length, 62, 'including enemy/char-backed summons');   // (fork) + 莫菲丝's 卡尔顿; + enemy_1533_stmkgt
 });
 
 test('add-only keeps existing nested values, arrays and null while admitting new identities', () => {

@@ -15,6 +15,16 @@ before(async () => {
 });
 after(() => fake.restore());
 
+/**
+ * A model without `name`, as a real one lacks it: gone from the actor's name cache AND from its skeleton's clip list
+ * (SpineActor.has also reads the skeleton's list, so a clip loaded after the actor was built still counts).
+ */
+function dropClip(a, name) {
+  a.names.delete(name);
+  const list = a.spine?.spineData?.animations;
+  if (Array.isArray(list)) a.spine.spineData.animations = list.filter((x) => x?.name !== name);
+}
+
 function actor(charId, skillIndex, { hits, face = 'front', index = null, down = false, source = true } = {}) {
   const entry = structuredClone(assets.chars[charId].spine[face]);
   if (hits) entry.hits = hits;
@@ -152,7 +162,7 @@ test('unverified legacy mode keys do not replace Humus and Gavial skill strikes'
 
 test('a cosmetic skeleton without the mapped clip keeps its own roles', () => {
   const a = actor('char_423_blemsh', 1, { index: blemishineIndex() });
-  a.names.delete('Attack');
+  dropClip(a, 'Attack');
   a.setSkill(true);
   assert.equal(a._attackClip(), a.roles.skill);
 });
