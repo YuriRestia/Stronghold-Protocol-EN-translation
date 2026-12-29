@@ -57,7 +57,7 @@ test('warm record indexes and art helpers follow every version, then restore the
     for (const id of Object.keys(records.tokens)) {
       assert.equal(view.token(id), records.tokens[id]);
       const t = manifest.tokens[id];
-      assert.equal(tokenAvatarUrl(manifest, id), t?.avatar || manifest.chars[t?.owner]?.avatar || null);
+      assert.equal(tokenAvatarUrl(manifest, id), t?.avatar || manifest.chars[t?.owner]?.avatar || enemyIconUrl(manifest, id) || null);
     }
     for (const g of Object.values(records.garrisons)) {
       const iconId = garrisonTypeIconKey(g);

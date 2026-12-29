@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installFakePixi, fakeViewCtx } from './fakepixi.js';
 import { presetCamera } from '../../public/js/render/projection.js';
+import { EMPIRE_CLIPS } from '../../public/js/render/steamKnightClips.js';
 import { UF, ANIM } from '../../shared/constants.js';
 import { makeBattle, chessRec } from '../helpers/battleHarness.js';
 import * as enemiesMod from '../../server/sim/content/enemies.js';
@@ -588,6 +589,8 @@ test('“巨大的丑东西” / “自在”: the 重生 plays the skeleton’s
   assert.deepEqual(xi.form2.roles, {}, 'the same model, only stronger (reborn.atk)');
 });
 
+const EMPIRE_SRC = Object.fromEntries(Object.entries(EMPIRE_CLIPS).map(([from, to]) => [to, from]));
+
 // Every clip a form set names must exist in that model's manifest entry: a typo is a silently missing animation.
 test('every clip FORMS names exists in its model’s manifest', () => {
   const clipsOf = (v, out = new Set()) => {
@@ -610,7 +613,14 @@ test('every clip FORMS names exists in its model’s manifest', () => {
     if (!es.length) continue;
     checked++;
     for (const [form, spec] of Object.entries(forms)) {
-      for (const clip of clipsOf(spec)) if (!es.some((e) => e.animations && Object.hasOwn(e.animations, clip))) bad.push(`${id}.${form}: ${clip}`);
+      for (const clip of clipsOf(spec)) {
+        if (es.some((e) => e.animations && Object.hasOwn(e.animations, clip))) continue;
+        if (id === 'enemy_1533_stmkgt' && EMPIRE_SRC[clip]) {
+          const srcAnims = assets.enemies?.enemy_10027_vtsk?.spine?.animations;
+          if (srcAnims && Object.hasOwn(srcAnims, EMPIRE_SRC[clip])) continue;
+        }
+        bad.push(`${id}.${form}: ${clip}`);
+      }
     }
   }
   assert.ok(checked > 10, `the table was walked (${checked} models)`);

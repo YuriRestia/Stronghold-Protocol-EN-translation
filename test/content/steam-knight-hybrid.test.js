@@ -634,3 +634,73 @@ test('Speedy Victorian Hammer Reforge: adds +50% MSPD (2x for Golden) stacking a
   assert.ok(Math.abs(sk.s.moveSpeed - (0.5 + 0.3) * 4.0) < 1e-9, `Form 2 moveSpeed = (0.5+0.3)*4 = 3.2 (got ${sk.s.moveSpeed})`);
   checkInvariants(h.b);
 });
+
+test('Hybrid Steam Knight emits phase and steamKnight VFX events and stays in solo half / off start & end tiles', () => {
+  const h = vicBattle({
+    units: SIX_VIC.map((chessId, i) => ({ chessId, row: 9 + (i % 3), col: 3 + Math.floor(i / 3) })),
+    count: 6,
+    layers: 0,
+    timeLimit: 250,
+  });
+  const fx = [];
+  const origFx = h.b.fx.bind(h.b);
+  h.b.fx = (kind, data) => { fx.push([kind, data]); return origFx(kind, data); };
+
+  h.step(0.5);
+  const sk = findHybrid(h);
+  // Spawn enemies on the left half and run through S1, S2, S4, S5, S6, S3, Reborn
+  for (let i = 0; i < 4; i++) {
+    const e = h.enemy('enemy_dummy');
+    e.y = 9 + (i % 3);
+    e.x = 7;
+    e.base.maxHp = 5000000;
+    e.base.moveSpeed = 0;
+    e.markDirty();
+    e.hp = e.s.maxHp;
+    e.s.atk = 500;
+  }
+  h.run(65);
+  h.runUntil(() => sk.alive && sk.mem.skHybrid.state.phase === 'fight', 25);
+  sk.allSkills[5].gainSp(60, 'skill', false, { ignoreLock: true });
+  h.run(8);
+  const phases = new Set(fx.filter(([k]) => k === 'phase').map(([, d]) => d?.kind));
+  const skFxEvents = fx.filter(([k]) => k === 'steamKnight').map(([, d]) => d);
+  const skKinds = new Set(skFxEvents.map((d) => d?.kind));
+  assert.ok(phases.has('skStance') && phases.has('skBlow'), `expected stance/blow phases, got ${[...phases]}`);
+  assert.ok(phases.has('skArty') && phases.has('skLeapUp') && phases.has('skDrop'), `expected arty/leap phases, got ${[...phases]}`);
+  assert.ok(
+    skKinds.has('boost') && skKinds.has('stance') && skKinds.has('bunkerEnd') && skKinds.has('arty')
+      && skKinds.has('artyShot') && skKinds.has('leapUp') && skKinds.has('airShot')
+      && skKinds.has('landing') && skKinds.has('touchdown'),
+    `expected steamKnight VFX kinds, got ${[...skKinds]}`,
+  );
+  const shots = skFxEvents.filter((d) => d?.kind === 'artyShot' || d?.kind === 'airShot');
+  assert.ok(shots.length > 0 && shots.every((d) => Array.isArray(d.targets) && d.targets.length > 0 && d.fall > 0),
+    'artyShot/airShot include targets[] and fall > 0');
+
+  // Solo wide BOSS_RECT half clamp check: c <= 10 when placed on left half
+  const halfBattle = vicBattle({
+    units: SIX_VIC.map((chessId, i) => ({ chessId, row: 2 + (i % 3), col: 4 + Math.floor(i / 3) })),
+    count: 6,
+    layers: 0,
+    timeLimit: 120,
+    kind: 'boss',
+    rect: { r0: 0, r1: 5, c0: 0, c1: 20 },
+  });
+  halfBattle.step(0.5);
+  const skHalf = findHybrid(halfBattle);
+  skHalf.x = 6;
+  skHalf.y = 2;
+  // Enemy on the right half (c=15) should not pull solo-half Steam Knight across c=10
+  const far = halfBattle.enemy('enemy_dummy');
+  far.y = 2;
+  far.x = 15;
+  far.s.maxHp = 50000;
+  far.hp = 50000;
+  far.s.atk = 100;
+  far.s.moveSpeed = 0;
+  halfBattle.run(25);
+  assert.ok(skHalf.x <= 10 + 1e-6, `solo boss half clamp kept x <= 10 (got ${skHalf.x})`);
+  const tile = halfBattle.b.grid.tile(Math.round(skHalf.y), Math.round(skHalf.x));
+  assert.ok(!tile || (tile.special !== 'start' && tile.special !== 'end'), 'never stopped on start/end tile');
+});

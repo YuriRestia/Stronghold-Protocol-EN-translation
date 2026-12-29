@@ -105,6 +105,19 @@ export const UNWOUND_LEAD = 2;
  * index.json units.enemy_10027_vtsk modes / skills.multicombat, units.enemy_1533_stmkgt modes / skills.zantetsuken].
  */
 const EMPIRE_SKIN = 'enemy_10027_vtsk';
+export const STMKGT_FALLBACK = Object.freeze({
+  stmkgt_attack_weapon_01: 'enemy_vtsk_attack_weapon_01',
+  stmkgt_attack_start_01: 'enemy_vtsk_attack_start_01',
+  stmkgt_attack_hit_01: 'enemy_vtsk_attack_hit_01',
+  stmkgt_skill_01_start_01: 'enemy_vtsk_skill_02_start_01',
+  stmkgt_skill_01_start_02: 'enemy_vtsk_skill_02_start_02',
+  stmkgt_skill_01_start_03: 'enemy_vtsk_skill_02_start_03',
+  stmkgt_skill_01_hit_01: 'enemy_vtsk_skill_02_hit_01',
+  stmkgt_skill_02_marker_01: 'enemy_vtsk_skill_01_marker_01',
+  stmkgt_presure_buff_01: 'enemy_acstmk_buff_1',
+  stmkgt_skill_02_begin_01: 'enemy_acstma_launch',
+  stmkgt_skill_02_end_01: 'enemy_acstma_back_end',
+});
 export const EMPIRE_FX = Object.freeze({
   stmkgt_attack_weapon_01: 'enemy_vtsk_attack_weapon_01', stmkgt_attack_start_01: 'enemy_vtsk_attack_start_01',
   stmkgt_attack_hit_01: 'enemy_vtsk_attack_hit_01',
@@ -504,7 +517,8 @@ export class FxWiring {
   /** The index unit of a view (by its info), cached per battle id. */
   unitOf(v) {
     const k = this.unitKeyOf(v);
-    return k ? this.idx.units[k] : null;
+    if (!k) return null;
+    return this.idx.units[k] || (k === 'enemy_1533_stmkgt' ? this.idx.units[EMPIRE_SKIN] || null : null);
   }
 
   /** A battle view by id (opts.view), or null. */
@@ -850,7 +864,11 @@ export class FxWiring {
     // effect on him takes the skin's points)
     const twinOk = (o.by || o.flipFrom || v)?.skLook === 'empire' && EMPIRE_FX[k] && this.ofx.lib.has(EMPIRE_FX[k]);
     if (twinOk) k = EMPIRE_FX[k];
-    const empire = twinOk && v?.skLook === 'empire' ? this.idx?.skins?.[EMPIRE_SKIN] || null : null;
+    const fbOk = !twinOk && !this.ofx.lib.has(k) && STMKGT_FALLBACK[k] && this.ofx.lib.has(STMKGT_FALLBACK[k]);
+    if (fbOk) k = STMKGT_FALLBACK[k];
+    const useEmpireSkin = (twinOk && v?.skLook === 'empire')
+      || (fbOk && k.startsWith('enemy_vtsk_') && v?.info?.defId === 'enemy_1533_stmkgt' && !this.idx?.units?.enemy_1533_stmkgt);
+    const empire = useEmpireSkin ? this.idx?.skins?.[EMPIRE_SKIN] || null : null;
     let def = this.ofx.lib.def(k);
     if (def && def.switchable) {
       const alt = lc(this._variant(def.switchable, v, this.pose(v)));
@@ -914,7 +932,7 @@ export class FxWiring {
         if (!v || v.destroyed) return;
         // (fork) an effect started before the index had loaded had no skin: its point stayed the fallback over the feet,
         // unturned, for its whole life (the Steam Knight's charge glow, 1.4 s into a battle)
-        if (!skin) skin = (twinOk && v?.skLook === 'empire' && this.idx?.skins?.[EMPIRE_SKIN]) || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOfView(v);
+        if (!skin) skin = (useEmpireSkin && this.idx?.skins?.[EMPIRE_SKIN]) || (typeof o.skin === 'string' && this.idx?.skins?.[o.skin]) || this.skinOfView(v);
         if (!d) {
           d = this.ofx.lib.def(k);
           if (d) {

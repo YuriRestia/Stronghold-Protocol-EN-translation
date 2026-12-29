@@ -179,11 +179,11 @@ export function enemyIconUrl(m, enemyKey) {
   return base && base !== enemyKey ? str(obj(obj(obj(m)?.enemies)?.[base])?.icon) : null;
 }
 
-/** Token avatar: `tokens[id].skins[opts.skin]`, else the token's avatar, else its owner's (docs/SKINS.md). */
+/** Token avatar: `tokens[id].skins[opts.skin]`, else the token's avatar, else its owner's (docs/SKINS.md), else enemyIconUrl. */
 export function tokenAvatarUrl(m, tokenId, opts) {
   const tokens = obj(obj(m)?.tokens);
   const t = tokenId ? obj(tokens?.[tokenId]) : null;
-  if (!t) return null;
+  if (!t) return enemyIconUrl(m, tokenId);
   const skin = opts?.skin ? obj(obj(t.skins)?.[String(opts.skin)]) : null;
   if (skin?.avatar) return str(skin.avatar);
   if (t.avatar) return str(t.avatar);

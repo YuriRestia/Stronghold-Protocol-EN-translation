@@ -81,6 +81,7 @@ describe('URL helpers (synthetic manifest)', () => {
 
   test('enemy, token, bond, band, item, skill, ui, prof icons', () => {
     assert.equal(enemyIconUrl(M, 'enemy_1007_slime'), '/e/slime.png');
+    assert.equal(tokenAvatarUrl(M, 'enemy_1007_slime'), '/e/slime.png', 'enemy icon fallback');
     assert.equal(enemyIconUrl(M, 'enemy_x'), null);
     assert.equal(tokenAvatarUrl(M, 'token_a'), '/t/a.png');
     assert.equal(tokenAvatarUrl(M, 'token_b'), '/a/chen.png', 'owner avatar fallback');

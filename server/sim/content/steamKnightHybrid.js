@@ -73,6 +73,16 @@ const HP_CUTS_PCT = Object.freeze([
 // [ASSUMED] prototype — fallback duration when battle.timeLimit is Infinity (boss / hidden rounds) — awaiting Fish OK
 const BOSS_TIMELIMIT_FALLBACK = 180;
 const CTRL_IMMUNE = new Set(['stun', 'frozen', 'sleep', 'feared', 'levitate']);
+const CLIP = Object.freeze({
+  stanceBeginLen: 5,
+  attackLen: 2,
+  blowLen: 2.5,
+  blowHit: 0.7,
+  leapUpLen: 1.2,
+  landLen: 1.5,
+  landTouch: 0.4,
+  boostLen: 1,
+});
 const GROUND_PROFILE = Object.freeze({ canHitFly: false });
 const AIR_PROFILE = Object.freeze({ canHitFly: true });
 const RANGE_9 = Object.freeze([[0, 0], [0, 1], [1, 0], [-1, 0], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]);
@@ -92,7 +102,11 @@ const REFORGE_HAMMERS = Object.freeze({
 });
 
 const charOf = (u) => u?.def?.charId ?? u?.def?.raw?.charId ?? null;
-const landable = (battle, r, c) => battle.grid.inRect(r, c) && battle.grid.groundPassable(r, c) && battle.grid.blockable(r, c);
+const isNormalTile = (battle, r, c) => {
+  const t = battle.grid.tile(r, c);
+  return !t || (t.special !== 'start' && t.special !== 'end');
+};
+const landable = (battle, r, c) => battle.grid.inRect(r, c) && battle.grid.groundPassable(r, c) && battle.grid.blockable(r, c) && isNormalTile(battle, r, c);
 
 function freeTileNear(battle, x, y, avoid = null) {
   let best = null;
@@ -330,7 +344,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
   };
 
   const st = {
-    phase: 'fight', // 'fight' | 'zan' | 'air' | 'leap' | 'stance' | 'dash' | 'arty' | 'reborn'
+    phase: 'fight', // 'fight' | 'zan' | 'air' | 'leap' | 'stance' | 'dash' | 'blow' | 'arty' | 'reborn'
     t: 0,
     animT: 0,
     form2: false,
@@ -353,17 +367,51 @@ export function installHybridSteamKnight(battle, unit, opts) {
     vicCount,
     dir: unit.dir === 'LEFT' ? [0, -1] : [0, 1],
     zanTarget: null,
+    zanBlew: false,
     zanStruck: false,
     airZones: [],
     airFired: 0,
+    airShotShown: 0,
     airSchedule: [],
+    airLandShown: false,
+    airTouchShown: false,
     leapSpot: null,
+    leapDropShown: false,
     leapLanded: false,
     leapOver: false,
     dash: null,
     artyShots: 0,
     artyIncoming: null,
     rebornLeft: 0,
+  };
+
+  const soloWide = (battle.kind === 'boss' || battle.kind === 'hidden') && battle.players.length === 1 && battle.rect.c1 > 10;
+  const inSoloHalf = (c) => !soloWide || (unit.x <= 10 ? c <= 10 : c >= 10);
+  const walkableTile = (r, c) => battle.grid.inRect(r, c) && battle.grid.groundPassable(r, c) && inSoloHalf(c) && isNormalTile(battle, r, c);
+  const clearWalkLine = (x0, y0, x1, y1) => {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const n = Math.min(10 * (ROWS + COLS), Math.ceil(hypot(dx, dy) / 0.1));
+    let pr = Math.round(y0);
+    let pc = Math.round(x0);
+    for (let i = 1; i <= n; i++) {
+      const r = Math.round(y0 + (dy * i) / n);
+      const c = Math.round(x0 + (dx * i) / n);
+      if (r === pr && c === pc) continue;
+      if (!walkableTile(r, c) || (r !== pr && c !== pc && (!walkableTile(pr, c) || !walkableTile(r, pc)))) return false;
+      pr = r;
+      pc = c;
+    }
+    return true;
+  };
+  const phaseFx = (kind, extra = {}) => battle.fx('phase', { x: unit.x, y: unit.y, id: unit.id, kind, form: kind, ...extra });
+  const clearForm = () => battle.fx('phase', { x: unit.x, y: unit.y, id: unit.id, kind: 'skFight', form: null });
+  const swingEnd = () => {
+    if (!Number.isFinite(unit.lastCastAt)) return -Infinity;
+    const a = unit.def?.attackAnim, iv = unit.s.interval;
+    if (!a || !(a.dur > 0) || !(iv > 0)) return unit.lastCastAt + CLIP.attackLen;
+    const max = Number.isFinite(a.maxScale) ? (a.maxScale < 0 ? Infinity : a.maxScale) : 1;
+    return unit.lastCastAt + a.dur * Math.min(max, Math.max(0.25, iv / a.dur));
   };
 
   // PR #111 #7808627258 (Fish, 2026-12-17): floor at 1x so slowdowns (e.g. BornWeak) do not prolong animations (matches steamKnight.js:1230).
@@ -471,6 +519,16 @@ export function installHybridSteamKnight(battle, unit, opts) {
     });
     recordDmg(tag, dealt);
     if (st.fearDur > 0 && target.alive) battle.applyStatus(target, 'fear', { duration: st.fearDur, source: unit });
+    if (tag === 'arty') {
+      battle.fx('steamKnight', { id: unit.id, kind: 'artyHit', x: target.x, y: target.y, target: target.id, r: 0.8 });
+    } else if (tag === 'missile') {
+      battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: target.x, y: target.y, target: target.id, r: 0.8 });
+    } else {
+      battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, targets: [target.id], fall: 0.25 });
+      battle.after(0.25, () => {
+        battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: target.x, y: target.y, target: target.id, r: 0.8 });
+      }, { owner: unit });
+    }
     return true;
   };
 
@@ -633,6 +691,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
       allowDead: true,
       flags: { invulnerable: true, untargetable: true, noBlock: true, disarm: true, noMove: true },
     });
+    battle.fx('steamKnight', { id: unit.id, kind: 'reborn', x: unit.x, y: unit.y, dur: REBORN.dur });
   };
 
   const finishReborn = () => {
@@ -641,6 +700,9 @@ export function installHybridSteamKnight(battle, unit, opts) {
     st.form2 = true;
     st.phase = 'fight';
     battle.removeBuff(unit, 'skh:reborn');
+    clearForm();
+    battle.fx('steamKnight', { id: unit.id, kind: 'form2', x: unit.x, y: unit.y });
+    battle.fx('steamKnight', { id: unit.id, kind: 'boost', x: unit.x, y: unit.y, dur: REBORN.inv });
     unit.markDirty();
     unit.hp = unit.s.maxHp;
     unit.mem.tempImmune = CTRL_IMMUNE;
@@ -674,7 +736,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     const R = battle.rect;
     for (let r = R.r0; r <= R.r1; r++) {
       for (let c = R.c0; c <= R.c1; c++) {
-        if (!landable(battle, r, c)) continue;
+        if (!landable(battle, r, c) || !inSoloHalf(c)) continue;
         const occ = battle._occ[r * COLS + c];
         if ((occ && occ.alive && occ !== unit) || battle.downOn(r, c)) continue;
         let cnt = 0;
@@ -697,7 +759,8 @@ export function installHybridSteamKnight(battle, unit, opts) {
     let best = null;
     let bestKey = -1;
     for (const e of foes) {
-      if (!clearLine(battle, unit.x, unit.y, e.x, e.y) && !battle.grid.findPath(r0, c0, Math.round(e.y), Math.round(e.x))) continue;
+      if (!inSoloHalf(Math.round(e.x))) continue;
+      if (!clearWalkLine(unit.x, unit.y, e.x, e.y) && !battle.grid.findPath(r0, c0, Math.round(e.y), Math.round(e.x))) continue;
       const dist = hypot(e.x - unit.x, e.y - unit.y);
       const score = (e.isBoss ? 1000 : e.def?.rank === 'ELITE' ? 200 : 50) + dist;
       if (score > bestKey) { bestKey = score; best = e; }
@@ -709,6 +772,10 @@ export function installHybridSteamKnight(battle, unit, opts) {
     const t = d.target;
     const run = [d.dir[0], d.dir[1]];
     const hitList = [...new Set([t, ...d.dragged].filter((e) => e && e.alive))];
+    battle.fx('steamKnight', { id: unit.id, kind: 'impact', x: t ? t.x : unit.x, y: t ? t.y : unit.y, target: t?.id, tiles: d.travelled, dr: run[0], dc: run[1] });
+    for (const e of d.dragged) {
+      if (e && e.alive && e !== t) battle.fx('steamKnight', { id: unit.id, kind: 'dragHit', x: e.x, y: e.y, target: e.id });
+    }
     const force = CHARGE.pushForce + st.shiftForce;
     for (const e of hitList) {
       if (battle._displaceable(e)) battle.push(e, force, { from: unit, dir: { x: run[1], y: run[0] }, fixed: true });
@@ -748,7 +815,12 @@ export function installHybridSteamKnight(battle, unit, opts) {
         if (a.side === 'ally' && a.ownerId === pid && a.alive && a.deployed) cleanseAbnormal(battle, a);
       }
     }
-    if (s5.active) s5.end('done');
+    if (s5.active) {
+      battle.removeBuff(unit, 'skh:dashNoBlock');
+      st.phase = 'blow';
+      d.blowLeft = Math.max(0.1, CLIP.blowLen - Math.min(CLIP.blowHit, (st.t - (d.clipAt ?? st.t)) + (d.lead || 0)));
+      s5.timeLeft = d.blowLeft + TICK;
+    }
   };
 
   // ---- 6 independent SkillRuntimes
@@ -776,9 +848,11 @@ export function installHybridSteamKnight(battle, unit, opts) {
         refresh: 'replace',
         mods: { moveFlat: PRESSURIZE.moveFlat, aspd: PRESSURIZE.aspd, dmgTakenMul: PRESSURIZE.dmgTakenMul },
       });
+      battle.fx('steamKnight', { id: unit.id, kind: 'boost', x: unit.x, y: unit.y, dur: PRESSURIZE.duration });
     },
     onEnd() {
       battle.removeBuff(unit, 'skh:boost');
+      battle.fx('steamKnight', { id: unit.id, kind: 'vent', x: unit.x, y: unit.y });
       if (!st.form2) unit.mem.tempImmune = null;
     },
   });
@@ -802,17 +876,44 @@ export function installHybridSteamKnight(battle, unit, opts) {
       st.t = 0;
       st.animT = 0;
       st.zanTarget = pickMeleeTarget();
+      st.zanBlew = false;
       st.zanStruck = false;
       battle.addBuff(unit, { key: 'skh:zanDisarm', allowDead: true, flags: { disarm: true } });
+      const r = aspdRate();
+      phaseFx('skStance', { dur: CLIP.stanceBeginLen / r });
+      battle.fx('steamKnight', {
+        id: unit.id,
+        kind: 'pileStance',
+        x: unit.x,
+        y: unit.y,
+        castDur: ZAN.duration / r,
+        windup: CLIP.stanceBeginLen / r,
+        from: 0,
+        thrust: 0,
+        ...(r > 1 ? { drawScale: r } : {}),
+      });
+      battle.after(2.5 / r, () => {
+        if (unit.alive && st.phase === 'zan' && !st.zanBlew) battle.fx('steamKnight', { id: unit.id, kind: 'zanHold', x: unit.x, y: unit.y });
+      }, { owner: unit });
       syncTimeLeft(s2, ZAN.duration);
     },
     onTick({ dt }) {
       if (st.phase !== 'zan') return;
       if (!unit.canAct) { s2.end('interrupt'); return; }
-      st.animT += dt * aspdRate();
+      const r = aspdRate();
+      st.animT += dt * r;
+      if (!st.zanBlew) {
+        const faceTgt = st.zanTarget?.alive && !st.zanTarget.hidden ? st.zanTarget : pickMeleeTarget();
+        if (faceTgt) faceBy(faceTgt.x - unit.x);
+      }
+      if (!st.zanBlew && st.animT >= CLIP.stanceBeginLen - 1e-9) {
+        st.zanBlew = true;
+        phaseFx('skBlow', { dur: CLIP.blowLen / r, lead: 0 });
+      }
       if (!st.zanStruck && st.animT >= ZAN.strikeAt - 1e-9) {
         st.zanStruck = true;
         const tgt = st.zanTarget?.alive && !st.zanTarget.hidden ? st.zanTarget : pickMeleeTarget();
+        battle.fx('steamKnight', { id: unit.id, kind: 'zanHit', x: tgt ? tgt.x : unit.x, y: tgt ? tgt.y : unit.y, target: tgt?.id, dr: st.dir[0], dc: st.dir[1] });
         if (tgt) {
           faceBy(tgt.x - unit.x);
           for (let i = 0; i < ZAN.times && tgt.alive; i++) {
@@ -833,8 +934,9 @@ export function installHybridSteamKnight(battle, unit, opts) {
     },
     onEnd() {
       battle.removeBuff(unit, 'skh:zanDisarm');
+      battle.fx('steamKnight', { id: unit.id, kind: 'bunkerEnd', x: unit.x, y: unit.y });
       st.zanTarget = null;
-      if (st.phase === 'zan') st.phase = 'fight';
+      if (st.phase === 'zan') { st.phase = 'fight'; clearForm(); }
     },
   });
 
@@ -892,11 +994,42 @@ export function installHybridSteamKnight(battle, unit, opts) {
       sched.sort((a, b) => a.at - b.at);
       st.airSchedule = sched;
       st.airFired = 0;
+      st.airShotShown = 0;
+      st.airLandShown = false;
+      st.airTouchShown = false;
+      const r = aspdRate();
+      const leapUp = CLIP.leapUpLen / r;
+      const landIn = Math.max(0.1, (LAST_BREATH.duration - CLIP.landLen) / r);
+      phaseFx('skLeapUp', { dur: leapUp });
+      battle.fx('steamKnight', {
+        id: unit.id,
+        kind: 'leapUp',
+        x: unit.x,
+        y: unit.y,
+        ranged: 'air',
+        castDur: landIn + CLIP.landTouch / r,
+        landIn,
+        zone: zones.map(([zr, zc]) => ({ r: zr, c: zc })),
+        targets: zones.map(([zr, zc]) => ({ x: zc, y: zr })),
+      });
       syncTimeLeft(s3, LAST_BREATH.duration);
     },
     onTick({ dt }) {
       if (st.phase !== 'air') return;
-      st.animT += dt * aspdRate();
+      const r = aspdRate();
+      st.animT += dt * r;
+      while (st.airShotShown < st.airSchedule.length && st.animT >= st.airSchedule[st.airShotShown].at - 0.4 * r - 1e-9) {
+        const idx = st.airShotShown++;
+        const shot = st.airSchedule[idx];
+        let pick = null;
+        for (const e of battle.enemies) {
+          if (!e.alive || e.hidden || !canTargetEnemy(unit, e, AIR_PROFILE)) continue;
+          if (Math.abs(Math.round(e.y) - shot.zr) <= 1 && Math.abs(Math.round(e.x) - shot.zc) <= 1) {
+            if (!pick || e.hpRatio > pick.hpRatio + 1e-9 || (Math.abs(e.hpRatio - pick.hpRatio) <= 1e-9 && e.id < pick.id)) pick = e;
+          }
+        }
+        if (pick) battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: idx, targets: [pick.id], fall: 0.4 });
+      }
       while (st.airFired < st.airSchedule.length && st.animT >= st.airSchedule[st.airFired].at - 1e-9) {
         const shot = st.airSchedule[st.airFired++];
         let pick = null;
@@ -908,13 +1041,22 @@ export function installHybridSteamKnight(battle, unit, opts) {
         }
         if (pick) fireMissile(pick);
       }
+      if (!st.airLandShown && st.animT >= LAST_BREATH.duration - CLIP.landLen - 1e-9) {
+        st.airLandShown = true;
+        phaseFx('skDrop', { dur: CLIP.landLen / r });
+        battle.fx('steamKnight', { id: unit.id, kind: 'landing', x: unit.x, y: unit.y, leap: true });
+      }
+      if (!st.airTouchShown && st.animT >= LAST_BREATH.duration - CLIP.landLen + CLIP.landTouch - 1e-9) {
+        st.airTouchShown = true;
+        battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x: unit.x, y: unit.y, r: LEAP.plainRadius });
+      }
       if (st.animT >= LAST_BREATH.duration - 1e-9) { s3.end('duration'); return; }
       syncTimeLeft(s3, LAST_BREATH.duration);
     },
     onEnd() {
       battle.removeBuff(unit, 'skh:air');
       st.airSchedule = [];
-      if (st.phase === 'air') st.phase = 'fight';
+      if (st.phase === 'air') { st.phase = 'fight'; clearForm(); }
       if (st.pendingDropTo0 && !st.form2 && st.f1Casts >= 1) {
         st.pendingDropTo0 = false;
         startReborn();
@@ -943,6 +1085,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
       st.t = 0;
       st.animT = 0;
       st.leapOver = !!overcharged;
+      st.leapDropShown = false;
       st.leapLanded = false;
       st.leapSpot = pickLeapSpot(!!overcharged);
       battle.releaseBlocked(unit);
@@ -951,18 +1094,53 @@ export function installHybridSteamKnight(battle, unit, opts) {
         allowDead: true,
         flags: { untargetable: true, invulnerable: true, noBlock: true, disarm: true, noMove: true },
       });
+      const r = aspdRate();
+      const tx = st.leapSpot ? st.leapSpot[1] : unit.x;
+      const ty = st.leapSpot ? st.leapSpot[0] : unit.y;
+      phaseFx('skLeapUp', { dur: CLIP.leapUpLen / r });
+      battle.fx('steamKnight', {
+        id: unit.id,
+        kind: 'leapUp',
+        x: unit.x,
+        y: unit.y,
+        reward: st.leapOver,
+        why: st.leapOver ? 'full' : 'need',
+        castDur: LEAP.landAt / r,
+        landIn: Math.max(0.1, (LEAP.landAt - CLIP.landTouch) / r),
+        targets: [{ x: tx, y: ty }],
+      });
       syncTimeLeft(s4, LEAP.duration);
     },
     onTick({ dt }) {
       if (st.phase !== 'leap') return;
-      st.animT += dt * aspdRate();
-      if (!st.leapLanded && st.animT >= LEAP.landAt - 1e-9) {
-        st.leapLanded = true;
+      const r = aspdRate();
+      st.animT += dt * r;
+      if (!st.leapDropShown && st.animT >= LEAP.landAt - CLIP.landTouch - 1e-9) {
+        st.leapDropShown = true;
         if (st.leapSpot) {
           unit.y = st.leapSpot[0];
           unit.x = st.leapSpot[1];
           refreshKeys();
         }
+        phaseFx('skDrop', { dur: CLIP.landLen / r });
+        battle.fx('steamKnight', {
+          id: unit.id,
+          kind: 'landing',
+          x: unit.x,
+          y: unit.y,
+          leap: true,
+        });
+      }
+      if (!st.leapLanded && st.animT >= LEAP.landAt - 1e-9) {
+        st.leapLanded = true;
+        battle.fx('steamKnight', {
+          id: unit.id,
+          kind: 'touchdown',
+          x: unit.x,
+          y: unit.y,
+          reward: st.leapOver,
+          r: st.leapOver ? LEAP.rewardRadius : LEAP.plainRadius,
+        });
         const rad = st.leapOver ? LEAP.rewardRadius : LEAP.plainRadius;
         const dmgScale = st.leapOver ? 2.0 : 1.0;
         const force = st.leapOver ? 0 : -1;
@@ -988,6 +1166,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
         }
         if (st.leapOver) {
           battle.addBuff(unit, { key: 'skh:overdrive', duration: LEAP.overdriveDur, allowDead: true, refresh: 'replace', mods: { aspd: LEAP.overdriveAspd } });
+          battle.fx('steamKnight', { id: unit.id, kind: 'overdrive', x: unit.x, y: unit.y, dur: LEAP.overdriveDur });
         }
       }
       if (st.animT >= LEAP.duration - 1e-9) { s4.end('duration'); return; }
@@ -995,7 +1174,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     },
     onEnd() {
       battle.removeBuff(unit, 'skh:leapAir');
-      if (st.phase === 'leap') st.phase = 'fight';
+      if (st.phase === 'leap') { st.phase = 'fight'; clearForm(); }
     },
   });
 
@@ -1024,16 +1203,32 @@ export function installHybridSteamKnight(battle, unit, opts) {
       st.dash = {
         target,
         dir: [st.dir[0], st.dir[1]],
+        travelled: 0,
+        form: 'skBlow',
         dragged: [],
         shoved: new Set(),
       };
       battle.addBuff(unit, { key: 'skh:chargeDisarm', allowDead: true, flags: { disarm: true } });
+      const r = aspdRate();
+      const windup = CHARGE.windup / r;
+      phaseFx('skStance', { dur: windup });
+      battle.fx('steamKnight', { id: unit.id, kind: 'stance', x: unit.x, y: unit.y, castDur: windup + CLIP.blowLen, boostIn: windup, dr: st.dir[0], dc: st.dir[1] });
+      battle.after(2.5 / r, () => {
+        if (unit.alive && st.phase === 'stance') battle.fx('steamKnight', { id: unit.id, kind: 'zanHold', x: unit.x, y: unit.y });
+      }, { owner: unit });
       syncTimeLeft(s5, CHARGE.windup);
     },
     onTick({ dt }) {
       if (!st.dash) return;
+      if (st.phase === 'blow') {
+        st.dash.blowLeft -= dt;
+        if (st.dash.blowLeft <= 1e-9) s5.end('done');
+        return;
+      }
       if (st.phase === 'stance') {
         if (!unit.canAct) { s5.end('interrupt'); return; }
+        const faceTgt = st.dash.target?.alive && !st.dash.target.hidden ? st.dash.target : pickChargeTarget();
+        if (faceTgt) faceBy(faceTgt.x - unit.x);
         st.animT += dt * aspdRate();
         if (st.animT >= CHARGE.windup - 1e-9) {
           const tgt = st.dash.target?.alive && !st.dash.target.hidden ? st.dash.target : pickChargeTarget();
@@ -1052,6 +1247,13 @@ export function installHybridSteamKnight(battle, unit, opts) {
           battle.releaseBlocked(unit);
           battle.addBuff(unit, { key: 'skh:dashNoBlock', allowDead: true, flags: { noBlock: true } });
           for (const e of held) if (e !== tgt && e.alive && battle._displaceable(e)) st.dash.dragged.push(e);
+          const run = Math.max(0, d - 1.0) / CHARGE.dashSpeed;
+          const lead = Math.max(0, CLIP.blowHit - run);
+          st.dash.lead = lead;
+          st.dash.clipAt = st.t;
+          const pathCharge = !clearWalkLine(unit.x, unit.y, tgt.x, tgt.y);
+          phaseFx(st.dash.form, { dur: CLIP.blowLen, lead });
+          battle.fx('steamKnight', { id: unit.id, kind: 'dashStart', x: unit.x, y: unit.y, target: tgt.id, dr: dir[0], dc: dir[1], ...(pathCharge ? { path: true } : {}) });
         } else {
           syncTimeLeft(s5, CHARGE.windup);
         }
@@ -1066,25 +1268,50 @@ export function installHybridSteamKnight(battle, unit, opts) {
           if (!t) { startChargeImpact(d); return; }
           d.target = t;
           d.dragged = d.dragged.filter((e) => e !== t);
+          const distToNew = hypot(t.x - unit.x, t.y - unit.y);
+          const lead = Math.max(0, CLIP.blowHit - Math.max(0, distToNew - 1.0) / CHARGE.dashSpeed);
+          if (Math.abs(lead - (st.t - (d.clipAt ?? st.t) + (d.lead || 0))) > 0.05) {
+            d.form = d.form === 'skBlow' ? 'skBlowAgain' : 'skBlow';
+            d.lead = lead;
+            d.clipAt = st.t;
+            phaseFx(d.form, { dur: CLIP.blowLen, lead });
+          }
+          battle.fx('steamKnight', { id: unit.id, kind: 'retarget', x: unit.x, y: unit.y, target: t.id });
         }
-        const dx = t.x - unit.x;
-        const dy = t.y - unit.y;
-        const dist = hypot(dx, dy);
-        if (dist <= 1.0 + 1e-6) {
+        const distToTarget = hypot(t.x - unit.x, t.y - unit.y);
+        if (distToTarget <= 1.0 + 1e-6) {
           startChargeImpact(d);
           return;
         }
+        let aimX = t.x;
+        let aimY = t.y;
+        if (!clearWalkLine(unit.x, unit.y, t.x, t.y)) {
+          const path = battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), Math.round(t.y), Math.round(t.x));
+          const wp = path && path.length >= 2 ? path[1] : null;
+          if (!wp || !walkableTile(wp[0], wp[1])) { startChargeImpact(d); return; }
+          aimX = wp[1];
+          aimY = wp[0];
+        }
+        const dx = aimX - unit.x;
+        const dy = aimY - unit.y;
+        const dist = hypot(dx, dy);
+        if (!(dist > 1e-6)) { startChargeImpact(d); return; }
+        const prevDir = d.dir;
         d.dir = [dy / dist, dx / dist];
+        if (Math.abs(d.dir[0] - prevDir[0]) > 1e-4 || Math.abs(d.dir[1] - prevDir[1]) > 1e-4) {
+          battle.fx('steamKnight', { id: unit.id, kind: 'dashTurn', x: unit.x, y: unit.y, dr: d.dir[0], dc: d.dir[1] });
+        }
         faceBy(d.dir[1]);
-        const mv = Math.min(CHARGE.dashSpeed * dt, Math.max(0, dist - 0.8));
+        const mv = Math.min(CHARGE.dashSpeed * dt, distToTarget, dist);
         const ny = unit.y + d.dir[0] * mv;
         const nx = unit.x + d.dir[1] * mv;
         const nr = Math.round(ny);
         const nc = Math.round(nx);
-        if (!battle.grid.inRect(nr, nc) || !battle.grid.groundPassable(nr, nc)) {
+        if (!walkableTile(nr, nc)) {
           startChargeImpact(d);
           return;
         }
+        d.travelled += mv;
         unit.y = ny;
         unit.x = nx;
         refreshKeys();
@@ -1093,11 +1320,16 @@ export function installHybridSteamKnight(battle, unit, opts) {
         for (let i = d.dragged.length - 1; i >= 0; i--) {
           const e = d.dragged[i];
           if (!e.alive || e.hidden) { d.dragged.splice(i, 1); continue; }
-          const ey = e.y + d.dir[0] * mv;
-          const ex = e.x + d.dir[1] * mv;
-          if (battle.grid.inRect(Math.round(ey), Math.round(ex)) && battle.grid.groundPassable(Math.round(ey), Math.round(ex))) {
+          let ey = e.y + d.dir[0] * mv;
+          let ex = e.x + d.dir[1] * mv;
+          if (!walkableTile(Math.round(ey), Math.round(ex))) {
+            if (Math.abs(d.dir[0]) < 1e-4) ey = Math.max(unit.y - 0.45, Math.min(unit.y + 0.45, ey));
+            else ex = Math.max(unit.x - 0.45, Math.min(unit.x + 0.45, ex));
+          }
+          if (walkableTile(Math.round(ey), Math.round(ex))) {
             e.y = ey;
             e.x = ex;
+            if (e.route) e.route.pts = null;
             e.moving = false;
             battle._unbalance(e, 2 * TICK);
           }
@@ -1113,6 +1345,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
             d.shoved.add(e);
             battle._unblock(e);
             battle._unbalance(e, 2 * TICK);
+            battle.fx('steamKnight', { id: unit.id, kind: 'drag', x: e.x, y: e.y, target: e.id });
             continue;
           }
           d.shoved.add(e);
@@ -1128,6 +1361,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
           if (e.alive && battle._displaceable(e)) {
             const side = off >= 0 ? 1 : -1;
             battle.displace(e, { x: -d.dir[0] * side, y: d.dir[1] * side }, CHARGE.sideShoveDist, { dur: 0.3 });
+            battle.fx('steamKnight', { id: unit.id, kind: 'shove', x: e.x, y: e.y, target: e.id, dr: d.dir[0], dc: d.dir[1] });
           }
         }
       }
@@ -1135,8 +1369,9 @@ export function installHybridSteamKnight(battle, unit, opts) {
     onEnd() {
       battle.removeBuff(unit, 'skh:chargeDisarm');
       battle.removeBuff(unit, 'skh:dashNoBlock');
+      battle.fx('steamKnight', { id: unit.id, kind: 'bunkerEnd', x: unit.x, y: unit.y });
       st.dash = null;
-      if (st.phase === 'stance' || st.phase === 'dash') st.phase = 'fight';
+      if (st.phase === 'stance' || st.phase === 'dash' || st.phase === 'blow') { st.phase = 'fight'; clearForm(); }
     },
   });
 
@@ -1164,6 +1399,9 @@ export function installHybridSteamKnight(battle, unit, opts) {
       st.artyShots = 0;
       st.artyIncoming = new Map();
       battle.addBuff(unit, { key: 'skh:artyDisarm', allowDead: true, flags: { disarm: true, noMove: true } });
+      const r = aspdRate();
+      phaseFx('skArty', { dur: ARTY.len / r });
+      battle.fx('steamKnight', { id: unit.id, kind: 'arty', x: unit.x, y: unit.y, castDur: ARTY_END / r });
       syncTimeLeft(s6, ARTY_END);
     },
     onTick({ dt }) {
@@ -1184,6 +1422,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
         if (pick) {
           incoming.set(pick, (incoming.get(pick) || 0) + 1);
           const fall = Math.max(TICK, (ARTY.fall + (ARTY.shots - 1) * ARTY.every) / rate);
+          battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: st.artyShots, targets: [pick.id], fall, gap: ARTY.every / rate });
           battle.after(fall, () => {
             incoming.set(pick, Math.max(0, (incoming.get(pick) || 0) - 1));
             if (!unit.alive) return;
@@ -1199,7 +1438,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     onEnd() {
       battle.removeBuff(unit, 'skh:artyDisarm');
       st.artyIncoming = null;
-      if (st.phase === 'arty') st.phase = 'fight';
+      if (st.phase === 'arty') { st.phase = 'fight'; clearForm(); }
     },
   });
 
@@ -1316,6 +1555,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     contactBlock();
 
     if (st.phase !== 'fight' || !unit.canAct || unit.s.flags.noMove) return;
+    if (unit.cast || battle.time < swingEnd() - 1e-9) return;
     if (unit.blocking.some((e) => e.alive)) return;
     const inRange = reachableGroundFoes();
     if (inRange.length > 0) {
@@ -1327,13 +1567,14 @@ export function installHybridSteamKnight(battle, unit, opts) {
     let bestD = Infinity;
     for (const e of battle.enemies) {
       if (!e.alive || e.hidden || e.isFlying || !canTargetEnemy(unit, e, GROUND_PROFILE)) continue;
+      if (!inSoloHalf(Math.round(e.x))) continue;
       const d = hypot(e.x - unit.x, e.y - unit.y) * (e.isBoss ? 0.5 : 1);
       if (d < bestD) { bestD = d; tgt = e; }
     }
     if (!tgt) return;
     const path = battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), Math.round(tgt.y), Math.round(tgt.x));
     const next = path && path.length >= 2 ? path[1] : null;
-    if (!next) return;
+    if (!next || !walkableTile(next[0], next[1])) return;
     const dx = next[1] - unit.x;
     const dy = next[0] - unit.y;
     const d = hypot(dx, dy);

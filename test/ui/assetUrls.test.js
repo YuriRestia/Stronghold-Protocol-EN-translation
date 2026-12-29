@@ -92,6 +92,7 @@ describe('assetUrls', () => {
     for (const t of Object.values(load('factions.json').types)) assert.ok(factionIconUrl(m, t.icon), t.type);
     for (const t of load('config.json').titles) assert.ok(titleIconUrl(m, t.picId), t.id);
     assert.ok(tokenAvatarUrl(m, 'token_10028_vigil_wolf'));
+    assert.equal(tokenAvatarUrl(m, 'enemy_1533_stmkgt'), enemyIconUrl(m, 'enemy_1533_stmkgt'));
     assert.ok(effectIconUrl(m, { iconKind: 'team' }));
     assert.ok(effectIconUrl(m, { iconKind: 'choice' }));
     assert.ok(effectIconUrl(m, { iconKind: 'band', iconId: 'band_bldsk' }));
