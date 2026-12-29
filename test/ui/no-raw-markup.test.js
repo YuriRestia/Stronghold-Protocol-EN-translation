@@ -160,8 +160,27 @@ test('RulesDialog (all 5 tabs incl. Mod Z) and UpdateNews render zero raw markup
       }
       assert.equal(mount.querySelectorAll('.modz-pick').length, MODZ.length);
       assert.ok(txt.includes('SilverAsh') && txt.includes('Pramanix'), 'Typhon V inline text rendered');
+    } else if (btn === tabBtns[2]) {
+      const descs = mount.querySelectorAll('.rules-row__desc');
+      const vup = descs.reduce((n, d) => n + d.querySelectorAll('.rt-vup').length, 0);
+      const mint = descs.reduce((n, d) => n + d.querySelectorAll('.rt-mint').length, 0);
+      const brs = descs.reduce((n, d) => n + d.childNodes.filter((c) => c.tagName === 'BR' || c.nodeName === 'BR').length, 0);
+      assert.ok(vup >= 1, 'Victoria Mod C renders .rt-vup spans');
+      assert.ok(mint >= 1, 'Victoria Mod C renders .rt-mint spans');
+      assert.ok(brs >= 2, 'Victoria Mod C renders line breaks');
     }
   }
+
+  // Also verify Victoria Mod B renders rich-text spans and line breaks in Alliances tab
+  const rulesB = { ...rules, victoriaMod: 'B' };
+  render(html`<${RulesDialog} open=${true} onClose=${() => {}} room=${{ ...room, rules: rulesB }} rules=${rulesB} editable=${true} onSet=${() => {}} />`, mount);
+  await flushEffects();
+  mount.querySelectorAll('[role=tab]')[2].dispatch('click');
+  await flushEffects();
+  assert.doesNotMatch(mount.textContent, RAW_MARKUP, 'raw rich-text markup leaked in Victoria Mod B');
+  const descsB = mount.querySelectorAll('.rules-row__desc');
+  assert.ok(descsB.reduce((n, d) => n + d.querySelectorAll('.rt-vup').length, 0) >= 1, 'Victoria Mod B renders .rt-vup spans');
+  assert.ok(descsB.reduce((n, d) => n + d.childNodes.filter((c) => c.tagName === 'BR' || c.nodeName === 'BR').length, 0) >= 3, 'Victoria Mod B renders line breaks');
 
   // UpdateNews: built-in fallback (liveNews = null) and committed shared/release-news.json
   const committed = JSON.parse(readFileSync(path.join(ROOT, 'shared/release-news.json'), 'utf8'));
