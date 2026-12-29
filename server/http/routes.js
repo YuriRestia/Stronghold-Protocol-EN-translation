@@ -122,7 +122,7 @@ const wantsTraffic = (query) => /(?:^|&)traffic(?:=(?:1|true|yes))?(?:&|$)/i.tes
  *   or none; cspNonce: (fork) each response's policy gets a fresh script nonce (csp.js withScriptNonce, SP_CSP_NONCE=1)
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void}
  */
-export function createRequestHandler({ serveStatic, health, log, trustProxy = 'auto', studio = null, admin = null, csp = null, cspNonce = false, trustedRuntime = null }) {
+export function createRequestHandler({ serveStatic, health, log, trustProxy = 'auto', studio = null, admin = null, devReplay = null, csp = null, cspNonce = false, trustedRuntime = null }) {
   async function handleRequest(req, res) {
     const url = req.url || '/';
     if (url.length > MAX_URL_LENGTH) { sendError(req, res, 414, '请求地址过长 · URI too long'); return; }
@@ -136,6 +136,7 @@ export function createRequestHandler({ serveStatic, health, log, trustProxy = 'a
     if (trustedRuntime && parts.rawPath.startsWith('/x/') && await trustedRuntime.route(req,res,parts.rawPath)) return;
     if (studio && studio.handles(parts.rawPath)) { await studio.handle(req, res, parts.rawPath, parts.query); return; }
     if (admin && admin.handles(parts.rawPath)) { await admin.handle(req, res, parts.rawPath, parts.query); return; }
+    if (devReplay && devReplay.handles(parts.rawPath)) { await devReplay.handle(req, res, parts.rawPath, parts.query); return; }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.setHeader('Allow', 'GET, HEAD');
       sendError(req, res, 405, '不支持的请求方法 · Method not allowed');

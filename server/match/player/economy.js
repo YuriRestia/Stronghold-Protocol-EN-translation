@@ -23,6 +23,16 @@ export class PlayerEconomy {
     return this.funds - before;
   }
 
+  /**
+   * Funds paid at the next round start (startRound's `pending`): battle coins, effects. Like addFunds' `reason`, the
+   * label changes nothing; only the match record's detail mode reads it (records.js). The caller checks `n`.
+   * @param {number} n @param {{ reason?: string }} [_label]
+   */
+  addPendingFunds(n, _label = {}) {
+    this.pendingFunds += n;
+    return n;
+  }
+
   spend(n) {
     const v = Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
     if (v > this.funds) return false;

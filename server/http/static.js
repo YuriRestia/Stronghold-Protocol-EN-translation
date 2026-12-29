@@ -80,7 +80,7 @@
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { botModuleFiles } from './botModules.js';
+import { botModuleFiles, replayModuleFiles } from './botModules.js';
 import { MEDIA_PREFIX } from '../../shared/media.js';
 import { splitHashedPath } from '../../shared/assetPaths.js';
 import { ROOT, noopLog } from './config.js';
@@ -184,6 +184,9 @@ export function createStaticHandler({ publicDir, dataDir, sharedDir, simDir = pa
   /** @type {Map<string, string> | null} */
   let botModuleMap = null;
   const botModules = () => (botModuleMap ||= botModuleFiles());
+  /** @type {Map<string, string> | null} */
+  let replayModuleMap = null;
+  const replayModules = () => (replayModuleMap ||= replayModuleFiles());
   const vanillaContent = () => (vanilla ||= computeVanillaContent({ simDir, sharedDir, dataDir, shim: DATA_SHIM_JS, log: /** @type {any} */ (log) }));
   const mounts = [
     { prefix: '/data/', name: 'data', dir: path.resolve(dataDir) },
@@ -325,7 +328,8 @@ export function createStaticHandler({ publicDir, dataDir, sharedDir, simDir = pa
     }
     // (fork) the host's bot Worker (public/js/battle/botWorker.js): exactly the files it imports, nothing else of server/match
     if (decoded.startsWith(BOT_MODULES_PREFIX)) {
-      const file = botModules().get(decoded.slice(BOT_MODULES_PREFIX.length));
+      const rel = decoded.slice(BOT_MODULES_PREFIX.length);
+      const file = botModules().get(rel) || replayModules().get(rel);
       if (!file) { sendError(req, res, 404, '页面不存在 · Not found'); return; } // en: "Page not found"
       try {
         const st = await fsp.stat(file);
@@ -535,15 +539,14 @@ export function createStaticHandler({ publicDir, dataDir, sharedDir, simDir = pa
       if (admin && (!real || real === admin || real.startsWith(admin + path.sep))) { sendError(req, res, 404, '页面不存在 · Not found', decoded.length <= 200 ? decoded : ''); return; }
     }
     // Compare the actual file, including case-insensitive / encoded aliases, before every 200/206/304.
-    if (mount.name === 'public' && path.basename(absPath).toLowerCase() === 'simworker.js') {
+    const workerCspRel = {
+      'simworker.js': 'js/battle/simWorker.js',
+      'botworker.js': 'js/battle/botWorker.js',
+      'replayworker.js': 'js/replay/replayWorker.js',
+    }[path.basename(absPath).toLowerCase()];
+    if (mount.name === 'public' && workerCspRel) {
       const real = await fsp.realpath(absPath);
-      const worker = await fsp.realpath(path.join(publicDir, 'js/battle/simWorker.js')).catch(() => null);
-      if (real === worker) res.setHeader('Content-Security-Policy', SIM_WORKER_CSP);
-    }
-    // (fork) the bot Worker runs a room's sandbox scripts too, and has no fetch either
-    if (mount.name === 'public' && path.basename(absPath).toLowerCase() === 'botworker.js') {
-      const real = await fsp.realpath(absPath);
-      const worker = await fsp.realpath(path.join(publicDir, 'js/battle/botWorker.js')).catch(() => null);
+      const worker = await fsp.realpath(path.join(publicDir, workerCspRel)).catch(() => null);
       if (real === worker) res.setHeader('Content-Security-Policy', SIM_WORKER_CSP);
     }
     if (gen?.gen && absPath === indexHtml) {

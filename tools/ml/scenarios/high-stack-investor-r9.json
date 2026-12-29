@@ -1,0 +1,9 @@
+{
+  "id": "high-stack-investor-r9",
+  "gifts": [
+    { "round": 9, "layers": "visiShip", "count": 100 },
+    { "round": 9, "layers": "investShip", "count": 60 },
+    { "round": 9, "item": "chess_item_5_04_e_a" },
+    { "round": 9, "funds": 12 }
+  ]
+}

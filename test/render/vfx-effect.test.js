@@ -251,6 +251,35 @@ describe('placement and direction', () => {
     assert.ok(Math.abs(ax[1] * Math.sin(Math.PI / 6) + ax[2] * Math.cos(Math.PI / 6)) < 1e-6);
     assert.ok(Math.abs(ay[0]) < 1e-6);
   });
+
+  test('(fork) stretched billboard with tiny startSpeed (1e-7 BurstSpread) radiates outward instead of collapsing onto cam.right', () => {
+    const node = {
+      ...psNode(1, 0, { rot: [0, 0, 0, 1] }),
+      particleSystem: {
+        lengthInSec: 1, looping: false, prewarm: false, startDelay: 0, playOnAwake: true, simulationSpeed: 1, moveWithTransform: 0, scalingMode: 1,
+        InitialModule: { startLifetime: 0.5, startSpeed: 1e-7, startSize: 0.3, startColor: [1, 1, 1, 1], maxNumParticles: 20 },
+        ShapeModule: { type: 10, typeName: 'circle', angle: 25, radius: { value: 0.0001, mode: 0, spread: 0, speed: 1 }, arc: { value: 360, mode: 3, spread: 0, speed: 1 } },
+        EmissionModule: { rateOverTime: 0, m_Bursts: [{ time: 0, countCurve: 4, cycleCount: 1, repeatInterval: 0.01, probability: 1 }] },
+      },
+      particleSystemRenderer: { m_Enabled: true, renderMode: 'stretch', renderAlignment: 'view', m_LengthScale: 2, m_VelocityScale: 0, materials: [0, null], m_SortingOrder: 10 },
+    };
+    const fx = new Effect(compileEffect(desc([root([pe({})]), node])), { seed: 1 });
+    fx.update(1 / 30);
+    const fd = new FrameData();
+    const items = [];
+    fx.collect(cameraBasis(30, [0, -5, -8], 720, 0.7), fd, (it) => items.push(it), 1);
+    assert.equal(items[0].count, 4);
+    const axes = [];
+    for (let i = 0; i < 4; i++) {
+      const o = i * 28;
+      const ax = [fd.quad[o + 3], fd.quad[o + 4], fd.quad[o + 5]];
+      const len = Math.hypot(...ax);
+      axes.push(ax.map((v) => +(v / len).toFixed(2)));
+    }
+    const unique = new Set(axes.map((a) => a.join(',')));
+    assert.equal(unique.size, 4, `expected 4 distinct radial directions, got ${JSON.stringify(axes)}`);
+    assert.ok(axes.some((a) => Math.abs(a[1]) > 0.9), `expected ±Y vertical star arms, got ${JSON.stringify(axes)}`);
+  });
 });
 
 describe('materials', () => {

@@ -358,7 +358,7 @@ are cancelled with the prep.
 | 3 | Nobody | Keep the board and ready up |
 
 - A human is demoted for the rest of the match after 2 timeouts.
-- `botHost.js` reports a hidden tab, because phones freeze hidden pages. The server fails over at once instead of waiting.
+- `botHost.js` reports a hidden tab, because phones freeze hidden pages. The server fails over prep tasks and normal bot battles at once instead of waiting — live boss fields (`botHost`) stay on a hidden tab (their Web Worker keeps running, and `BOSS_SILENCE_MS` guards a truly frozen tab) and may fall back to a hidden human.
 - A failover restarts the seat's task from fresh state with the budget left. Moves already applied stay.
 - Host change, disconnect and leave follow the hooks that already exist (`setHost`, `_rehearsalHostChanged`, `onLeave`).
 
@@ -441,10 +441,104 @@ teammates' progress UI do not change.
 | Layer traits (`requiresTraitLayerAuthority`, `fields.js:793`) | A field with no connected human is exempt, and gains stay capped by the existing allowance. A field with a connected human keeps upstream's rule (the server runs it). |
 | A human's field with that human disconnected, at the start or mid-battle | A browser runs it like a bot field, never the server. With no browser at all, the synthetic result. |
 | A field whose humans all left | The same: it was running when they left (leaving eliminates, so later rounds have no such field). It plays out in a browser. |
-| Bot-only boss field | Runs live in the Worker on the field's clock and reports at 4 Hz through `b.progress` and `b.result`, so the existing boss rules apply. A silent or lost executor hands it to the next human; with nobody left, a synthetic result stands (piece 9) |
+| Bot-only boss field | Runs live in the Worker on the field's clock and reports at 4 Hz through `b.progress` and `b.result`, so the existing boss rules apply. A hidden tab keeps its live boss field; disconnect/leave hands over (falling back to a hidden human if needed). On a 1st silence, if no other human is available, the sole connected non-demoted human (`< BOT_HOST_STRIKES`) is re-offered the field live; after 2 strikes or with nobody left, a synthetic result stands (piece 9) |
 | Bot-only joint field (seen in the run: `ai_2+ai_1:server`) | Same burst path as a normal field |
 
 Battle work and prep work never overlap, because they belong to different phases.
+
+### B14. PRTS seats think side by side (fork, the owner's decision 2026-12-19)
+
+**What changes for PRTS seats played in a browser.** Each PRTS seat gets **15 real seconds** of rehearsal from its plan ack
+(`botTasks.js` `PRTS_WINDOW_MS`), always ending **3 s before the prep timer** (`PRTS_PREP_MARGIN_MS`; `_botWindowMs`). The
+seats still **plan** one at a time in seat order (their buys change the shared pool), but a PRTS seat past its plan ack
+**rehearses beside the next seats** (`_botRehearsing`), so three PRTS seats wait about 15 s together, not 3 × 15 s. The
+humans' all-Ready hurry does not cut a PRTS window (`fullWindow`). A seat done early readies early. Its final batch waits
+only while a seat still plans or is still to plan (its sales could make that plan stale); in a boss round it also waits for
+the seats that started before it, because their final stage buys items from the shared stock in seat order
+(`_botHoldFinal`). A rehearsing seat whose browser is lost goes back to the front of the queue with a fresh snapshot.
+Every other strategy keeps its one-seat-at-a-time prep and today's frames: it waits until no PRTS seat rehearses.
+
+**The leak forecast (playbook RH5).** A PRTS seat's plan batch may carry a memo with one field, its leak forecast of the
+round (`_botLeakSignal { round, leak }`, about 43 B; `botWorld.js` `encodePlanMemo`). The server stores only that, checked,
+and only when the plan stands (`applyPlanMemo`), before the next seat's snapshot is built; the seats after it read it
+there, the seats before it never (`botPrtsLeakSignal.js`). No frame is added. A hyper's layout rehearsal on the pool keeps
+every outcome (`job.outcomes`), so her two prepared layouts are the sequential run's.
+
+**The simulation pool.** The page runs a pool of simulation Workers (`public/js/battle/candidatePool.js`): bot Workers in
+a pool role, with the same content as the bot Worker, built lazily at the first PRTS rehearsal, reused, ended with the
+match. Size `min(8, hardwareConcurrency − 2)`, none on a touch-primary screen (a phone: the single Worker, as before). A
+PRTS seat's **wave-round** rehearsal goes to it (`ShadowMatch.poolRehearsal`, `botRehearsalPool.js`): the bot Worker
+builds the candidates as BattleSpecs, each pool Worker runs one candidate to its end (`CandidateRun`) and returns its
+outcome. Seats share the Workers fairly (round robin, a share of the live Workers per seat with work). The candidates go
+out only after the plan ack. A pool Worker that cannot start or fails is dropped for good and its candidate goes back to
+the bot Worker, which simulates it itself: fewer Workers, never a lost candidate.
+
+**Same pick as one Worker.** The outcomes are ranked in candidate order (`pickOutcomes`), so the pick equals the
+sequential `RehearsalRun` over the same candidates whatever order they finish in (its early stop drops only candidates
+that can never win). That holds without the adaptive limits only, so the pool takes only PRTS's ranking, and never a boss
+field (the Final Assault item hunt counts each operator's leader damage during the rehearsal, which a spec run does not
+report): those stay on the bot Worker.
+
+**More candidates while the window lasts (piece 6).** Once every candidate is in, a pooled PRTS job adds the refined copies
+(`prtsRefinedPlans`) of the finished candidates, best first, up to 8 at a time (`prtsExtendCandidates`), all distinct, at most
+**64 per seat and prep** (`POOL_MAX_CANDIDATES`). It is done when nothing new is left or the window ends (the best so far
+stands). Only the pooled live path grows: sweeps, tests and Node runs keep their fixed count and their results.
+
+**Buys tested in rehearsal (row 6p2) in the browser (2026-12-19).** In count mode PRTS simulates her best few unit buys on
+the coming wave before she buys (`botPrtsProbe.js`, taken out of the prep's count; [BOT_STRATEGIES](BOT_STRATEGIES.md)). Her
+buys happen in the plan stage, before the plan ack, so with the page's pool the bot Worker splits that stage at her buy
+decisions (`botRunner.js` `createProbeStage` / `planWithProbes`, `botPrtsProbe.js` fed mode):
+
+1. A pass plans the prep on a fresh restore of the task's snapshot (the same streams, so the same decisions so far). A buy
+   decision with a rival within the margin asks for its probes (the static pick, its rivals, the board without a buy, in
+   count mode's order and budget: 3 at the live count of 6): each is prepared on a detached copy as `prtsProbeWave`
+   prepares it and sent as a BattleSpec; that pass keeps the static pick.
+2. The asks go to the pool through the rehearsal's own `candidates` frames (indices from 1000, so none is ever taken for a
+   layout candidate); the Worker waits for them, at most until the stage's cap.
+3. The next pass plans again with the outcomes in (scored with PRTS's judge, `prtsProbeResult`). A decision whose probes
+   are all in decides exactly as count mode does; a pick that changes can lead to a later decision that asks again. The first
+   pass that asks nothing new is the plan; its moves go out as the plan batch, and the ack follows as before.
+4. After 3 asking passes (`PROBE_PASSES`) or 3 s (`PROBE_STAGE_MS`) a last pass plans with what came back. A probe not back
+   counts as not tested, as one past count mode's budget does: that decision keeps the static order, or the probes that
+   are in. A probe the pool gives back (its Worker failed) is not simulated in the bot Worker: it is not tested.
+
+**Time.** The stage's wall time, its plans included, comes out of the seat's window: the rehearsal after the ack gets
+`budgetMs − stage ms` (`rehearsalWindowMs`), so a seat thinks 15 s in all, probes first. The stage is capped at 3 s (a
+fifth of the window, and well inside the server's 10 s plan window `BOT_PLAN_MS`); on the owner's PC one probe took
+0.15–0.45 s (generated rounds 4–8) and the live count asks 3 at once, side by side on the pool, so a stage is typically one
+round trip [unverified in a browser]. The seats still plan one at a time, so a later seat's window starts up to one probe
+stage later: three PRTS seats wait about 15 s plus the probe stages (at most 3 × 3 s), never 3 × 15 s, and one seat's
+probes never shorten another's window (each window counts from its own ack). Seats share the pool fairly as before; a
+probe stage competes with the rehearsals of the seats before it.
+
+**Determinism.** Results are kept per probe (the seat's state and the option), never by arrival, so the plan depends on
+which probes completed, not on their order; with every probe in it is count mode's plan (`bot-prts-probe-stage.test.js`).
+Which probes complete before a timeout depends on the host's speed, as the rehearsal's candidates do.
+
+**Fallbacks.** No pool (a touch-primary device, or a page whose pool has no Worker left): she plans in one pass with the static
+order, as before. A gameplay-plugin room or an old version (`ShadowMatch.poolsContent`), a seat that is not PRTS, a boss
+round (no wave) or a prep with no close rival asks nothing and plans in one pass. The server path, sweeps, tests and the
+theater's re-runs are count mode and unchanged.
+
+**The record.** A final batch carries `rehearsal: { candidates, completed, choice, simulated, pooled?, probes? }`; the server
+checks it (`rehearsalMark`, at most 64 indices; `probes { asked, completed, passes, ms, changed }` within 64 probes, 8 passes
+and 60 s, else dropped alone) and the record keeps it as a `rehearsal` action of that seat (`records.js`). Human seats send
+none. Record
+replay (`tools/replay-record.mjs`) replays the recorded layout moves and treats the mark as an observation; the theater's
+seed re-run is count-based and skips the marks in its divergence check. A re-run that rehearses exactly the marked set is not
+built.
+
+| Cap | Value |
+|-----|-------|
+| Workers per page | 8 (`POOL_MAX_WORKERS`), `hardwareConcurrency − 2`, 0 on a phone |
+| Candidates per seat and prep | 64 |
+| Window per PRTS seat | 15 s from its plan ack, ending 3 s before the prep timer, less its probe stage |
+| Probe stage per PRTS seat | 3 s, 3 asking passes, count mode's probe budget (3 probes at the live count of 6) |
+| Memory per pool Worker | not measured: each is one more bot Worker with its own copy of the data [unverified] |
+
+What a real browser must still show: the Workers start and load on the owner's desktop and on a phone (none there), the
+host's frame rate while up to 8 Workers run, memory per Worker, the wall time of 1, 2 and 3 PRTS seats, and how long a
+probe stage takes (a cold pool's first Worker start falls inside the first seat's 3 s stage, so its probes may time out).
 
 ## Part C: what gets retired (piece 10)
 

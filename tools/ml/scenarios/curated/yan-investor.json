@@ -1,0 +1,30 @@
+{
+  "id": "yan-investor",
+  "gifts": [
+    {
+      "round": 8,
+      "layers": "investShip",
+      "count": 100
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_5_17_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_5_14_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_04_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_2_04_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_5_12_a"
+    }
+  ]
+}

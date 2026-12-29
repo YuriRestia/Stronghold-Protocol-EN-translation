@@ -30,11 +30,16 @@ import { ROOT, TEST_FILES } from './ci.mjs';
  * The full tier still runs them before anything reaches main. test/ci.test.js checks that each one exists.
  */
 export const SLOW_TEST_FILES = [
+  'test/bot-go-infinite.test.js',
   'test/golden.test.js',
   'test/i18n-packs.test.js',
   'test/lobby-plugins.test.js',
   'test/lobby.test.js',
   'test/match/bosshp.test.js',
+  'test/match/bot-prts-layout.test.js',
+  'test/match/bot-prts-second-alliance.test.js',
+  'test/match/bot-prts-split.test.js',
+  'test/match/bot-prts.test.js',
   'test/match/bot-smarter.test.js',
   'test/match/bot.test.js',
   'test/match/clientCombat-review.test.js',
@@ -48,7 +53,10 @@ export const SLOW_TEST_FILES = [
   'test/match/playtest6-bosspool.test.js',
   'test/match/plugin-host.test.js',
   'test/match/realtime.test.js',
+  'test/match/record-replay.test.js',
   'test/match/rehearsal-delegate.test.js',
+  'test/match/replay-live.test.js',
+  'test/match/replay-match-env.test.js',
   'test/match/sim-host.test.js',
   'test/official-tables.test.js',
   'test/plugin-package.test.js',

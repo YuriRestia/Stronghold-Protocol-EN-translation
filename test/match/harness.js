@@ -85,6 +85,8 @@ export function makeMatch(o = {}) {
     botStrategy: o.botStrategy,
     botStrategySeats: o.botStrategySeats,
     ...(o.hostBotStrategy !== undefined ? { hostBotStrategy: o.hostBotStrategy } : {}),
+    // (fork) the PRTS measurement switch (MatchCore.js prtsHyperJudge), only when a test asks for it
+    ...(o.prtsHyperJudge !== undefined ? { prtsHyperJudge: o.prtsHyperJudge } : {}),
     externalAI: o.externalAI,
     externalReplay: o.externalReplay,
     botSliceMs: o.botSliceMs,

@@ -251,3 +251,33 @@ test('a 秘术师 whose kit keeps a store of its own (维伊\'s 转置能量) re
   checkInvariants(h.b);
   assert.deepEqual(h.b.errors, []);
 });
+
+test('Typhon Mod V: b.snap `sign` reflects combo Sign (6 with SilverAsh Alter + Pramanix Alter, decrements on typhonRain, 0 stays visible, omitted without combos)', () => {
+  const tyDiy = { slot: 'chess_char_6_diy1_a', charId: 'char_2012_typhon', skillIndex: 2, uniEquipId: 'uniequip_fishv_typhon' };
+  const hSolo = makeBattle({
+    defs: DUMMY, timeLimit: 120, seed: 1, autoFinish: false,
+    units: [{ uid: 1, diy: tyDiy, elite: true, row: 10, col: 4 }],
+  });
+  hSolo.step();
+  assert.equal(hSolo.b.snapshot().sign, undefined, 'no combo partners -> 0 max Sign -> omitted');
+
+  const h = makeBattle({
+    defs: DUMMY, timeLimit: 120, seed: 2, autoFinish: false,
+    units: [
+      { uid: 1, diy: tyDiy, elite: true, row: 10, col: 4 },
+      { uid: 2, chessId: 'chess_char_5_14_a', row: 10, col: 5 },
+      { uid: 3, chessId: 'chess_char_6_02_a', row: 10, col: 6 },
+    ],
+  });
+  h.step();
+  const ty = h.unit(1);
+  assert.deepEqual(h.b.snapshot().sign, [[ty.id, 6, 6]], 'SilverAsh (4) + Pramanix (2) = 6 Sign');
+  h.b.emit('typhonRain', { unit: ty });
+  assert.deepEqual(h.b.snapshot().sign, [[ty.id, 5, 6]], 'spending 1 Sign drops count to 5');
+  for (let i = 0; i < 6; i++) h.b.emit('typhonRain', { unit: ty });
+  assert.deepEqual(h.b.snapshot().sign, [[ty.id, 0, 6]], '0 of 6 stays in snapshot');
+  h.b.retreat(ty, { reason: 'test' });
+  assert.equal(h.b.snapshot().sign, undefined, 'retreating removes sign row');
+  checkInvariants(h.b);
+  assert.deepEqual(h.b.errors, []);
+});

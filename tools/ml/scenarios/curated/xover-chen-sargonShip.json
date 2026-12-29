@@ -1,0 +1,51 @@
+{
+  "id": "xover-chen-sargonShip",
+  "diy": [
+    {
+      "tier": 5,
+      "index": 0,
+      "charId": "char_1050_chen3",
+      "skillIndex": 2,
+      "uniEquipId": "uniequip_002_chen3"
+    }
+  ],
+  "gifts": [
+    {
+      "round": 8,
+      "diy": 0
+    },
+    {
+      "round": 8,
+      "item": "chess_item_6_09_e_a"
+    },
+    {
+      "round": 8,
+      "item": "chess_item_2_04_e_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_1_12_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_2_06_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_2_08_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_06_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_13_a"
+    },
+    {
+      "round": 8,
+      "layers": "sargonShip",
+      "count": 200
+    }
+  ]
+}

@@ -120,6 +120,21 @@ describe('outfit pairs per outfit id (index.json skinPairs)', () => {
     assert.equal(w.skinKey('common_char_birth_01', v('char_4039_horn@epoque#59')), 'common_char_birth_01');
     assert.equal(w.skinKey('horn_hit', v('char_4039_horn@epoque#59')), 'horn_hit_epoque#59');
   });
+  test('a summon without a look of its own plays its summoner\'s outfit pairs (圣聆初雪\'s frozen gate)', async () => {
+    const idx = {
+      ...index,
+      skinPairs: { ...index.skinPairs, 'char_1046_sbell2@ambiencesynesthesia#8': { sbell2_tile_frozen: 'sbell2_tile_frozen_ambiencesynesthesia#8' } },
+      prefabs: { ...index.prefabs, sbell2_tile_frozen: {}, 'sbell2_tile_frozen_ambiencesynesthesia#8': {} },
+    };
+    const views = new Map([[7, { id: 7, info: { id: 7, model: 'char_1046_sbell2@ambiencesynesthesia#8' } }], [8, { id: 8, info: { id: 8, model: 'char_1046_sbell2' } }]]);
+    const w = new FxWiring({ ...ofx, lib: { ...ofx.lib, has: (k) => !!idx.prefabs[k], index: async () => idx } }, { record: () => null, view: (id) => views.get(id) || null });
+    await w.ready();
+    const ice = (summonerId) => ({ id: 9, info: { id: 9, kind: 'token', model: 'token_10058_sbell2_icetgt', summonerId } });
+    assert.equal(w.skinKey('sbell2_tile_frozen', ice(7)), 'sbell2_tile_frozen_ambiencesynesthesia#8');
+    assert.equal(w.skinKey('sbell2_tile_frozen', ice(8)), 'sbell2_tile_frozen', 'her default look: the plain key');
+    assert.equal(w.skinKey('sbell2_tile_frozen', ice(null)), 'sbell2_tile_frozen', 'no summoner');
+    assert.equal(w.skinKey('horn_hit', ice(7)), 'horn_hit', 'only the explicit pairs, never the suffix rule');
+  });
   test('an index without skinPairs keeps skinFx whole', async () => {
     const old = { ...index, skinPairs: undefined };
     const w = new FxWiring({ ...ofx, lib: { ...ofx.lib, index: async () => old } }, { record: () => null, view: () => null });

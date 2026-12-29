@@ -516,4 +516,43 @@ describe("skills' projectiles and buff lives, attacks' shots and group choice (i
     const burst = { class: 'BurstAttackGroup', select: { method: 'trigger', burst: 0 }, abilities: [{ class: 'MeleeAttack', k: 'burst' }, { class: 'MeleeAttack', k: 'plain' }] };
     assert.equal(pickAttacks(burst, { ranged: false }, 0)[1].k, 'plain');
   });
+
+  test('(fork) TalentFx.buffRows matches innermost nested template for child-node snow hits and preserves outer template lookup', async () => {
+    const { w, view, index } = await setup();
+    for (const k of ['sbell2_buff_01_hit_01', 'sbell2_buff_01_hit_02', 'clemnt_talent_hit_01']) {
+      index.prefabs[k] = { file: `prefabs/${k}.json`, looping: false };
+    }
+    index.units.char_1046_sbell2 = {
+      kind: 'char', modes: [{ name: 'Default', attack: melee([]) }], skills: {},
+      talentKeys: { base: { 0: ['1'] } },
+      talents: {
+        1: {
+          nodes: [{ node: 'Others/Direction/Talents/1', class: 'AbilityParallelGroup', when: null }],
+          uses: [
+            { role: 'hit', keys: ['sbell2_buff_01_hit_01'], from: 'BuffToEnemyTileListener._buffsWhenEnemyEnter → template sbell2_t1[enemy_enter]', event: 'ON_BUFF_START', action: 'CreateEffect', buff: 'sbell2_t1[enemy_enter]', node: 'Others/Direction/Talents/1/SnowAccumulation', on: 'targets', life: { type: 'INFINITY' } },
+            { role: 'trigger', keys: ['sbell2_buff_01_hit_02'], from: 'BuffToEnemyTileListener._buffsWhenEnemyEnter → template sbell2_t1[enemy_enter] → template sbell2_t1[s2_dot]', event: 'ON_BUFF_TRIGGER', action: 'CreateEffect', buff: 'sbell2_t1[enemy_enter]', node: 'Others/Direction/Talents/1/SnowAccumulation', on: 'targets', life: { type: 'INFINITY' } },
+          ],
+        },
+      },
+    };
+    index.units.char_4255_clemnt = {
+      kind: 'char', modes: [{ name: 'Default', attack: melee([]) }], skills: {},
+      talentKeys: { base: { 0: ['1'] } },
+      talents: {
+        1: {
+          nodes: [{ node: 'Others/Direction/Talents/1', class: 'Talent', ability: 'PassiveBuffAbility', when: 'passive' }],
+          uses: [
+            { role: 'hit', keys: ['clemnt_talent_hit_01'], from: 'PassiveBuffAbility._buffs → template clemnt_t1[dice_damage]', event: 'ON_AFTER_OUTPUT_DAMAGE', action: 'CreateEffect', buff: 'clemnt_t1[dice_damage]', node: 'Others/Direction/Talents/1', on: 'owner', life: { type: 'INFINITY' } },
+          ],
+        },
+      },
+    };
+    const sb = view(10, 'char_1046_sbell2');
+    const cl = view(11, 'char_4255_clemnt');
+    assert.deepEqual(w.talents.buffRows(sb, 'sbell2_t1[enemy_enter]').map((r) => r.key), ['sbell2_buff_01_hit_01']);
+    assert.deepEqual(w.talents.buffRows(sb, 'sbell2_t1[s2_dot]').map((r) => r.key), ['sbell2_buff_01_hit_02']);
+    assert.deepEqual(w.talents.buffRows(cl, 'clemnt_t1[dice_damage]').map((r) => r.key), ['clemnt_talent_hit_01']);
+    const preloaded = w.talents.keys([sb]);
+    assert.ok(preloaded.includes('sbell2_buff_01_hit_01') && preloaded.includes('sbell2_buff_01_hit_02'), 'preloads child-node snow hit effects');
+  });
 });

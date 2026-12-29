@@ -288,7 +288,7 @@
         "enemy_9023_acdums": [8,6,0,41006,296]
       },
       "hooks": [1,64,4911,1304,1304,3606,4343,1831,24,36,60,53,315,35114,1864,4,21,0,1,23,0,7,0],
-      "events": {"atk":1532,"cast":34,"deploy":39,"die":36,"dmg":4078,"engage":19,"fx":1081,"heal":278,"rate":267,"skill":113,"spawn":58,"status":699},
+      "events": {"atk":1532,"cast":34,"deploy":39,"die":36,"dmg":4078,"engage":19,"fx":1094,"heal":278,"rate":267,"skill":113,"spawn":58,"status":699},
       "fx": {
         "airstrike": 109,
         "appear": 1,
@@ -328,6 +328,7 @@
         "sunBurst": 1,
         "talent": 6,
         "telegraph": 2,
+        "tick": 13,
         "tide": 3,
         "wanted": 1
       },
@@ -571,7 +572,7 @@
         "enemy_2017_csphts": [9,8,0,881,365028]
       },
       "hooks": [1,56,3194,574,568,1675,1912,2715,21,37,63,55,55,27166,1153,26,19,0,1,19,0,14,85],
-      "events": {"atk":717,"cast":29,"deploy":37,"die":37,"dmg":1752,"engage":21,"fx":553,"heal":191,"rate":147,"skill":118,"spawn":46,"status":538},
+      "events": {"atk":717,"cast":29,"deploy":37,"die":37,"dmg":1752,"engage":21,"fx":557,"heal":191,"rate":147,"skill":118,"spawn":46,"status":538},
       "fx": {
         "airstrike": 10,
         "blink": 19,
@@ -611,6 +612,7 @@
         "sunBurst": 5,
         "talent": 4,
         "telegraph": 2,
+        "tick": 4,
         "tide": 3,
         "wanted": 10
       },
@@ -1134,7 +1136,7 @@
         "enemy_9020_actrpc": [1,0,0,22133,420281]
       },
       "hooks": [1,76,6000,832,832,3387,4777,1564,53,61,62,61,154,21954,787,4,13,0,1,57,0,19,0],
-      "events": {"atk":1113,"cast":13,"deploy":57,"die":61,"dmg":4450,"engage":17,"fx":1907,"heal":324,"rate":251,"skill":123,"spawn":47,"status":555},
+      "events": {"atk":1113,"cast":13,"deploy":57,"die":61,"dmg":4450,"engage":17,"fx":1909,"heal":324,"rate":251,"skill":123,"spawn":47,"status":555},
       "fx": {
         "airstrike": 50,
         "beam": 15,
@@ -1174,6 +1176,7 @@
         "sunBurst": 1,
         "talent": 5,
         "teleport": 3,
+        "tick": 2,
         "tide": 2,
         "undying": 1,
         "wanted": 6,
@@ -1436,8 +1439,8 @@
       ],
       "enemies": {"enemy_10028_vtswd":[1,0,0,0,0],"enemy_1158_divman":[4,4,0,0,15206],"enemy_1160_hvyslr":[3,3,0,0,34560],"enemy_1161_tidmag":[3,3,0,0,20736]},
       "hooks": [1,23,5100,10,10,38,87,1284,12,15,6,6,7,9623,16,0,11,0,1,12,0,0,0],
-      "events": {"atk":11,"bounty":1,"deploy":12,"die":15,"dmg":47,"engage":2,"fx":53,"rate":3,"skill":12,"spawn":21,"status":36},
-      "fx": {"bombard":7,"bombardShell":7,"lightning":14,"lock":7,"lure":1,"scorchBurst":3,"snow":10,"storm":1,"talent":1,"tide":2},
+      "events": {"atk":11,"bounty":1,"deploy":12,"die":15,"dmg":47,"engage":2,"fx":55,"rate":3,"skill":12,"spawn":21,"status":36},
+      "fx": {"bombard":7,"bombardShell":7,"lightning":14,"lock":7,"lure":1,"scorchBurst":3,"snow":10,"storm":1,"talent":1,"tick":2,"tide":2},
       "snaps": "f8b6a76c c7e24ec1 51a05805 bb92fd1b f8dcc931 6e3169d9 93e95c51 6c9918e9 505b4cc3 a8a0c96e 6582e4e2 bb9150d3 9531ca8f 19f9b09e b4f87ea8 91bc37d2 f8364ad7"
     },
     "unite-2": {

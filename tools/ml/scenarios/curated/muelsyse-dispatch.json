@@ -1,0 +1,17 @@
+{
+  "id": "muelsyse-dispatch",
+  "gifts": [
+    {
+      "round": 8,
+      "level": 6
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_6_11_a"
+    },
+    {
+      "round": 8,
+      "item": "chess_item_4_01_e_a"
+    }
+  ]
+}

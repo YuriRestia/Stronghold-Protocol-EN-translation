@@ -74,6 +74,7 @@ export class Shape {
     this.randomPosition = Math.max(0, num(m?.randomPositionAmount, 0));
     this.placement = num(m?.placementMode, 0) | 0;
     this.normalOffset = num(m?.m_MeshNormalOffset, 0);
+    this.meshSpawn = new MultiMode(m?.m_MeshSpawn, 1);
     // the shape's own transform inside the system
     const pos = vec3(m?.m_Position, [0, 0, 0]), rot = vec3(m?.m_Rotation, [0, 0, 0]), scl = vec3(m?.m_Scale, [1, 1, 1]);
     this.identity = !pos[0] && !pos[1] && !pos[2] && !rot[0] && !rot[1] && !rot[2] && scl[0] === 1 && scl[1] === 1 && scl[2] === 1;
@@ -176,7 +177,7 @@ export class Shape {
       case 'mesh': case 'meshRenderer': case 'skinnedMeshRenderer': {
         const m = this._meshData();
         if (m && m.positions && m.positions.length >= 3) {
-          this._fromMesh(m, rng, out);
+          this._fromMesh(m, rng, ctx, out);
           px = out.px; py = out.py; pz = out.pz; dx = out.dx; dy = out.dy; dz = out.dz;
           if (this.meshMatrix) {
             const v = this._v;
@@ -218,10 +219,17 @@ export class Shape {
     return out;
   }
 
-  /** A point of a mesh by placement mode (0 vertex, 1 edge, 2 triangle) and its normal. */
-  _fromMesh(m, rng, out) {
+  /** A point of a mesh by placement mode (0 vertex, 1 edge, 2 triangle), `m_MeshSpawn` mode, and its normal. */
+  _fromMesh(m, rng, ctx, out) {
     const P = m.positions, N = m.normals, nv = (P.length / 3) | 0;
     const tris = Array.isArray(m.submeshes) && m.submeshes.length ? m.submeshes[0] : null;
+    const seqIndex = (count) => {
+      const u = this.meshSpawn.frac(rng.next(), ctx);
+      if (this.meshSpawn.mode === 1) {
+        return Math.floor((((u + 1e-6) % 1) + 1) % 1 * count) % count;
+      }
+      return Math.min(count - 1, Math.floor((u + 1e-6) * count));
+    };
     const nrm = (i, o) => {
       if (N && N.length >= (i + 1) * 3) { o[0] = N[i * 3]; o[1] = N[i * 3 + 1]; o[2] = N[i * 3 + 2]; }
       else { o[0] = 0; o[1] = 0; o[2] = 1; }
@@ -229,33 +237,46 @@ export class Shape {
     };
     const n0 = [0, 0, 0], n1 = [0, 0, 0], n2 = [0, 0, 0];
     if (this.placement === 0 || !tris || tris.length < 3) {
-      const i = Math.min(nv - 1, (rng.next() * nv) | 0);
+      const i = this.meshSpawn.mode ? seqIndex(nv) : Math.min(nv - 1, (rng.next() * nv) | 0);
       out.px = P[i * 3]; out.py = P[i * 3 + 1]; out.pz = P[i * 3 + 2];
       nrm(i, n0); out.dx = n0[0]; out.dy = n0[1]; out.dz = n0[2];
     } else if (this.placement === 1) {
-      const t = ((rng.next() * (tris.length / 3)) | 0) * 3, e = (rng.next() * 3) | 0;
+      let t, e;
+      if (this.meshSpawn.mode) {
+        const edgeIdx = seqIndex(tris.length);
+        t = ((edgeIdx / 3) | 0) * 3;
+        e = edgeIdx % 3;
+      } else {
+        t = ((rng.next() * (tris.length / 3)) | 0) * 3;
+        e = (rng.next() * 3) | 0;
+      }
       const a = tris[t + e], b = tris[t + (e + 1) % 3], f = rng.next();
       out.px = P[a * 3] + (P[b * 3] - P[a * 3]) * f; out.py = P[a * 3 + 1] + (P[b * 3 + 1] - P[a * 3 + 1]) * f;
       out.pz = P[a * 3 + 2] + (P[b * 3 + 2] - P[a * 3 + 2]) * f;
       nrm(a, n0); nrm(b, n1);
       out.dx = n0[0] + (n1[0] - n0[0]) * f; out.dy = n0[1] + (n1[1] - n0[1]) * f; out.dz = n0[2] + (n1[2] - n0[2]) * f;
     } else {
-      // a triangle by area, a uniform point inside it
-      if (!this._tri) {
-        const cum = new Float32Array(tris.length / 3);
-        let s = 0;
-        for (let i = 0; i < tris.length; i += 3) {
-          const a = tris[i] * 3, b = tris[i + 1] * 3, c = tris[i + 2] * 3;
-          const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
-          const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-          s += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
-          cum[i / 3] = s;
+      let lo = 0;
+      if (this.meshSpawn.mode) {
+        lo = seqIndex((tris.length / 3) | 0);
+      } else {
+        // a triangle by area, a uniform point inside it
+        if (!this._tri) {
+          const cum = new Float32Array(tris.length / 3);
+          let s = 0;
+          for (let i = 0; i < tris.length; i += 3) {
+            const a = tris[i] * 3, b = tris[i + 1] * 3, c = tris[i + 2] * 3;
+            const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+            const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+            s += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+            cum[i / 3] = s;
+          }
+          this._tri = cum;
         }
-        this._tri = cum;
+        const cum = this._tri, total = cum[cum.length - 1] || 1, x = rng.next() * total;
+        let hi = cum.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < x) lo = mid + 1; else hi = mid; }
       }
-      const cum = this._tri, total = cum[cum.length - 1] || 1, x = rng.next() * total;
-      let lo = 0, hi = cum.length - 1;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < x) lo = mid + 1; else hi = mid; }
       const t = lo * 3, a = tris[t], b = tris[t + 1], c = tris[t + 2];
       let u = rng.next(), v = rng.next();
       if (u + v > 1) { u = 1 - u; v = 1 - v; }

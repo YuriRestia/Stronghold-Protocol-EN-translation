@@ -1,0 +1,21 @@
+{
+  "id": "degenbrecher-raid",
+  "gifts": [
+    {
+      "round": 8,
+      "chess": "chess_char_6_19_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_5_07_a"
+    },
+    {
+      "round": 8,
+      "item": "chess_item_3_11_e_a"
+    },
+    {
+      "round": 8,
+      "item": "chess_item_6_09_e_a"
+    }
+  ]
+}

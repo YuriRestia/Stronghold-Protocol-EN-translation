@@ -73,6 +73,7 @@ import { createTrustedRuntime } from './plugins/trustedRuntime.js';
 import { trustedHostAllowed } from './plugins/trusted.js';
 import { createStudio } from './studio/index.js';
 import { createAdmin } from './admin/index.js';
+import { createDevReplayHandler } from './http/devReplay.js';
 import { MIME, COMPRESSIBLE, acceptsGzip, pickEncoding, parseRange } from './http/files.js';
 import { BUILD_INPUTS, computeBuildTag, buildTag, resetBuildTag } from './http/buildTag.js';
 import { createRequestHandler } from './http/routes.js';
@@ -295,6 +296,7 @@ export async function startServer(opts = {}) {
     lobby, log, publicDir, trustProxy: network.opts.trustProxy,
     ...(opts.adminTokens !== undefined ? { tokensEnv: opts.adminTokens } : {}), ...(opts.adminEnv !== undefined ? { adminEnv: opts.adminEnv } : {}),
   });
+  const devReplay = opts.devReplay === false ? null : createDevReplayHandler({ trustProxy: network.opts.trustProxy, data, log, root: ROOT });
   if (generation) {
     const helloBefore = lobby.onHello.bind(lobby);
     lobby.onHello = (session, info) => {
@@ -322,7 +324,7 @@ export async function startServer(opts = {}) {
   // (fork) the site policy hashes this generation's rewritten import map too (shared/gen.js rewriteIndexHtml), else
   // the browser refuses /g/<gen>/'s map and the page never boots
   const csp = process.env.SP_CSP === 'off' ? null : siteCsp(publicDir, { gen, cfAnalytics: process.env.SP_CF_ANALYTICS === '1', connectSources: regionConnectSources(regions) });
-  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, socketPass, peer }, log, trustProxy: network.opts.trustProxy, studio, admin, trustedRuntime }));
+  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, socketPass, peer }, log, trustProxy: network.opts.trustProxy, studio, admin, devReplay, trustedRuntime }));
   server.on('clientError', answerClientError);
   const wss = attachWebSocket(server, { network, log, traffic, trafficDetail, socketPass });
 

@@ -9,7 +9,11 @@
 //   --version   official version id (default: act2autochess); workers and JSON records carry it
 //   --configs   comma list of <solo|coopN>:<FUNNY|NORMAL|HARD|ABYSS> (coopN = N bot seats, 1–4)
 //   --seeds N   matches per config (seeds S..S+N−1, default 10)
-//   --rehearsal layouts each bot rehearses per prep (default: the Match default)
+//   --seed-list (fork) named suite (`abyss-full64`, `abyss-duck32`) or comma-separated seeds (overrides --seeds/--seed)
+//   --rehearsal layouts each bot rehearses per prep (default: the Match default; (fork) up to 64, the legacy bot uses 8 at most)
+//   --max-round N (fork) end each match after round N's battle and settlement (1-15): the rounds played stay valid in
+//               the JSON, records and prepStats; `stoppedAfter: N` marks the record, and the tables print n/a for the
+//               win, boss and Hidden Core columns ("stopped after round N")
 //   --json F    write the raw per-match records to F (the input of --compare)
 //   --bot ID    registered strategy ID (docs/BOT_STRATEGIES.md); default legacy (SP_BOT_STRATEGY and
 //               SP_BOT_STRATEGY_SEATS are not read)
@@ -20,6 +24,10 @@
 //              diagnostic only (timings include tracing overhead). No gameplay or RNG changes.
 //   --records D every match is also saved in D as a replayable record, <config>-<seed>.json.gz (the match's own recorder,
 //               server/match/records.js: the same shape a human room leaves; reuse them for analysis and training)
+//   --trace     (fork, with --records) the PRTS lineup decision trace (server/match/botPrtsTrace.js) of every match, as
+//               <record stem>.trace.jsonl.gz beside its record: a header line, the trace entries, a line per round
+//               (LP, leaks) and an end line; at most 20 MB of JSON lines per match, then a `truncated` line. Off: nothing
+//               is traced or written and the output is unchanged
 //   --jobs N    run the matches in N worker threads (outcomes are identical; the timings are then inflated by the
 //               parallel load — measure decision time with --jobs 1)
 //   --rules R   lobby rules for every match, as key=value pairs (shared/rules.js RULES; e.g. ccPatriot=1,ccBoss=2;
@@ -29,11 +37,22 @@
 //               seats at a round's prep start, the same on every seed; records carry rec.scenario (what was given)
 //   --seat-bots S  (fork) a different registered strategy per bot seat: `0:legacy,1:evobot` (Match botStrategySeats; the
 //               seats not listed play --bot / --profile / legacy). Records carry rec.seatBots.
+//   --seat-streams (fork) enable per-seat RNG streams and reserved UID blocks (`Match seatStreams: true`), matching
+//               host-browser determinism (`docs/host-browser-bots.md` Part B3). Records carry `rec.seatStreams`.
 //   --band ID   force the opening pickBand hook (e.g. band_cannot) in every bot seat, or per seat: `0:band_a,1:band_b` (the
 //               seats not listed pick as usual; any config, solo or coop); keep gd.bandIds() and
 //               gd.bandBondIds() intact for later effects. Previously these were replaced with [ID] and [] for
 //               the entire match. These are different experiments; rerun both sides when comparing old results.
 //               The forced hook also skips the weighted picker's RNG draw. See docs/BOT_STRATEGIES.md.
+//   --band-by-seed L (fork) a band lineup per seed, `10001=band_a+band_b+band_c+band_d,10002=...` (seat order, band ids
+//               checked against data/bands.json); every seed of the run needs an entry. Not with --band.
+//   --prts-hypers N (fork) PRTS tuning switch: the team's hyper slots, 1 or 2 forced, or auto (Match option
+//               prtsHypers, botPrtsRoles.js prtsHyperMode; absent = auto, the default). Records carry rec.prtsHypers
+//               when given.
+//   --prts-hyper-judge J (fork) PRTS measurement switch: how a designated hyper is judged, signal (the default: the
+//               stacks-first order while her anchors signal no leak, else the anchor order), anchor (always the anchor
+//               order) or always (always the stacks-first order) (Match option prtsHyperJudge, botPrtsJudge.js
+//               prtsHyperJudge). Records carry rec.prtsHyperJudge when given.
 //
 // Per match: victory, rounds passed, LP left (the alive players at the end; a won Final Assault: the team LP), and per
 // bot and round: LP, shop level, deployed units, active bonds and Σ bond tiers, activated layers, board value (Σ shop
@@ -47,6 +66,7 @@
 // the SP_DRAFT callback in which a bot's pick landed. Wall-clock numbers depend on the host load: compare runs made
 // back to back with --jobs 1.
 
+import { createSurrogateBattleClass } from '../server/match/ml/SurrogateBattle.js';
 import { parseScenario, applyScenario } from './scenario.mjs';
 import { toolVersion } from './versions/runtime.mjs';
 import { DEFAULT_VERSION } from '../shared/versions.js';
@@ -62,6 +82,8 @@ import { defineBotStrategy } from '../server/match/botStrategyContract.js';
 import { profileFromData } from '../server/match/botStrategies.js';
 import { VirtualScheduler } from '../server/match/scheduler.js';
 import { getData } from '../server/data.js';
+import { parseBandBySeed, resolveSeedList } from './botbench-suites.mjs';
+import { prepStatsOf } from './botbench-earlymid.mjs';
 
 const argv = isMainThread ? process.argv.slice(2) : workerData.argv;
 const opt = {};
@@ -94,6 +116,7 @@ const configs = String(opt.configs || 'solo:FUNNY,solo:HARD,coop4:FUNNY,coop4:HA
 });
 const seeds = Math.max(1, Number(opt.seeds) || 10);
 const seed0 = Number(opt.seed) || 1;
+const seedList = opt['seed-list'] && opt['seed-list'] !== true ? resolveSeedList(opt['seed-list']) : null;
 const rules = opt.rules && opt.rules !== true
   ? Object.fromEntries(String(opt.rules).split(',').filter(Boolean).map((kv) => {
     const [k, v] = kv.split('=');
@@ -109,7 +132,11 @@ const sampler = opt.sampler ? (await import('./profile-sampler.mjs')).sampleProf
 // (fork) --seat-bots / --band by seat: checked against every config's seat count, so a typo never runs a plain bench
 const seatBots = opt['seat-bots'] && opt['seat-bots'] !== true ? String(opt['seat-bots']) : null;
 const bandList = opt.band && opt.band !== true && String(opt.band).includes(':') ? Object.fromEntries(String(opt.band).split(',').map((kv) => kv.split(':').map((x) => x.trim()))) : null;
-const bandFor = (seat) => (bandList ? bandList[seat] : opt.band && opt.band !== true ? String(opt.band) : undefined);
+// (fork) --band-by-seed: a band lineup per seed, `10001=band_a+band_b+band_c+band_d,10002=...` (seat order); every seed
+// of the run needs a full entry, so a typo or a missing seed fails before any match runs
+const bandBySeed = opt['band-by-seed'] && opt['band-by-seed'] !== true ? parseBandBySeed(String(opt['band-by-seed'])) : null;
+if (bandBySeed && opt.band) throw new Error('--band-by-seed and --band: give one');
+const bandFor = (seat, seed) => (bandBySeed ? bandBySeed.get(seed)?.[seat] : bandList ? bandList[seat] : opt.band && opt.band !== true ? String(opt.band) : undefined);
 for (const [what, seats] of [['--seat-bots', seatBots ? seatBots.split(',').map((p) => p.split(':')[0].trim()) : []], ['--band', bandList ? Object.keys(bandList) : []]]) {
   for (const s of seats) for (const c of configs) if (!/^\d+$/.test(s) || Number(s) >= c.players) throw new Error(`${what}: seat ${s} does not exist in ${c.name}`);
 }
@@ -117,7 +144,38 @@ const scenarioRaw = opt.scenario ? JSON.parse(readFileSync(String(opt.scenario),
 const scenario = scenarioRaw ? parseScenario(scenarioRaw) : null;
 const recordsDir = opt.records && opt.records !== true ? String(opt.records) : null;
 if (recordsDir && isMainThread) mkdirSync(recordsDir, { recursive: true });
-const rehearsal = opt.rehearsal != null && opt.rehearsal !== true ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0)) : undefined;
+const surrogateModelPath = opt['surrogate-battle'] && opt['surrogate-battle'] !== true ? String(opt['surrogate-battle']) : null;
+const surrogateModel = surrogateModelPath ? JSON.parse(readFileSync(surrogateModelPath, 'utf8')) : null;
+const surrogateBattleClass = surrogateModel ? createSurrogateBattleClass(surrogateModel, data) : null;
+// (fork) --trace: the PRTS lineup trace of each match beside its record (traceFileText)
+const traceOn = opt.trace === true || opt.trace === 'true' || opt.trace === '1';
+if (traceOn && !recordsDir) throw new Error('--trace needs --records D (the trace files go beside the records)');
+const TRACE_FILE_MAX = 20 * 1000 * 1000;
+const rehearsal = opt.rehearsal != null && opt.rehearsal !== true
+  ? Math.max(0, Math.floor(Number(opt.rehearsal) || 0))
+  : surrogateBattleClass ? 0 : undefined;
+const seatStreams = opt['seat-streams'] === true || opt['seat-streams'] === 'true' || opt['seat-streams'] === '1';
+// (fork) --max-round N: each match ends cleanly after round N's battle and settlement (a truncated run: no win, boss or
+// Hidden Core numbers; the summaries print n/a for them and say "stopped after round N")
+const maxRound = opt['max-round'] != null && opt['max-round'] !== true && String(opt['max-round']).trim() !== ''
+  ? Math.trunc(Number(opt['max-round'])) : null;
+if (maxRound != null && !(maxRound >= 1 && maxRound <= 15)) throw new Error('--max-round: a round from 1 to 15');
+// (fork) --prts-hypers N: the PRTS team's hyper slots for this sweep (1 or 2 forced, or auto); absent, the match
+// default (auto)
+const prtsHypersRaw = opt['prts-hypers'] != null && opt['prts-hypers'] !== true ? String(opt['prts-hypers']).trim() : '';
+const prtsHypers = prtsHypersRaw === '' ? null : prtsHypersRaw === 'auto' ? 'auto' : Number(prtsHypersRaw);
+if (prtsHypers != null && prtsHypers !== 1 && prtsHypers !== 2 && prtsHypers !== 'auto') {
+  throw new Error('--prts-hypers: 1, 2 or auto');
+}
+// (fork) --prts-hyper-judge J: how a designated hyper is judged for this sweep (signal, anchor or always); absent, the
+// match default (signal)
+const prtsHyperJudgeRaw = opt['prts-hyper-judge'] != null && opt['prts-hyper-judge'] !== true
+  ? String(opt['prts-hyper-judge']).trim()
+  : '';
+const prtsHyperJudge = prtsHyperJudgeRaw === '' ? null : prtsHyperJudgeRaw;
+if (prtsHyperJudge != null && !['signal', 'anchor', 'always'].includes(prtsHyperJudge)) {
+  throw new Error('--prts-hyper-judge: signal, anchor or always');
+}
 
 async function runOne(cfg, seed) {
   const sched = new VirtualScheduler();
@@ -129,19 +187,30 @@ async function runOne(cfg, seed) {
   const log = { info() {}, debug() {}, warn() {}, error: (...a) => errors.push(a.map(String).join(' ')) };
   const m = new Match({
     roomCode: 'BENCH', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed, data, log, scheduler: sched, botRehearsal: rehearsal, rules, lobbyRules: rules,
+    ...(surrogateBattleClass ? { BattleClass: surrogateBattleClass } : {}),
+    seatStreams,
+    ...(prtsHypers != null ? { prtsHypers } : {}),
+    ...(prtsHyperJudge != null ? { prtsHyperJudge } : {}),
     botStrategy: sampled ? profileFromData(sampled.def) : profile || opt.bot || 'legacy', botStrategySeats: seatBots ?? {},
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
   });
   // Test-only band forcing overrides the selected picker, preserving real band metadata for custom strategies.
-  if (opt.band) {
-    const force = (s) => defineBotStrategy({ id: s.id, base: s, pickBand: (mm, ps) => bandFor(ps.seat) ?? s.pickBand(mm, ps) });
+  if (opt.band || bandBySeed) {
+    const force = (s) => defineBotStrategy({ id: s.id, base: s, pickBand: (mm, ps) => bandFor(ps.seat, seed) ?? s.pickBand(mm, ps) });
     m.bot = force(m.bot);
     m.seatBots = Object.freeze(Object.fromEntries(Object.entries(m.seatBots).map(([seat, s]) => [seat, force(s)])));
   }
-  if (recordsDir) installRecorder(m);
-  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
+  // detail mode: funds by source, bench, PRTS roles, battle ends, joint defence (records.js header); the live server never sets it
+  if (recordsDir) installRecorder(m, { detail: true });
+  if (traceOn) m._prtsTrace = [];
+  const rec = { config: cfg.name, botStrategy: m.bot.id, ...(seatStreams ? { seatStreams: true } : {}), ...(prtsHypers != null ? { prtsHypers } : {}), ...(prtsHyperJudge != null ? { prtsHyperJudge } : {}), ...(seatBots ? { seatBots: Object.fromEntries(Object.entries(m.seatBots).map(([s, b]) => [s, b.id])) } : {}), seed, ...(sampled ? { knobs: sampled.knobs } : {}), stageId: m.stageId, bossId: m.bossId, hiddenBossId: m.hiddenBossId, preps: [], economy: [], picks: [], rounds: [], bounties: [] };
   if (scenario) { parseScenario(scenarioRaw, m.gd); rec.scenario = { id: scenario.id, given: applyScenario(m, scenario) }; rec.stageId = m.stageId; rec.bossId = m.bossId; }
   rec.disabledBonds = [...(m.disabledBonds ?? [])];   // the match's random Alliance bans: their operators are not in the pool
+  // (fork) each seat's custom (自选) loadout as fielded: pid -> [[slot, charId, skillIndex], …] (at most 4 a seat;
+  // seats without picks left out); the sweep summary's custom pick table reads it (botbench-earlymid.mjs)
+  const diy = m.order.filter((ps) => Object.keys(ps.diy || {}).length)
+    .map((ps) => [ps.playerId, Object.entries(ps.diy).slice(0, 4).map(([slot, p]) => [slot, p.charId, p.skillIndex])]);
+  if (diy.length) rec.diy = Object.fromEntries(diy);
   if (toolVersion !== DEFAULT_VERSION) rec.version = toolVersion;
   const traceSnapshot = opt.layers ? traceLayers(m, rec) : null;
   // rehearsal stepping time (Battle.step of the rehearsal fields)
@@ -206,6 +275,20 @@ async function runOne(cfg, seed) {
       return endPrep();
     };
   }
+  // --max-round: the settlement of round N finishes the match instead of starting round N + 1 (the match's own finish:
+  // its result, record and summary are those of a match that ended there). A boss round has no settlement and plays out.
+  let stopped = false;
+  if (maxRound != null) {
+    const afterSettle = m.afterSettle.bind(m);
+    m.afterSettle = () => {
+      if (m.round >= maxRound && m.alivePlayers().length && !m.ended) {
+        stopped = true;
+        m.finish({ victory: false, reason: 'stopped' });
+        return;
+      }
+      afterSettle();
+    };
+  }
   let last = '';
   const t0 = performance.now();
   m.start();
@@ -237,6 +320,10 @@ async function runOne(cfg, seed) {
             leaks: leaked.length, bountyLeaks: leaked.filter((l) => l.tag === 'bounty').length,
             bountyKeys: leaked.filter((l) => l.tag === 'bounty').map((l) => l.enemyKey),
           };
+          // a PRTS seat's designated role this round (botPrtsMacro.js syncPrtsState), for the per-strategy role share
+          const prtsSt = ps.botStrategyState?.prts;
+          const role = prtsSt?.designatedRole || prtsSt?.role;
+          if (role) row.players[ps.playerId].role = role;
         }
         if (m.teamLp != null) row.teamLp = m.teamLp;
         rec.rounds.push(row);
@@ -252,25 +339,92 @@ async function runOne(cfg, seed) {
   // Keep diagnostics in the JSON so a nonzero benchmark count is actionable.
   if (errors.length) rec.errorMessages = errors;
   if (m.errors.length) rec.matchErrors = m.errors;
+  if (stopped) rec.stoppedAfter = maxRound; // the summaries print n/a for win, boss and Hidden Core numbers
   rec.victory = !!(summary && summary.victory);
   rec.roundsPassed = summary ? summary.roundsPassed : 0;
   rec.hidden = !!(summary && summary.hiddenReached);
+  rec.hiddenWin = !!(summary && summary.hiddenCleared);
   rec.bossRound = m.gd.bossRound;
+  const bossRow = rec.rounds.find((row) => row.round === m.gd.bossRound);
+  rec.r14Layers = bossRow
+    ? Object.values(bossRow.players || {}).reduce((sum, p) => sum + (p.layers || 0), 0)
+    : null;
   const alive = m.order.filter((p) => p.alive);
   rec.lpLeft = rec.victory && m.teamLp != null ? m.teamLp : alive.reduce((s, p) => s + Math.max(0, p.lpAtFinal ?? p.lp), 0);
   rec.players = (summary && summary.players ? summary.players : []).map((p) => ({ pid: p.playerId, band: p.bandId, rounds: p.roundsPassed, merges: p.stats.merges, spent: p.stats.gold }));
+  if (surrogateModel) rec.fastForward = { modelId: surrogateModel.modelId ?? 'surrogate', steps: surrogateModel.trainMeta?.steps ?? 0, size: surrogateModel.size ?? null };
   if (recordsDir && summary) {
     const full = finishRecord(m, summary);
-    const stem = `${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}`;
+    if (full && surrogateModel) full.fastForward = { ...rec.fastForward, file: surrogateModelPath };
+    // rounds 1-10 only, a few numbers per seat and round: the sweep summary's "Early and mid game" section reads it
+    if (full) rec.prepStats = prepStatsOf(full);
+    const scenTag = scenario?.id ? `-${String(scenario.id).replace(/[^A-Za-z0-9_.-]/g, '_')}` : '';
+    const stem = `${recordsDir}/${rec.botStrategy}${scenTag}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, '_')}-${seed}`;
     if (full) writeFileSync(`${stem}.json.gz`, gzipSync(JSON.stringify(full)));
     if (full && sampled) writeFileSync(`${stem}.knobs.json`, JSON.stringify(sampled.knobs)); // read by game-vectors extract
+  }
+  if (traceOn) {
+    const stem = `${recordsDir}/${rec.botStrategy}-${cfg.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-${seed}`;
+    writeFileSync(`${stem}.trace.jsonl.gz`, gzipSync(traceFileText(m, rec, summary)));
   }
   m.dispose();
   return rec;
 }
 
+/**
+ * (fork) --trace: one match's PRTS lineup trace as JSON lines — a header, the entries, a settle line per round (each
+ * seat's LP and counted leaks) and an end line — cut at TRACE_FILE_MAX bytes with a `truncated` line.
+ */
+function traceFileText(m, rec, summary) {
+  const seatOf = new Map(m.order.map((ps) => [ps.playerId, ps.seat]));
+  const lines = [{
+    kind: 'header', seed: rec.seed, config: rec.config, bot: rec.botStrategy, stageId: rec.stageId, bossId: rec.bossId,
+    hiddenBossId: rec.hiddenBossId, disabledBonds: rec.disabledBonds, bands: Object.fromEntries(m.order.map((ps) => [ps.seat, ps.bandId])),
+  }];
+  const out = [];
+  let bytes = 0;
+  let truncated = false;
+  const add = (o) => {
+    const line = JSON.stringify(o) + '\n';
+    if (bytes + line.length > TRACE_FILE_MAX) {
+      truncated = true;
+      return false;
+    }
+    out.push(line);
+    bytes += line.length;
+    return true;
+  };
+  for (const o of lines) add(o);
+  for (const e of m._prtsTrace) if (!add(e)) break;
+  for (const row of rec.rounds) {
+    if (truncated) break;
+    const seats = Object.entries(row.players).map(([pid, p]) => ({ s: seatOf.get(pid), lp: p.lp, alive: p.alive, leaks: p.leaks, killed: p.killed, total: p.total }));
+    add({ kind: 'settle', r: row.round, seats });
+  }
+  if (!truncated) {
+    add({ kind: 'end', partial: !summary, victory: rec.victory, roundsPassed: rec.roundsPassed, traceEntries: m._prtsTrace.length });
+  }
+  if (truncated) out.push(JSON.stringify({ kind: 'truncated', bytes }) + '\n');
+  return out.join('');
+}
+
+if (bandBySeed) {
+  const run = seedList ?? Array.from({ length: seeds }, (_, i) => seed0 + i);
+  for (const sd of run) {
+    const lineup = bandBySeed.get(sd);
+    if (!lineup) throw new Error(`--band-by-seed: no lineup for seed ${sd}`);
+    for (const c of configs) if (lineup.length < c.players) throw new Error(`--band-by-seed: seed ${sd} has ${lineup.length} bands for ${c.name}`);
+  }
+}
+
 const tasks = [];
-for (const cfg of configs) for (let i = 0; i < seeds; i++) tasks.push([cfg, seed0 + i]);
+for (const cfg of configs) {
+  if (seedList) {
+    for (const s of seedList) tasks.push([cfg, s]);
+  } else {
+    for (let i = 0; i < seeds; i++) tasks.push([cfg, seed0 + i]);
+  }
+}
 const jobs = Math.max(1, Math.min(16, Number(opt.jobs) || 1));
 if (!isMainThread) {
   for (const i of workerData.indexes) parentPort.postMessage({ i, rec: await runOne(...tasks[i]) });
@@ -297,6 +451,12 @@ if (!isMainThread) {
 }
 
 // ---- tables ---------------------------------------------------------------------------------------------------
+/** (fork) "stopped after round N" when any record of these was cut by --max-round, else ''. */
+function stoppedLabel(records) {
+  const at = [...new Set(records.filter((r) => r && r.stoppedAfter != null).map((r) => r.stoppedAfter))].sort((a, b) => a - b);
+  return at.length ? `stopped after round ${at.join(' / ')}` : '';
+}
+
 function stats(records) {
   const preps = records.flatMap((r) => r.preps);
   const heur = preps.map((p) => p.ms - p.rehMs);
@@ -307,6 +467,15 @@ function stats(records) {
   const merges = records.flatMap((r) => r.players.map((p) => p.merges));
   const bountyLeaks = records.reduce((s, r) => s + r.rounds.reduce((t, row) => t + Object.values(row.players).reduce((u, p) => u + (p.bountyLeaks || 0), 0), 0), 0);
   const leaksAll = records.reduce((s, r) => s + r.rounds.reduce((t, row) => t + Object.values(row.players).reduce((u, p) => u + (p.leaks || 0), 0), 0), 0);
+  const hiddenWins = records.filter((r) => {
+    if (r.hiddenWin != null) return !!r.hiddenWin;
+    return !!(r.victory && r.hidden && r.roundsPassed > r.bossRound);
+  }).length;
+  const r14LayersList = records.map((r) => {
+    if (r.r14Layers != null) return r.r14Layers;
+    const row = (r.rounds || []).find((x) => x.round === r.bossRound);
+    return row ? Object.values(row.players || {}).reduce((sum, p) => sum + (p.layers || 0), 0) : null;
+  }).filter((v) => v != null);
   return {
     n: records.length,
     wins: records.filter((r) => r.victory).length,
@@ -315,6 +484,8 @@ function stats(records) {
     // alive when the Final Assault began: rounds passed ≥ boss round − 1 (results.js: a lost Final Assault = bossRound − 1)
     reachedBoss: records.filter((r) => r.roundsPassed >= r.bossRound - 1).length,
     hidden: records.filter((r) => r.hidden).length,
+    hiddenWins,
+    r14Layers: r14LayersList.length ? avg(r14LayersList) : null,
     lost: avg(lostPerPrep),
     refreshes: economy.length ? avg(economy.map(p => p.refreshes)) : null,
     merges: avg(merges),
@@ -349,12 +520,19 @@ function compare(runs, names) {
   const f1 = (x) => x.toFixed(1);
   const f2 = (x) => x.toFixed(2);
   const four = (a, f = f1) => a.map(f).join(' / ');
-  console.log('\n| config | run | matches | wins | rounds passed | LP left | reached boss | leaks/match | bounties (leaked) | funds lost/prep | refreshes/prep | merges/bot | errors |');
-  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  console.log('\n| config | run | matches | wins | HC unlock | HC win | boss layers | rounds passed | LP left | reached boss | leaks/match | bounties (leaked) | funds lost/prep | refreshes/prep | merges/bot | errors |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const c of cfgs) runs.forEach((rs, i) => {
-    const s = stats(rs.filter((r) => r.config === c));
+    const recs = rs.filter((r) => r.config === c);
+    const s = stats(recs);
     if (!s.n) return;
-    console.log(`| ${c} | ${names[i]} | ${s.n} | ${s.wins} (${Math.round((100 * s.wins) / s.n)} %) | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${s.reachedBoss} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
+    // (fork) --max-round: a truncated match has no win, boss or Hidden Core outcome
+    const cut = stoppedLabel(recs);
+    const hcUnlPct = Math.round((100 * s.hidden) / s.n);
+    const hcWinPct = Math.round((100 * s.hiddenWins) / s.n);
+    const bossL = cut || s.r14Layers == null ? 'n/a' : s.r14Layers.toFixed(0);
+    const na = (text) => (cut ? 'n/a' : text);
+    console.log(`| ${c} | ${names[i]}${cut ? ` (${cut})` : ''} | ${s.n} | ${na(`${s.wins} (${Math.round((100 * s.wins) / s.n)} %)`)} | ${na(`${s.hidden} (${hcUnlPct} %)`)} | ${na(`${s.hiddenWins} (${hcWinPct} %)`)} | ${bossL} | ${f2(s.rounds)} | ${f1(s.lpLeft)} | ${na(String(s.reachedBoss))} | ${f1(s.leaks)} | ${s.bounties} (${s.bountyLeaks}) | ${f2(s.lost)} | ${s.refreshes == null ? 'n/a' : f2(s.refreshes)} | ${f2(s.merges)} | ${s.errors} |`);
   });
   console.log('\n| config | run | shop level R4/7/10/13 | board value R4/7/10/13 | Σ bond tiers | activated layers | elites deployed |');
   console.log('|---|---|---|---|---|---|---|');

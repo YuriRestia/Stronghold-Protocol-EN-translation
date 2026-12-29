@@ -5,8 +5,9 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { skillPlan, stateEntries, STATE_BUFFS, UNMAPPED, SIGNALS, targetBound, FX_BINDINGS } from '../../public/js/render/vfx/skills.js';
+import { skillPlan, stateEntries, STATE_BUFFS, UNMAPPED, SIGNALS, targetBound, FX_BINDINGS, coverOf } from '../../public/js/render/vfx/skills.js';
 import { SkillFx } from '../../public/js/render/vfx/skillfx.js';
+import { TalentFx, TRIGGER_HOLD_S } from '../../public/js/render/vfx/talentfx.js';
 
 const LUMEN = 'lumen_s_2[eff_cond]';
 function index() {
@@ -267,5 +268,107 @@ describe('Rockrock S2: the overload loop and its end burst are the overload buff
     assert.ok(!plan.loop.some((e) => e.key === 'rockr_skill_02_buff_f_02_x'), 'no loop from the cast');
     assert.ok(!plan.end.some((e) => /^rockr_stun_/.test(e.key)), 'no burst at every skill end');
     assert.ok(plan.loop.some((e) => e.key === 'rockr_skill_02_buff_f_01_x'), 'the skill\'s own loop stays');
+  });
+});
+
+describe('Pramanix the Prerita S3: lure marker sits on attracted enemies (not Pramanix) and flow caps at 10.5 s', () => {
+  const prefabs = {
+    sbell2_skill_03_flow: { file: 'prefabs/sbell2_skill_03_flow.json', looping: false, duration: 10.5 },
+    sbell2_skill_03_hint: { file: 'prefabs/sbell2_skill_03_hint.json', looping: true },
+    sbell2_skill_03_buff_01: { file: 'prefabs/sbell2_skill_03_buff_01.json', looping: true },
+  };
+  const uses = [
+    { role: 'start', keys: ['sbell2_skill_03_flow'], from: 'ActiveBuffAbility._buffs → template sbell2_s3[switch_mode]', event: 'ON_BUFF_START', action: 'CreateEffect', on: 'owner', buff: 'sbell2_s3[switch_mode]', node: 'skchr_sbell2_3', life: { type: 'LIMITED', key: 'duration' } },
+    { role: 'loop', keys: ['sbell2_skill_03_hint'], from: 'ActiveBuffAbility._buffs → template sbell2_s3[switch_mode] → template sbell2_s3[attract_core]', event: 'ON_BUFF_START', action: 'CreateBuff', on: 'owner', buff: 'sbell2_s3[switch_mode]', made: { type: 'INFINITY', buff: 'sbell2_s3[attract_effect]' }, node: 'skchr_sbell2_3', life: { type: 'LIMITED', key: 'duration' } },
+    { role: 'loop', keys: ['sbell2_skill_03_buff_01'], from: 'BuffDuringSkill._buffs', node: 'skchr_sbell2_3', on: 'owner', buff: 'sbell_s3[effect_1]', template: 'empty', life: { type: 'INFINITY' } },
+  ];
+  const idx = {
+    units: {
+      char_1046_sbell2: {
+        modes: [{ name: 'Default', attack: { class: 'RangedAttack' } }, { name: 'S2', attack: { class: 'RangedAttack' } }, { name: 'S3', attack: { class: 'RangedAttack' } }],
+        skills: { skchr_sbell2_3: { rootClass: 'CastSkill', rootAbility: 'ActiveBuffAbility', mode: 2, uses, abilities: [] } },
+      },
+    },
+    skills: {},
+    projectiles: {},
+    prefabs,
+  };
+  const plan = skillPlan(idx, 'char_1046_sbell2', 'skchr_sbell2_3', { rec: { skillType: 'MANUAL', durationType: 'NONE', duration: 35 } });
+  test('sbell2_skill_03_hint moves to plan.state on attract carriers and flow carries lifeS = 10.5', () => {
+    assert.ok(!plan.loop.some((e) => e.key === 'sbell2_skill_03_hint'), 'never on Pramanix herself');
+    assert.deepEqual(
+      plan.state.map((e) => [e.key, e.buff, e.hold, e.at]),
+      [['sbell2_skill_03_hint', 'sbell2_s3[attract_effect]', 'state', 'carrier']],
+    );
+    const flow = plan.start.find((e) => e.key === 'sbell2_skill_03_flow');
+    assert.equal(flow?.lifeS, 10.5);
+  });
+  test('SkillFx._keep stops lifeS entries at 10.5 s while skill loops keep running', () => {
+    const timers = [];
+    const stopped = [];
+    const hFlow = { alive: true, stop() { this.alive = false; stopped.push('flow'); } };
+    const s = new SkillFx({ ofx: { time: 0, timers }, view: () => null, playOn: () => hFlow, _dirIndex: () => 1 });
+    const U = { loops: [], ready: [] };
+    s._keep(U, { hold: 'skill', lifeS: 10.5 }, hFlow);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].at, 10.5);
+    timers[0].fn();
+    assert.deepEqual(stopped, ['flow']);
+  });
+});
+
+describe('Pramanix the Prerita S1 frostNova cover and T2 blessing revive FX', () => {
+  test('FX_COVER covers frostNova for skchr_sbell2_1 only', () => {
+    assert.equal(coverOf('skchr_sbell2_1', 'frostNova'), true);
+    assert.equal(coverOf('skchr_gnosis_2', 'frostNova'), false);
+  });
+
+  test('TalentFx.fx plays sbell2_revive on blessing from char_1046_sbell2 talents["2"] end rows', () => {
+    const played = [];
+    const timers = [];
+    const idx = {
+      prefabs: { sbell2_revive: { file: 'prefabs/sbell2_revive.json', looping: true } },
+      units: {
+        char_1046_sbell2: {
+          kind: 'char',
+          modes: [{ name: 'Default', attack: { class: 'MeleeAttack' } }],
+          talentKeys: { base: { 1: ['2'] } },
+          talents: {
+            2: {
+              nodes: [{ node: 'Others/Direction/Talents/2', class: 'Talent', ability: 'PassiveBuffAbility', when: 'passive' }],
+              uses: [{
+                role: 'end',
+                keys: ['sbell2_revive'],
+                from: 'PassiveBuffAbility._buffs -> template sbell2_t2[escape_dead]',
+                event: 'ON_BUFF_FINISH',
+                action: 'CreateEffect',
+                on: 'owner',
+                buff: 'sbell2_t2[escape_dead]',
+                node: 'Others/Direction/Talents/2',
+                life: { type: 'INFINITY' },
+              }],
+            },
+          },
+        },
+      },
+    };
+    const her = { id: 42, info: { id: 42, kind: 'char', unitId: 'char_1046_sbell2' }, x: 4, y: 9, alive: true };
+    const t = new TalentFx({
+      idx,
+      ofx: { active: true, time: 0, timers },
+      view: (id) => (id === 42 ? her : null),
+      unitKeyOf: () => 'char_1046_sbell2',
+      opts: {},
+      playOn: (k, v, o) => {
+        const h = { k, id: v.id, o, alive: true, stop() { this.alive = false; h.stopped = true; } };
+        played.push(h);
+        return h;
+      },
+      _dirIndex: () => 1,
+    });
+    const drew = t.fx('blessing', { id: 42, x: 4, y: 9 }, 4, 9);
+    assert.equal(drew, true);
+    assert.deepEqual(played.map((h) => [h.k, h.id]), [['sbell2_revive', 42]]);
+    assert.equal(timers[0]?.at, TRIGGER_HOLD_S);
   });
 });

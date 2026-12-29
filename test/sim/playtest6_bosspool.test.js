@@ -151,3 +151,17 @@ for (const bossId of BOSSES) {
     assert.deepEqual(b.enemies.filter((e) => e.alive && e.isBoss).map((e) => e.defId), []);
   });
 }
+
+test('LocalBossPool replica mode tracks serverHp directly until serverHp drops below BOSS_POOL_MIN_HP', () => {
+  const p = new LocalBossPool(1000, 500, null, true);
+  assert.equal(p.hp, 500);
+  p.damage('p_0', 800);
+  assert.equal(p.hp, 500, 'local replica damage never drops hp below serverHp');
+  p.sync(300, 100, null, true);
+  assert.equal(p.hp, 300);
+  p.sync(0.5, 100, null, true);
+  assert.equal(p.hp, 0, 'below BOSS_POOL_MIN_HP reads 0');
+  p.sync(400, 100, null, false);
+  p.cum = 250;
+  assert.equal(p.hp, 250, 'returning to authoritative mode restores cum - acked offset');
+});

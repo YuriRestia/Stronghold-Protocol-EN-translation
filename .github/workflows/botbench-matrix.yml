@@ -16,7 +16,7 @@ on:
         default: 'coop4:ABYSS'
         type: string
       shards:
-        description: 'Number of shards per bot (1-8)'
+        description: 'Number of shards per bot (1-20)'
         required: true
         default: '8'
         type: string
@@ -31,16 +31,68 @@ on:
         default: '10001'
         type: string
       rehearsal:
-        description: 'Bot rehearsal candidate budget (0-8; default 6 matches host browser)'
+        description: 'Bot rehearsal candidate budget (0-64; default 6 matches host browser; the legacy bot uses 8 at most)'
         required: true
         default: '6'
         type: string
+      max_round:
+        description: 'Optional: stop every match after this round (1-15; empty = the whole match; win/boss/HC columns read n/a)'
+        required: false
+        default: ''
+        type: string
+      prts_hypers:
+        description: 'Optional PRTS tuning: hyper seats per team, 1 or 2 forced, or auto (botbench --prts-hypers; empty = auto, the default)'
+        required: false
+        default: ''
+        type: string
+      prts_hyper_judge:
+        description: 'Optional PRTS measurement: how a designated hyper is judged, signal (default: stacks-first while her anchors signal no leak), anchor or always (botbench --prts-hyper-judge)'
+        required: false
+        default: 'signal'
+        type: string
+      band:
+        description: 'Optional botbench --band override (e.g. 0:band_justin,1:band_mlyss,2:band_sciurus,3:band_amiya)'
+        required: false
+        default: ''
+        type: string
+      seed_suite:
+        description: 'Optional named seed suite (abyss-full64, abyss-duck32) or CSV seed list (overrides seeds_per_shard/seed_start)'
+        required: false
+        default: ''
+        type: string
+      suite_pack:
+        description: 'Optional multi-suite pack (v2 = ownpicks 64 + topteams 64 + Duck Lord 32; v2-smoke = ownpicks 32 + topteams 32 balanced smoke pack; all3 = 0-Touch 64 + Duck Lord 32 + 1-Touch 64; overrides band/seed_suite)'
+        required: false
+        default: ''
+        type: string
+      seat_streams:
+        description: 'Optional: set true to pass --seat-streams to botbench (matches host-browser RNG streams)'
+        required: false
+        default: ''
+        type: string
+      trace:
+        description: 'Optional: pass --trace to botbench (PRTS lineup decision trace per game, uploaded as traces-* artifacts)'
+        required: false
+        default: false
+        type: boolean
+      job:
+        description: 'sweep = the botbench sweep (default; every other input applies); unit-profiles = build the PRTS operator profile table (tools/prts-unit-profiles.mjs; the sweep inputs are ignored)'
+        required: false
+        default: 'sweep'
+        type: choice
+        options:
+          - sweep
+          - unit-profiles
   push:
     tags:
       - 'bench-prts-*'
 
+# One sweep per branch AND sweep spec: a rerun of the same bots / seeds / bands on a branch replaces the older run
+# (it is stale), while sweeps with a different spec run side by side. Free runners still cap concurrent jobs.
+# A unit-profiles run has its own group (per branch): it neither cancels nor is cancelled by a sweep; the sweep group
+# string is the same as before the `job` input existed.
 concurrency:
-  group: botbench-matrix-${{ github.ref }}
+  group: ${{ inputs.job == 'unit-profiles' && format('botbench-unit-profiles-{0}', github.ref) || format('botbench-matrix-{0}-{1}-{2}-{3}-{4}-{5}-{6}-{7}', github.ref, inputs.bots, inputs.suite_pack, inputs.seed_suite, inputs.seed_start, inputs.band, inputs.prts_hypers, inputs.prts_hyper_judge) }}
   cancel-in-progress: true
 
 permissions:
@@ -49,12 +101,16 @@ permissions:
 jobs:
   plan:
     name: plan matrix
+    if: inputs.job != 'unit-profiles'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.build.outputs.matrix }}
       bots: ${{ steps.build.outputs.bots }}
+      suites: ${{ steps.build.outputs.suites }}
     steps:
+      - uses: actions/checkout@v7
+
       - name: Validate inputs and build shard matrix
         id: build
         env:
@@ -63,36 +119,111 @@ jobs:
           SHARDS: ${{ inputs.shards || '8' }}
           SEEDS_PER_SHARD: ${{ inputs.seeds_per_shard || '4' }}
           SEED_START: ${{ inputs.seed_start || '10001' }}
+          SEED_SUITE: ${{ inputs.seed_suite || '' }}
+          SUITE_PACK: ${{ inputs.suite_pack || '' }}
+          SEAT_STREAMS: ${{ inputs.seat_streams || '' }}
+          TRACE: ${{ inputs.trace && 'true' || '' }}
           REHEARSAL: ${{ inputs.rehearsal || '6' }}
+          MAX_ROUND: ${{ inputs.max_round || '' }}
+          PRTS_HYPERS: ${{ inputs.prts_hypers || '' }}
+          PRTS_HYPER_JUDGE: ${{ inputs.prts_hyper_judge || 'signal' }}
+          BAND: ${{ inputs.band || '' }}
         run: |
-          node -e '
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { bandBySeedArg, resolveSeedList, resolveSuitePack } from "./tools/botbench-suites.mjs";
             const bots = String(process.env.BOTS || "").split(",").map(s => s.trim()).filter(Boolean);
             if (!bots.length || bots.some(b => !/^[a-zA-Z0-9_-]+$/.test(b))) {
               throw new Error("Invalid bots list");
             }
             const cfg = String(process.env.CONFIG || "").trim();
             if (!/^[a-zA-Z0-9:,_-]+$/.test(cfg)) throw new Error("Invalid config");
-            const shards = Math.max(1, Math.min(8, Math.trunc(Number(process.env.SHARDS) || 8)));
+            const band = String(process.env.BAND || "").trim();
+            if (band && !/^[a-zA-Z0-9_:,.-]+$/.test(band)) throw new Error("Invalid band");
+            const seedSuite = String(process.env.SEED_SUITE || "").trim();
+            if (seedSuite && !/^[a-zA-Z0-9,_-]+$/.test(seedSuite)) throw new Error("Invalid seed_suite");
+            const suitePack = String(process.env.SUITE_PACK || "").trim();
+            if (suitePack && !/^[a-zA-Z0-9_-]+$/.test(suitePack)) throw new Error("Invalid suite_pack");
+            const seatStreamsRaw = String(process.env.SEAT_STREAMS || "").trim().toLowerCase();
+            const seatStreams = seatStreamsRaw === "true" || seatStreamsRaw === "1";
+            const trace = String(process.env.TRACE || "").trim() === "true";
+            const shards = Math.max(1, Math.min(20, Math.trunc(Number(process.env.SHARDS) || 8)));
             const per = Math.max(1, Math.min(100, Math.trunc(Number(process.env.SEEDS_PER_SHARD) || 4)));
             const s0 = Math.max(1, Math.trunc(Number(process.env.SEED_START) || 10001));
             const rehRaw = process.env.REHEARSAL;
             const rehearsal = rehRaw === "" || rehRaw == null
               ? 6
-              : Math.max(0, Math.min(8, Math.trunc(Number(rehRaw))));
+              : Math.max(0, Math.min(64, Math.trunc(Number(rehRaw))));
+            const maxRaw = String(process.env.MAX_ROUND || "").trim();
+            if (maxRaw && !/^([1-9]|1[0-5])$/.test(maxRaw)) throw new Error("Invalid max_round (1-15 or empty)");
+            const maxRound = maxRaw;
+            const prtsHypers = String(process.env.PRTS_HYPERS || "").trim();
+            if (prtsHypers && !/^(1|2|auto)$/.test(prtsHypers)) throw new Error("Invalid prts_hypers (1, 2, auto or empty)");
+            const prtsHyperJudge = String(process.env.PRTS_HYPER_JUDGE || "signal").trim() || "signal";
+            if (!/^(signal|anchor|always)$/.test(prtsHyperJudge)) throw new Error("Invalid prts_hyper_judge (signal, anchor or always)");
+            const suitesSpec = suitePack
+              ? resolveSuitePack(suitePack)
+              : [{ id: "default", seedSuite, band, shardScale: 1 }];
             const include = [];
-            for (const bot of bots) {
-              for (let i = 0; i < shards; i++) {
-                include.push({ bot, shard: i, seed_start: s0 + i * per, seeds: per, config: cfg, rehearsal });
+            const suiteIds = [];
+            for (const entry of suitesSpec) {
+              suiteIds.push(entry.id);
+              const suiteSeeds = entry.seedSuite ? resolveSeedList(entry.seedSuite) : null;
+              const targetShards = Math.max(1, Math.min(20, Math.round(shards * (entry.shardScale || 1))));
+              for (const bot of bots) {
+                if (suiteSeeds) {
+                  const nShards = Math.min(targetShards, suiteSeeds.length);
+                  for (let i = 0; i < nShards; i++) {
+                    const chunk = suiteSeeds.filter((_, idx) => idx % nShards === i);
+                    if (!chunk.length) continue;
+                    include.push({
+                      suite: entry.id,
+                      bot,
+                      shard: i,
+                      seed_start: chunk[0],
+                      seeds: chunk.length,
+                      seed_list: chunk.join(","),
+                      config: cfg,
+                      rehearsal,
+                      max_round: maxRound,
+                      prts_hypers: prtsHypers,
+                      prts_hyper_judge: prtsHyperJudge,
+                      band: entry.band || "",
+                      band_by_seed: bandBySeedArg(entry, chunk),
+                      seat_streams: seatStreams ? "true" : "",
+                      trace: trace ? "true" : "",
+                    });
+                  }
+                } else {
+                  for (let i = 0; i < targetShards; i++) {
+                    include.push({
+                      suite: entry.id,
+                      bot,
+                      shard: i,
+                      seed_start: s0 + i * per,
+                      seeds: per,
+                      seed_list: "",
+                      config: cfg,
+                      rehearsal,
+                      max_round: maxRound,
+                      prts_hypers: prtsHypers,
+                      prts_hyper_judge: prtsHyperJudge,
+                      band: entry.band || "",
+                      seat_streams: seatStreams ? "true" : "",
+                      trace: trace ? "true" : "",
+                    });
+                  }
+                }
               }
             }
             const out = process.env.GITHUB_OUTPUT;
-            const fs = require("node:fs");
             fs.appendFileSync(out, `matrix=${JSON.stringify({ include })}\n`);
             fs.appendFileSync(out, `bots=${bots.join(",")}\n`);
+            fs.appendFileSync(out, `suites=${suiteIds.join(",")}\n`);
           '
 
   bench:
-    name: ${{ matrix.bot }} s${{ matrix.shard }} (${{ matrix.config }})
+    name: ${{ matrix.bot }} ${{ matrix.suite }} s${{ matrix.shard }} (${{ matrix.config }})
     needs: [plan]
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -112,37 +243,95 @@ jobs:
 
       - name: Run botbench shard
         env:
+          SUITE: ${{ matrix.suite }}
           BOT: ${{ matrix.bot }}
           SHARD: ${{ matrix.shard }}
           CONFIG: ${{ matrix.config }}
           SEEDS: ${{ matrix.seeds }}
           SEED_START: ${{ matrix.seed_start }}
+          SEED_LIST: ${{ matrix.seed_list }}
           REHEARSAL: ${{ matrix.rehearsal }}
+          MAX_ROUND: ${{ matrix.max_round }}
+          PRTS_HYPERS: ${{ matrix.prts_hypers }}
+          PRTS_HYPER_JUDGE: ${{ matrix.prts_hyper_judge }}
+          BAND: ${{ matrix.band }}
+          BAND_BY_SEED: ${{ matrix.band_by_seed }}
+          SEAT_STREAMS: ${{ matrix.seat_streams }}
+          TRACE: ${{ matrix.trace }}
         run: |
           set -euo pipefail
           mkdir -p bench-out
+          extra=()
+          if [[ -n "${MAX_ROUND:-}" ]]; then
+            extra+=(--max-round "$MAX_ROUND")
+          fi
+          if [[ -n "${PRTS_HYPERS:-}" ]]; then
+            extra+=(--prts-hypers "$PRTS_HYPERS")
+          fi
+          if [[ -n "${PRTS_HYPER_JUDGE:-}" ]]; then
+            extra+=(--prts-hyper-judge "$PRTS_HYPER_JUDGE")
+          fi
+          if [[ "${SEAT_STREAMS:-}" == "true" || "${SEAT_STREAMS:-}" == "1" ]]; then
+            extra+=(--seat-streams)
+          fi
+          if [[ -n "${BAND:-}" ]]; then
+            extra+=(--band "$BAND")
+          fi
+          if [[ -n "${BAND_BY_SEED:-}" ]]; then
+            extra+=(--band-by-seed "$BAND_BY_SEED")
+          fi
+          if [[ "${TRACE:-}" == "true" ]]; then
+            extra+=(--trace)
+          fi
+          if [[ -n "${SEED_LIST:-}" ]]; then
+            extra+=(--seed-list "$SEED_LIST")
+          else
+            extra+=(--seeds "$SEEDS" --seed "$SEED_START")
+          fi
           node tools/botbench.mjs \
             --configs "$CONFIG" \
             --bot "$BOT" \
-            --seeds "$SEEDS" \
-            --seed "$SEED_START" \
             --rehearsal "$REHEARSAL" \
-            --jobs 2 \
+            --jobs 4 \
             --quiet \
-            --json "bench-out/shard-${BOT}-${SHARD}.json"
+            "${extra[@]}" \
+            --records "bench-out/records" \
+            --json "bench-out/shard-${SUITE}-${BOT}-${SHARD}.json"
+
+      # Full per-game records (every buy / sell / refresh / reward, about 40 KB a game, gzip) for offline analysis.
+      # Named records-* so the summarize job's shard-* download does not pick them up.
+      - name: Upload match records
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: records-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}
+          path: bench-out/records/*.json.gz
+          if-no-files-found: ignore
+          retention-days: 3
+
+      # PRTS lineup decision traces (--trace: one <record>.trace.jsonl.gz per game, at most 20 MB of JSON lines each),
+      # only when the run asked for them. Named traces-* so no other download picks them up.
+      - name: Upload lineup traces
+        if: always() && matrix.trace == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: traces-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}
+          path: bench-out/records/*.trace.jsonl.gz
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Upload shard JSON
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: shard-${{ matrix.bot }}-${{ matrix.shard }}
-          path: bench-out/shard-${{ matrix.bot }}-${{ matrix.shard }}.json
+          name: shard-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}
+          path: bench-out/shard-${{ matrix.suite }}-${{ matrix.bot }}-${{ matrix.shard }}.json
           retention-days: 3
 
   summarize:
     name: summarize comparison
     needs: [plan, bench]
-    if: always()
+    if: always() && inputs.job != 'unit-profiles'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -163,6 +352,7 @@ jobs:
       - name: Merge shards and compare bots
         env:
           BOTS: ${{ needs.plan.outputs.bots }}
+          SUITES: ${{ needs.plan.outputs.suites }}
         run: |
           set -euo pipefail
           mkdir -p merged
@@ -170,27 +360,116 @@ jobs:
             const fs = require("node:fs");
             const path = require("node:path");
             const bots = String(process.env.BOTS || "").split(",").filter(Boolean);
+            const suites = String(process.env.SUITES || "default").split(",").filter(Boolean);
+            const singleDefault = suites.length === 1 && suites[0] === "default";
             const files = fs.readdirSync("shards").filter(f => f.endsWith(".json")).sort();
-            const mergedPaths = [];
-            for (const bot of bots) {
-              const mine = files.filter(f => f.startsWith(`shard-${bot}-`));
-              const rows = [];
-              for (const f of mine) {
-                const parsed = JSON.parse(fs.readFileSync(path.join("shards", f), "utf8"));
-                rows.push(...parsed);
+            const mergedGroups = [];
+            for (const suite of suites) {
+              const outDir = singleDefault ? "merged" : path.join("merged", suite);
+              fs.mkdirSync(outDir, { recursive: true });
+              const paths = [];
+              for (const bot of bots) {
+                const prefix = `shard-${suite}-${bot}-`;
+                const mine = files.filter(f => f.startsWith(prefix));
+                const rows = [];
+                for (const f of mine) {
+                  const parsed = JSON.parse(fs.readFileSync(path.join("shards", f), "utf8"));
+                  rows.push(...parsed);
+                }
+                rows.sort((a, b) => a.config.localeCompare(b.config) || a.seed - b.seed);
+                const out = path.join(outDir, `${bot}.json`);
+                fs.writeFileSync(out, JSON.stringify(rows));
+                paths.push(out);
               }
-              rows.sort((a, b) => a.config.localeCompare(b.config) || a.seed - b.seed);
-              const out = `merged/${bot}.json`;
-              fs.writeFileSync(out, JSON.stringify(rows));
-              mergedPaths.push(out);
+              mergedGroups.push({ suite, paths });
             }
-            console.log(mergedPaths.join(" "));
-          ' > merged_list.txt
-          read -r -a FILES < merged_list.txt
-          node tools/botbench.mjs --compare "${FILES[@]}" > summary.md
+            fs.writeFileSync("merged_groups.json", JSON.stringify(mergedGroups));
+          '
+          : > summary.md
           node -e '
             const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
             const bots = String(process.env.BOTS || "").split(",").filter(Boolean);
+            const groups = JSON.parse(fs.readFileSync("merged_groups.json", "utf8"));
+            const summarizeRows = (suite, bot, rows) => {
+              const n = rows.length || 1;
+              let fa = 0, reach = 0, hcU = 0, hcW = 0;
+              let bossSum = 0, bossCnt = 0, r13Sum = 0, r13Cnt = 0;
+              let lpSum = 0, mergesSum = 0, spentSum = 0, seatCnt = 0;
+              let refSum = 0, refN = 0, bossItemsSum = 0, bossItemsSeats = 0;
+              let maxSeat = 0, s600 = 0, err = 0;
+              let b2Win = 0, b2N = 0, m04Win = 0, m04N = 0;
+              for (const r of rows) {
+                err += r.errors || 0;
+                const rounds = r.rounds || [];
+                const last = rounds[rounds.length - 1];
+                const r13 = rounds.find((x) => x.round === 13);
+                const r14 = rounds.find((x) => x.round === 14);
+                if (last && last.round >= 14) {
+                  reach++;
+                  bossSum += Object.values(last.players || {}).reduce((s, p) => s + (p.layers || 0), 0);
+                  bossCnt++;
+                  for (const p of Object.values(last.players || {})) {
+                    if ((p.layers || 0) >= 600) s600++;
+                  }
+                }
+                if (r14) {
+                  for (const p of Object.values(r14.players || {})) {
+                    if (typeof p.items === "number") { bossItemsSum += p.items; bossItemsSeats++; }
+                  }
+                }
+                if (r.victory) fa++;
+                if (r.hidden) { hcU++; if (r.hiddenWin) hcW++; }
+                if (r13) {
+                  r13Sum += Object.values(r13.players || {}).reduce((s, p) => s + (p.layers || 0), 0);
+                  r13Cnt++;
+                }
+                lpSum += r.lpLeft || 0;
+                for (const p of r.players || []) {
+                  mergesSum += p.merges || 0;
+                  spentSum += p.spent || 0;
+                  seatCnt++;
+                }
+                for (const e of r.economy || []) {
+                  if (e.round >= 9 && e.round <= 13) { refSum += e.refreshes || 0; refN++; }
+                }
+                for (const rr of rounds) {
+                  for (const p of Object.values(rr.players || {})) {
+                    if ((p.layers || 0) > maxSeat) maxSeat = p.layers;
+                  }
+                }
+                if (r.bossId === "boss_2") { b2N++; if (r.victory) b2Win++; }
+                if (r.stageId === "act1autochess_m04") { m04N++; if (r.victory) m04Win++; }
+              }
+              // (fork) botbench --max-round: a truncated match has no win, boss or Hidden Core outcome
+              const cut = stoppedLabel(rows);
+              const na = (v) => (cut ? "n/a" : v);
+              return {
+                suite,
+                bot: cut ? `${bot} (${cut})` : bot,
+                n: rows.length,
+                fa: na(`${fa}/${rows.length} (${((100 * fa) / n).toFixed(1)}%)`),
+                reach: na(`${reach}/${rows.length} (${((100 * reach) / n).toFixed(1)}%)`),
+                hc: na(`${hcU}->${hcW} (${hcU ? ((100 * hcW) / hcU).toFixed(1) : "0.0"}%)`),
+                bossAvg: na(bossCnt ? Math.round(bossSum / bossCnt) : 0),
+                r13Avg: r13Cnt ? Math.round(r13Sum / r13Cnt) : "n/a",
+                lpLeft: (lpSum / n).toFixed(1),
+                merges: seatCnt ? (mergesSum / seatCnt).toFixed(2) : "0.00",
+                spent: seatCnt ? Math.round(spentSum / seatCnt) : 0,
+                refR9_13: refN ? (refSum / refN).toFixed(2) : "n/a",
+                bossItems: na(bossItemsSeats ? (bossItemsSum / bossItemsSeats).toFixed(2) : "n/a"),
+                maxSeat,
+                s600: na(s600),
+                boss_2: na(b2N ? `${b2Win}/${b2N}` : "0/0"),
+                act1_m04: na(m04N ? `${m04Win}/${m04N}` : "0/0"),
+                err,
+              };
+            };
+            function stoppedLabel(rows) {
+              const at = [...new Set(rows.filter((r) => r && r.stoppedAfter != null).map((r) => r.stoppedAfter))].sort((a, b) => a - b);
+              return at.length ? `stopped after round ${at.join(" / ")}` : "";
+            }
             const finalLayers = (m) => {
               const r15 = (m.rounds || []).find((r) => r.round === 15);
               const r14 = (m.rounds || []).find((r) => r.round === 14);
@@ -198,49 +477,72 @@ jobs:
               if (!src || !src.players) return 0;
               return Object.values(src.players).reduce((a, p) => a + (p.layers || 0), 0);
             };
-            const lines = ["", "### True Final Boss Layers (R14 / R15) & Non-HC Diagnostics", ""];
-            lines.push("| bot | matches | wins | HC unlock | HC win | true boss layers avg | R14/R15 boss rows |");
-            lines.push("|---|---|---|---|---|---|---|");
-            const byBot = new Map();
-            for (const bot of bots) {
-              const rows = JSON.parse(fs.readFileSync(`merged/${bot}.json`, "utf8"));
-              byBot.set(bot, rows);
-              const bossRows = rows.filter((m) => (m.rounds || []).some((r) => r.round >= 14));
-              const avgL = bossRows.length
-                ? Math.round(bossRows.reduce((s, m) => s + finalLayers(m), 0) / bossRows.length)
-                : 0;
-              const wins = rows.filter((m) => m.victory).length;
-              const hcU = rows.filter((m) => m.hidden).length;
-              const hcW = rows.filter((m) => m.hiddenWin).length;
-              lines.push(`| ${bot} | ${rows.length} | ${wins} | ${hcU} | ${hcW} | ${avgL} | ${bossRows.length} |`);
-            }
-            if (bots.length >= 2) {
-              const base = new Map((byBot.get(bots[0]) || []).map((m) => [`${m.config}:${m.seed}`, m]));
-              const cand = byBot.get(bots[bots.length - 1]) || [];
-              let both = 0; let dw = 0; let dhcw = 0; let dlSum = 0; let dlN = 0;
-              for (const c of cand) {
-                const b = base.get(`${c.config}:${c.seed}`);
-                if (!b) continue;
-                both++;
-                if (c.victory !== b.victory) dw += c.victory ? 1 : -1;
-                if (c.hiddenWin !== b.hiddenWin) dhcw += c.hiddenWin ? 1 : -1;
-                if ((c.rounds || []).some((r) => r.round >= 14) && (b.rounds || []).some((r) => r.round >= 14)) {
-                  dlSum += finalLayers(c) - finalLayers(b);
-                  dlN++;
-                }
+            const out = ["### All-Suite Benchmark Metrics", ""];
+            out.push("| suite | bot | n | FA | reach | HC | bossAvg | r13Avg | lpLeft | merges | spent | refR9_13 | bossItems | maxSeat | s600 | boss_2 | act1_m04 | err |");
+            out.push("|---|---|---:|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|");
+            for (const grp of groups) {
+              for (let i = 0; i < bots.length; i++) {
+                const rows = JSON.parse(fs.readFileSync(grp.paths[i], "utf8"));
+                const s = summarizeRows(grp.suite, bots[i], rows);
+                out.push(`| ${s.suite} | ${s.bot} | ${s.n} | ${s.fa} | ${s.reach} | ${s.hc} | ${s.bossAvg} | ${s.r13Avg} | ${s.lpLeft} | ${s.merges} | ${s.spent} | ${s.refR9_13} | ${s.bossItems} | ${s.maxSeat} | ${s.s600} | ${s.boss_2} | ${s.act1_m04} | ${s.err} |`);
               }
-              const avgDelta = dlN ? Math.round(dlSum / dlN) : 0;
-              lines.push("", `Paired delta (${bots[bots.length - 1]} minus ${bots[0]}, n=${both}): wins ${dw >= 0 ? "+" : ""}${dw}, HC wins ${dhcw >= 0 ? "+" : ""}${dhcw}, true boss layers ${avgDelta >= 0 ? "+" : ""}${avgDelta}`);
             }
-            const focus = byBot.get("prts") || byBot.get(bots[bots.length - 1]) || [];
-            const misses = focus.filter((m) => !m.hiddenWin);
-            lines.push("", `#### Non-HC-Win Seeds (${misses.length}/${focus.length})`, "");
-            for (const m of misses.slice(0, 32)) {
-              const fl = finalLayers(m);
-              lines.push(`- seed ${m.seed} (${m.stageId}/${m.bossId}): victory=${!!m.victory} rounds=${m.roundsPassed} hidden=${!!m.hidden} hiddenWin=${!!m.hiddenWin} layers=${fl} lp=${m.lpLeft ?? 0}`);
+            for (const grp of groups) {
+              out.push("", `## Suite: ${grp.suite}`, "");
+              const cmpOut = execFileSync("node", ["tools/botbench.mjs", "--compare", ...grp.paths], { encoding: "utf8" });
+              out.push(cmpOut.trimEnd());
+              const grpCut = stoppedLabel(grp.paths.flatMap((p) => JSON.parse(fs.readFileSync(p, "utf8"))));
+              if (grpCut) {
+                // a truncated run has no Final Assault, Hidden Core or final layers to compare
+                out.push("", `### True Final Boss Layers (R14 / R15) & Non-HC Diagnostics: n/a (${grpCut})`);
+                continue;
+              }
+              out.push("", "### True Final Boss Layers (R14 / R15) & Non-HC Diagnostics", "");
+              out.push("| bot | matches | wins | HC unlock | HC win | true boss layers avg | R14/R15 boss rows |");
+              out.push("|---|---|---|---|---|---|---|");
+              const byBot = new Map();
+              for (let i = 0; i < bots.length; i++) {
+                const bot = bots[i];
+                const rows = JSON.parse(fs.readFileSync(grp.paths[i], "utf8"));
+                byBot.set(bot, rows);
+                const bossRows = rows.filter((m) => (m.rounds || []).some((r) => r.round >= 14));
+                const avgL = bossRows.length
+                  ? Math.round(bossRows.reduce((s, m) => s + finalLayers(m), 0) / bossRows.length)
+                  : 0;
+                const wins = rows.filter((m) => m.victory).length;
+                const hcU = rows.filter((m) => m.hidden).length;
+                const hcW = rows.filter((m) => m.hiddenWin).length;
+                out.push(`| ${bot} | ${rows.length} | ${wins} | ${hcU} | ${hcW} | ${avgL} | ${bossRows.length} |`);
+              }
+              if (bots.length >= 2) {
+                const base = new Map((byBot.get(bots[0]) || []).map((m) => [`${m.config}:${m.seed}`, m]));
+                const cand = byBot.get(bots[bots.length - 1]) || [];
+                let both = 0; let dw = 0; let dhcw = 0; let dlSum = 0; let dlN = 0;
+                for (const c of cand) {
+                  const b = base.get(`${c.config}:${c.seed}`);
+                  if (!b) continue;
+                  both++;
+                  if (c.victory !== b.victory) dw += c.victory ? 1 : -1;
+                  if (c.hiddenWin !== b.hiddenWin) dhcw += c.hiddenWin ? 1 : -1;
+                  if ((c.rounds || []).some((r) => r.round >= 14) && (b.rounds || []).some((r) => r.round >= 14)) {
+                    dlSum += finalLayers(c) - finalLayers(b);
+                    dlN++;
+                  }
+                }
+                const avgDelta = dlN ? Math.round(dlSum / dlN) : 0;
+                out.push("", `Paired delta (${bots[bots.length - 1]} minus ${bots[0]}, n=${both}): wins ${dw >= 0 ? "+" : ""}${dw}, HC wins ${dhcw >= 0 ? "+" : ""}${dhcw}, true boss layers ${avgDelta >= 0 ? "+" : ""}${avgDelta}`);
+              }
+              const focus = byBot.get("prts") || byBot.get(bots[bots.length - 1]) || [];
+              const misses = focus.filter((m) => !m.hiddenWin);
+              out.push("", `#### Non-HC-Win Seeds (${misses.length}/${focus.length})`, "");
+              for (const m of misses.slice(0, 32)) {
+                const fl = finalLayers(m);
+                out.push(`- seed ${m.seed} (${m.stageId}/${m.bossId}): victory=${!!m.victory} rounds=${m.roundsPassed} hidden=${!!m.hidden} hiddenWin=${!!m.hiddenWin} layers=${fl} lp=${m.lpLeft ?? 0}`);
+              }
             }
-            fs.appendFileSync("summary.md", lines.join("\n") + "\n");
+            fs.writeFileSync("summary.md", out.join("\n") + "\n");
           '
+          node tools/botbench-earlymid.mjs merged_groups.json "$BOTS" >> summary.md
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
           cat summary.md
 
@@ -249,6 +551,186 @@ jobs:
         with:
           name: botbench-summary-${{ github.run_number }}
           path: |
-            merged/*.json
+            merged
             summary.md
+          retention-days: 7
+
+  # (fork) job: unit-profiles — the PRTS operator profile table (tools/prts-unit-profiles.mjs), two passes. Pass 1:
+  # 8 runners × 4 processes (one per core) = 32 shards of the generator's stable item order, merged into the pass-1
+  # table (what needs no measured context). Pass 2: the same 32 shards measured with each band's context from the
+  # pass-1 table (the standard pair, the heal blocker, the suppliers), merged into the final table. The pass-1 files
+  # live one day only, to hand over between jobs; the one result is the `unit-profiles` artifact (table + summary: input
+  # hash, rows, CPU seconds). Nothing is committed.
+  unit-profiles:
+    name: unit profiles pass 1 r${{ matrix.runner }}
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (npm ci → postinstall copies public/vendor)
+        run: npm ci --no-audit --no-fund
+
+      - name: Run 4 pass-1 shards (one per core)
+        env:
+          RUNNER: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          mkdir -p unit-out
+          pids=()
+          for k in 0 1 2 3; do
+            s=$((RUNNER * 4 + k))
+            node tools/prts-unit-profiles.mjs --pass 1 --shard "$s/32" --max-seconds 2400 --out "unit-out/p1-$s.json" > "unit-out/p1-$s.log" 2>&1 &
+            pids+=($!)
+          done
+          status=0
+          for p in "${pids[@]}"; do wait "$p" || status=1; done
+          cat unit-out/*.log
+          exit $status
+
+      - name: Upload pass-1 shards
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-p1-shard-${{ matrix.runner }}
+          path: unit-out/p1-*.json
+          retention-days: 1
+
+  unit-profiles-pass1-merge:
+    name: unit profiles pass 1 merge
+    needs: [unit-profiles]
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download pass-1 shards
+        uses: actions/download-artifact@v7
+        with:
+          pattern: unit-p1-shard-*
+          path: unit-p1
+          merge-multiple: true
+
+      - name: Merge pass 1 (fails on a missing or foreign shard)
+        run: |
+          set -euo pipefail
+          mkdir -p unit-pass1
+          node tools/prts-unit-profiles.mjs --merge unit-p1/p1-*.json --out unit-pass1/pass1.json --summary unit-pass1/summary.json
+          cat unit-pass1/summary.json
+
+      - name: Upload the pass-1 table
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-pass1
+          path: unit-pass1/pass1.json
+          retention-days: 1
+
+  unit-profiles-pass2:
+    name: unit profiles pass 2 r${{ matrix.runner }}
+    needs: [unit-profiles-pass1-merge]
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (npm ci → postinstall copies public/vendor)
+        run: npm ci --no-audit --no-fund
+
+      - name: Download the pass-1 table
+        uses: actions/download-artifact@v7
+        with:
+          name: unit-pass1
+          path: unit-pass1
+
+      - name: Run 4 pass-2 shards (one per core)
+        env:
+          RUNNER: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          mkdir -p unit-out
+          pids=()
+          for k in 0 1 2 3; do
+            s=$((RUNNER * 4 + k))
+            node tools/prts-unit-profiles.mjs --pass 2 --context unit-pass1/pass1.json --shard "$s/32" --max-seconds 2400 --out "unit-out/shard-$s.json" > "unit-out/shard-$s.log" 2>&1 &
+            pids+=($!)
+          done
+          status=0
+          for p in "${pids[@]}"; do wait "$p" || status=1; done
+          cat unit-out/*.log
+          exit $status
+
+      - name: Upload pass-2 shards
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-shard-${{ matrix.runner }}
+          path: unit-out/shard-*.json
+          retention-days: 1
+
+  unit-profiles-merge:
+    name: unit profiles merge
+    needs: [unit-profiles-pass2]
+    if: inputs.job == 'unit-profiles'
+    runs-on: ubuntu-latest
+    # the merge takes seconds; the stability check measures 4 bands × 15 operators with the second pair
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download shards
+        uses: actions/download-artifact@v7
+        with:
+          pattern: unit-shard-*
+          path: unit-shards
+          merge-multiple: true
+
+      - name: Merge (fails on a missing or foreign shard)
+        run: |
+          set -euo pipefail
+          mkdir -p unit-profiles
+          node tools/prts-unit-profiles.mjs --merge unit-shards/shard-*.json --out unit-profiles/prts-unit-profiles.json --summary unit-profiles/summary.json
+          gzip -k -9 unit-profiles/prts-unit-profiles.json
+          echo "gzip bytes: $(wc -c < unit-profiles/prts-unit-profiles.json.gz)" | tee -a unit-profiles/summary.txt
+          cat unit-profiles/summary.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install for the stability check (npm ci)
+        run: npm ci --no-audit --no-fund
+
+      - name: Stability check (top 15 holders per band under the second plain pair)
+        run: |
+          set -euo pipefail
+          node tools/prts-unit-profiles.mjs --stability unit-profiles/prts-unit-profiles.json --out unit-profiles/stability.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload table
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-profiles
+          path: unit-profiles
           retention-days: 7

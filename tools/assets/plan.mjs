@@ -45,6 +45,9 @@ const VOICE_ID_LANG = 'CN';
  */
 export const VOICE_JP_LANG = 'jp';
 
+/** Operators whose `soundFxVoiceLang` singing variants are planned per dub (CN / JP / EN / KR). */
+const SOUND_FX_VOICE_LANG_UNITS = new Set(['char_1012_skadi2']);
+
 /** Operators whose notes (sim notes.js) carry sounds of their own (the per-note banks of the projectile prefabs). */
 const NOTE_SFX_CHARS = new Set(['char_4182_oblvns']);
 /**
@@ -168,6 +171,19 @@ const FX_SOUND_BANKS = Object.freeze({
     'revive|': 'battle.ON_CUSTOM_TRIGGER.reborn_finish',
     'meltdown|': 'battle.ON_CUSTOM_TRIGGER.fire_ep_break',
   }),
+  // (fork) 圣聆初雪 (chess_char_6_02-sbell2.js): S1 铃音吹雪 is an instant skill with no 'atk' event, so its
+  // ON_ABILITY_ON blast and ON_ABILITY_HIT ring on 'frostNova'; T1 snow refresh ('snow'), snow-step Arts hit
+  // ('tick|sbell2:snow'), S2 1 s snow DoT ('tick|sbell2:s2'), and T2 death-save revive ('blessing')
+  // [src: official .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON/HIT.skchr_sbell2_1,
+  // battle.ON_CUSTOM_TRIGGER.sbell2_snow_refresh_audio / sbell2_snow_tile_enter_damage_audio /
+  // sbell2_skill2_dot_audio / sbell2_talent_heal_audio].
+  char_1046_sbell2: Object.freeze({
+    'frostNova|#0': Object.freeze(['battle.ON_ABILITY_ON.skchr_sbell2_1', 'battle.ON_ABILITY_HIT.skchr_sbell2_1']),
+    'snow|': 'battle.ON_CUSTOM_TRIGGER.sbell2_snow_refresh_audio',
+    'tick|sbell2:snow': 'battle.ON_CUSTOM_TRIGGER.sbell2_snow_tile_enter_damage_audio',
+    'tick|sbell2:s2': 'battle.ON_CUSTOM_TRIGGER.sbell2_skill2_dot_audio',
+    'blessing|': 'battle.ON_CUSTOM_TRIGGER.sbell2_talent_heal_audio',
+  }),
   // (fork) 予愿安洁莉娜 (op-aglna2.js): S2's glide ('dash' aglna2:glide) is projectile_chr_aglna2_s2_fly's BORN, the 浮空 /
   // 缚地 it gives ('aglna2Bind') the start of buff aglna2_s_2[enemy][levitate] / [ground_bound]; each S3 flight
   // ('aglna2Fly') is projectile_chr_aglna2_s3_fly's BORN, the return home ('aglna2Restore') her restart clip's play
@@ -182,6 +198,17 @@ const FX_SOUND_BANKS = Object.freeze({
     'aglna2Landing|#0': 'battle.ON_ABILITY_START.char_1015_aglna2.attack.6',
     'aglna2Landing|#1': 'battle.ON_ABILITY_START.char_1015_aglna2.attack.7',
     'aglna2Landing|#2': 'battle.ON_ABILITY_START.char_1015_aglna2.attack.9',
+  }),
+  // (fork) 归溟幽灵鲨 (chess_char_5_13-ghost2.js / professions.js installDollkeeper): switching to <替身> ('substitute')
+  // starts ghost2_switch2stand (p_skill_sharpstandborn, AllLowpass_Reverb 5.0 s snapshot hook) and ghost2_standin[switch]
+  // (p_skill_sharpstandspell); returning to <本体> ('swap') starts ghost2_switch2normal (p_skill_sharpborn)
+  // [src: official .cache/gamedata/excel/audio_data.json soundFXBanks & snapshotBanks].
+  char_1023_ghost2: Object.freeze({
+    'substitute|': Object.freeze([
+      'battle.ON_BUFF_START.ghost2_switch2stand',
+      'battle.ON_BUFF_SHOW_EFFECT.ghost2_standin[switch]',
+    ]),
+    'swap|': 'battle.ON_BUFF_START.ghost2_switch2normal',
   }),
 });
 
@@ -480,6 +507,7 @@ const SKILL_MODE_BANKS = Object.freeze({
  */
 const SKILL_STRIKE_BANKS = Object.freeze({
   char_4116_blkkgt: Object.freeze({ 0: 'battle.ON_ABILITY_ON.skchr_blkkgt_1' }),
+  char_1046_sbell2: Object.freeze({ 1: 'battle.ON_ABILITY_ON.char_1046_sbell2.attack.1' }),
 });
 /**
  * (fork) Sounds at a skill's start beside its ON_SKILL_START sting (`skillOn`, by index; `hold`: cut when the skill
@@ -514,8 +542,9 @@ const SKILL_OFF_BANKS = Object.freeze({
   // [src: .cache/gamedata/excel/audio_data.json soundFXBanks battle.ON_ABILITY_ON.skchr_blkkgt_3.2
   // (p_atk_blkswrdphycsl_s), battle.ON_ABILITY_ON.char_4116_blkkgt.attack.0; battle/prefabs/[uc]skills.ab
   // skchr_blkkgt_3 EndAttack]. Before, both rang at the strike and the reappearing clang was lost (the user's ear on
-  // the reference footage, 2026-12-13).
+  // the reference footage, 2026-12-13; re-verified 2026-12-14).
   char_4116_blkkgt: Object.freeze({ 2: 'battle.ON_ABILITY_ON.skchr_blkkgt_3.2' }),
+  char_1046_sbell2: Object.freeze({ 1: 'battle.ON_SKILL_SPECIAL_POINT.skchr_sbell2_2' }),
 });
 /**
  * (fork, 2026-12-12) Official sounds that ring when one of an operator's effects starts (OfficialFx.onSpawn →
@@ -827,11 +856,10 @@ function unitSounds(audio, sfx, poolRef, leafOf = soundLeaf) {
     roles[r] = leafOf(sfx[r]);
     const m = typeof audio.mixOf === 'function' ? audio.mixOf(sfx[r]) : null;
     if (m) (mix || (mix = {}))[r] = m;
-    if (r === 'attack' || r === 'hit') {
-      const id = poolRef(sfx[r]);
-      if (id) pools[r] = id;
-    } else {
-      // (fork) die / born have no pool reference: their bank's mixer group on its own (attack / hit: in the pool)
+    const id = poolRef(sfx[r]);
+    if (id) pools[r] = id;
+    if (r === 'die' || r === 'born') {
+      // Retain standalone mixer group alongside the pool ref for unpooled fallbacks and prep deployCue.
       const g = audio.groupOf?.(sfx[r]);
       if (g) groups[r] = g;
     }
@@ -1304,7 +1332,24 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
       born: audio.bank(`battle.ON_PROJECTILE_BORN.projectile_chr_${short}`), hit: audio.bank(`battle.ON_PROJECTILE_HIT.projectile_chr_${short}`) } });
     for (const [r, name] of Object.entries(UNIT_SOUND_BANKS[id] || {})) { const p = audio.bank(name); if (p.length) sfx[r] = p; }
     const { roles: u, mix } = unitSounds(audio, sfx, poolRef, soundLeaf);
+    const voiceLangEntries = (bankName) => {
+      if (!SOUND_FX_VOICE_LANG_UNITS.has(id) || typeof audio.voiceLangOf !== 'function') return null;
+      const byLang = audio.voiceLangOf(bankName, id);
+      if (!byLang) return null;
+      const out = {};
+      for (const lang of Object.keys(byLang).sort()) {
+        const paths = byLang[lang];
+        if (!Array.isArray(paths) || !paths.length) continue;
+        const url = soundLeaf(paths);
+        const pool = poolRef(paths);
+        if (url) out[lang] = pool ? { url, pool } : { url };
+      }
+      return Object.keys(out).length ? out : null;
+    };
+    const bornLangs = voiceLangEntries(`battle.ON_UNIT_BORN.${id}`);
+    if (bornLangs) u.bornLangs = bornLangs;
     const skillSfx = {};
+    const skillLangs = {};
     // Per-skill ATTACK / IMPACT sound (audio.mjs assignSkillModeSfx): a skill mode has its own swing and its own hit
     // sound, and neither may play as the unit's normal attack / impact (银灰, 纯烬艾雅法拉). An operator whose every
     // attack belongs to a skill mode has no normal bank at all (司霆惊蛰 — 解放者, she only attacks while a skill runs).
@@ -1341,6 +1386,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     const attackMix = {}, hitMix = {};
     const attackPools = {}, hitPools = {};
     const skillGroups = {};
+    const skillPools = {};
     // (fork) files a per-operator table below already plays: the general skill banks never take them twice
     const tableFiles = new Set();
     for (const t of [FX_SOUND_BANKS[id], SKILL_ON_BANKS[id], SKILL_OFF_BANKS[id], SKILL_MODE_BANKS[id], UNIT_SOUND_BANKS[id]]) {
@@ -1373,7 +1419,11 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
         skillSfx[String(i)] = soundLeaf(ss);
         const g = audio.groupOf?.(ss);
         if (g) skillGroups[String(i)] = g;
+        const pool = poolRef(ss);
+        if (pool) skillPools[String(i)] = pool;
       }
+      const sLangs = s.skillId ? voiceLangEntries(`battle.ON_SKILL_START.${s.skillId}`) : null;
+      if (sLangs) skillLangs[String(i)] = sLangs;
       const ak = assigned.attacks[String(i)];
       if (ak) {
         attacks[String(i)] = soundLeaf(ak);
@@ -1399,6 +1449,9 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     // (fork) each skill sound's mixer group (public/js/audioMixer.js): `skill`'s in groups.skill, by index like `skills`
     if (primarySkill && skillGroups[String(idx[0])]) u.groups = { ...(u.groups || {}), skill: skillGroups[String(idx[0])] };
     if (u.skills && Object.keys(skillGroups).length) u.skillGroups = skillGroups;
+    if (primarySkill && skillPools[String(idx[0])]) u.pools = { ...(u.pools || {}), skill: skillPools[String(idx[0])] };
+    if (u.skills && Object.keys(skillPools).length) u.skillPools = skillPools;
+    if (Object.keys(skillLangs).length) u.skillLangs = skillLangs;
     if (Object.keys(attacks).length) u.attacks = attacks;
     // (fork) several banks of one moment (FX_SOUND_BANKS, SKILL_MODE_BANKS attackAlso): [{ url, pool?, after? }] of those
     // that exist, each on its bank's pool
@@ -1491,6 +1544,7 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
           const one = { url: soundLeaf(paths, 'sfx', 1) };
           const p = poolRef(paths);
           if (p) one.pool = p;
+          if (e.after > 0) one.after = e.after;
           if (e.hold) one.hold = true;
           if (e.loop) one.loop = true;
           list.push(one);
@@ -1557,7 +1611,26 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
         }
         stings[i] = e;
       }
-      if (Object.keys(stings).length) u.stings = stings;
+      if (Object.keys(stings).length) {
+        u.stings = stings;
+        // (fork, 2026-12-14) Stings own those skill slots completely (official maxSoundAllowed / weighted draw via
+        // _playBank): drop any colliding generic `skills` / `skill` entry so S1 never plays d1 + sting simultaneously.
+        for (const k of Object.keys(stings)) {
+          if (u.skills) delete u.skills[k];
+          if (u.skillGroups) delete u.skillGroups[k];
+          if (u.skillPools) delete u.skillPools[k];
+          if (k === String(idx[0])) {
+            delete u.skill;
+            if (u.groups) delete u.groups.skill;
+            if (u.pools) delete u.pools.skill;
+          }
+        }
+        if (u.skills && !Object.keys(u.skills).length) delete u.skills;
+        if (u.skillGroups && !Object.keys(u.skillGroups).length) delete u.skillGroups;
+        if (u.skillPools && !Object.keys(u.skillPools).length) delete u.skillPools;
+        if (u.groups && !Object.keys(u.groups).length) delete u.groups;
+        if (u.pools && !Object.keys(u.pools).length) delete u.pools;
+      }
     }
     if (Object.keys(u).length) unitsSfx[id] = u;
   };

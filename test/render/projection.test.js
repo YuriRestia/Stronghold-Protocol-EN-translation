@@ -6,7 +6,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Camera, fitCamera, presetCamera, lerpCamera, pickTile, tileQuad, normRect, CAMERA_PRESETS, easeInOutCubic,
+  Camera, AUDIO_LISTENER_FORWARD, fitCamera, presetCamera, lerpCamera, pickTile, tileQuad, normRect, CAMERA_PRESETS, easeInOutCubic,
   OFFICIAL, OFFICIAL_PARAMS, officialCamera, parseCameraParam, threeCameraParams, syncThreeCamera, clearHud,
 } from '../../public/js/render/projection.js';
 import * as THREE from 'three';
@@ -427,5 +427,25 @@ describe('three.js PerspectiveCamera equivalence (the 3D board layer)', () => {
     const pos = cam.position();
     assert.deepEqual(p.position.map((x) => Math.round(x * 1e9) / 1e9), [pos.x, pos.y, pos.z].map((x) => Math.round(x * 1e9) / 1e9));
     assert.ok(p.near > 0 && p.far > p.near);
+  });
+
+  test('Camera.audioPan computes elevated 3D listener azimuth with +4 forward offset', () => {
+    assert.equal(AUDIO_LISTENER_FORWARD, 4);
+    const cam = presetCamera('normal', { width: 1920, height: 1080 });
+    const pos = cam.position();
+    const tiltRad = cam.tilt * Math.PI / 180;
+    const lx = pos.x;
+    const ly = pos.y + 4 * Math.sin(tiltRad);
+    const lz = pos.z - 4 * Math.cos(tiltRad);
+    assert.ok(Math.abs(cam.audioPan(pos.x, 10, 0)) < 1e-9, 'center column pans to 0');
+    const leftEdge = cam.audioPan(0, 10, 0);
+    const rightEdge = cam.audioPan(10, 10, 0);
+    const expectedLeft = (0 - lx) / Math.hypot(0 - lx, 10 - ly, -lz);
+    const expectedRight = (10 - lx) / Math.hypot(10 - lx, 10 - ly, -lz);
+    assert.ok(near(leftEdge, expectedLeft, 1e-9));
+    assert.ok(near(rightEdge, expectedRight, 1e-9));
+    assert.ok(leftEdge < 0 && leftEdge > -0.85, `left edge azimuth stays naturally bounded: ${leftEdge}`);
+    assert.ok(rightEdge > 0 && rightEdge < 0.85, `right edge azimuth stays naturally bounded: ${rightEdge}`);
+    assert.equal(cam.audioPan(NaN, 10, 0), 0);
   });
 });

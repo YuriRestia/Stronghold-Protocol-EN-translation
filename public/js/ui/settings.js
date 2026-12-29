@@ -138,6 +138,8 @@ function Toggle({ label, micro, value, onChange }) {
 const DEPLOY_FOLD = [[false, N_('关闭')], ['partial', N_('适度缩小')], [true, N_('完全收起')]];
 /** Display order only: 低 / 中 / 高, the same direction as 官方特效 关 / 精简 / 完整. Stored values stay high | medium | low. */
 const QUALITY = [['low', N_('低')], ['medium', N_('中')], ['high', N_('高')]];
+/** Frame-rate cap options (`fpsCap`): `0` = uncapped. */
+const FPS_CAPS_UI = [[30, '30'], [60, '60'], [120, '120'], [0, N_('不限')]];
 /**
  * 官方特效 (0.3.0, render/vfx): the official battle effects the server's owner extracted from their own client (the
  * server serves them: every player of that server sees the owner's extraction) — normal attacks, projectiles, hits,
@@ -616,6 +618,13 @@ export function SettingsModal({ open, onClose }) {
         <div class="set-seg" role="radiogroup">
           ${QUALITY.map(([id, label]) => html`<button key=${id} type="button" role="radio" aria-checked=${s.quality === id ? 'true' : 'false'}
             class=${s.quality === id ? 'is-on' : ''} onClick=${() => updateSettings({ quality: id })}>${t(label)}</button>`)}
+        </div>
+      </div>
+      <div class="set-row">
+        <span class="set-row__label">${t('帧率上限')}<${MicroLabel}>FRAME RATE<//></span>
+        <div class="set-seg" role="radiogroup" aria-label=${t('帧率上限')} data-testid="fps-cap">
+          ${FPS_CAPS_UI.map(([id, label]) => html`<button key=${id} type="button" role="radio" aria-checked=${s.fpsCap === id ? 'true' : 'false'}
+            class=${s.fpsCap === id ? 'is-on' : ''} onClick=${() => updateSettings({ fpsCap: id })}>${t(label)}</button>`)}
         </div>
       </div>
       ${fxOk ? html`<div class="set-row" data-testid="official-fx">

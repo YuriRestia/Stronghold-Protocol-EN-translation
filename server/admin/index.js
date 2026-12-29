@@ -43,12 +43,16 @@
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { sendError, sendJson } from '../http/common.js';
 import { serveFile, CompressCache } from '../http/files.js';
 import { streamZip, ZIP_MAX_ENTRIES } from './zip.js';
 import { clientAddress, isLocalIp, normalizeIp } from '../net.js';
 import { adminTokensFrom, whoIs, createAdminState, SESSION_TTL_MS } from './auth.js';
 import { ADMIN_URL, ADMIN_API, isAdminPath } from './paths.js';
+
+const gunzipAsync = promisify(zlib.gunzip);
 
 export { ADMIN_URL, ADMIN_API, isAdminPath };
 const COOKIE = 'sp_admin';
@@ -67,8 +71,41 @@ export function adminMode(env = process.env) {
 }
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const RECORD_FILE_RE = /^[0-9a-f]{12}\.json\.gz$/;
+const RECORDS_LIST_MAX = 100;
+const RECORDS_PEEK_MAX_BYTES = 4 * 1024 * 1024;
+const RECORD_GET_MAX_BYTES = 32 * 1024 * 1024;
 /** Strip ASCII control characters (including CR/LF) from untrusted text before writing it to the audit log. */
 const safeLogText = (s, max = 40) => [...String(s).slice(0, max)].map((c) => (c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f ? '?' : c)).join('');
+
+function queryParam(query, key) {
+  const m = new RegExp(`(?:^|&)${key}=([^&]*)`).exec(query || '');
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]).trim(); } catch { return ''; }
+}
+
+function dayFilterFromQuery(query) {
+  const raw = queryParam(query, 'day');
+  if (raw == null || raw === '' || raw === 'all') return 'all';
+  return DAY_RE.test(raw) ? [raw] : null;
+}
+
+function limitFromQuery(query, def = 50) {
+  const raw = queryParam(query, 'limit');
+  if (raw == null || raw === '') return def;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(1, Math.min(RECORDS_LIST_MAX, Math.trunc(n))) : def;
+}
+
+function singleRecordPath(query) {
+  const raw = queryParam(query, 'path');
+  if (!raw) return null;
+  const parts = raw.replace(/\\/g, '/').split('/');
+  if (parts.length !== 2) return null;
+  const [day, name] = parts;
+  if (!DAY_RE.test(day) || !RECORD_FILE_RE.test(name)) return null;
+  return { day, name, relPath: `${day}/${name}` };
+}
 
 /** A request's day list from `?days=...`: `'all'` when omitted or `'all'`, up to 400 YYYY-MM-DD strings, or `null` when
  * explicitly empty or malformed (never silently fall back to `'all'` on `?days=` — an empty client selection must not
@@ -220,6 +257,69 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
     sendJson(req, res, 200, { on: !!records, days: records ? await records.statsByDay() : [] });
   }
 
+  /** List up to `RECORDS_LIST_MAX` newest stored match records, optionally peeking compressed headers. */
+  async function listRecords(req, res, query) {
+    const records = lobby.records;
+    if (!records) { sendJson(req, res, 200, { ok: true, on: false, records: [] }); return; }
+    const days = dayFilterFromQuery(query);
+    if (!days) { sendJson(req, res, 400, { error: 'invalid day parameter' }); return; }
+    const limit = limitFromQuery(query, 50);
+    const peek = queryParam(query, 'peek') === '1';
+    const entries = await records.filesForDays(days);
+    entries.sort((a, b) => (b.day !== a.day ? (b.day < a.day ? -1 : 1) : b.ageMs - a.ageMs));
+    const sliced = entries.slice(0, limit);
+    const out = [];
+    for (const e of sliced) {
+      const name = path.basename(e.file);
+      const row = { relPath: `${e.day}/${name}`, day: e.day, name, bytes: e.bytes };
+      if (peek && e.bytes <= RECORDS_PEEK_MAX_BYTES) {
+        try {
+          const gz = await fsp.readFile(e.file);
+          const parsed = JSON.parse((await gunzipAsync(gz)).toString('utf8'));
+          row.mode = parsed?.mode ?? null;
+          row.difficulty = parsed?.difficulty ?? null;
+          row.seed = Number.isFinite(parsed?.seed) ? parsed.seed : null;
+          row.rounds = Array.isArray(parsed?.battles)
+            ? new Set(parsed.battles.map((b) => b?.r).filter((r) => Number.isInteger(r))).size
+            : 0;
+          row.seats = Array.isArray(parsed?.seats) ? parsed.seats.length : 0;
+        } catch { /* ignore unreadable/corrupt peek */ }
+      }
+      out.push(row);
+    }
+    sendJson(req, res, 200, { ok: true, on: true, records: out });
+  }
+
+  /** Stream a single `.json.gz` match record inside a validated `YYYY-MM-DD/12hex.json.gz` path. */
+  async function getRecord(req, res, query, session) {
+    const records = lobby.records;
+    if (!records) { sendJson(req, res, 404, { error: 'SP_RECORDS is not set' }); return; }
+    const target = singleRecordPath(query);
+    if (!target) { sendJson(req, res, 400, { error: 'invalid record path' }); return; }
+    const entries = await records.filesForDays([target.day]);
+    const match = entries.find((e) => path.basename(e.file) === target.name);
+    if (!match) { sendJson(req, res, 404, { error: 'record not found' }); return; }
+    let buf;
+    try {
+      buf = await fsp.readFile(match.file);
+    } catch {
+      sendJson(req, res, 404, { error: 'record not found' });
+      return;
+    }
+    if (buf.length > RECORD_GET_MAX_BYTES) {
+      sendJson(req, res, 413, { error: 'record exceeds single-fetch size limit' });
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/gzip',
+      'Cache-Control': 'no-store',
+      'Content-Length': buf.length,
+    });
+    if (req.method === 'HEAD') { res.end(); return; }
+    res.end(buf);
+    log.info?.(`[admin] ${session.name}: fetched record ${target.relPath}`);
+  }
+
   async function download(req, res, query, session) {
     const records = lobby.records;
     if (!records) { sendJson(req, res, 404, { error: 'SP_RECORDS is not set — there is nothing to download' }); return; }
@@ -307,6 +407,8 @@ export function createAdmin({ lobby, log = noopLog, trustProxy = 'auto', publicD
         sendJson(req, res, 200, { name: s.name }); return;
       }
       if (route === 'stats' && (req.method === 'GET' || req.method === 'HEAD')) { await stats(req, res); return; }
+      if (route === 'records' && (req.method === 'GET' || req.method === 'HEAD')) { await listRecords(req, res, query); return; }
+      if (route === 'record' && (req.method === 'GET' || req.method === 'HEAD')) { await getRecord(req, res, query, s); return; }
       if (route === 'download' && (req.method === 'GET' || req.method === 'HEAD')) { await download(req, res, query, s); return; }
       if (route === 'delete' && req.method === 'POST') {
         if (!isSameOrigin(req, trustProxy) || !isJsonContentType(req)) { sendError(req, res, 403, 'Refused: cross-site request'); return; }

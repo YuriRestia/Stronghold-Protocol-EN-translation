@@ -1,0 +1,26 @@
+{
+  "id": "siracusa-marvel",
+  "gifts": [
+    {
+      "round": 8,
+      "layers": "miraShip",
+      "count": 200
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_19_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_4_26_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_5_20_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_5_10_a"
+    }
+  ]
+}

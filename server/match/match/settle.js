@@ -14,6 +14,16 @@ import { finishRecord } from '../records.js';
 import { settleChatWallet } from '../chatWallet.js';
 import { finishAwards, noteSettle } from '../autoAward.js';
 
+/**
+ * A battle's coins to the next round start, one part per source (`[reason, n]`): the reasons only label them for the
+ * match record's detail mode (records.js), the pending Funds are the parts' sum as before.
+ */
+export function creditCoins(ps, parts) {
+  for (const [reason, n] of parts) {
+    if (n !== 0) ps.addPendingFunds(n, { reason });
+  }
+}
+
 export class MatchSettle {
   settle(plan, uniteResult) {
     this._cancelUniteWatchdog(); // (fork) match/unitePhase.js
@@ -56,7 +66,8 @@ export class MatchSettle {
       ps.stats.healing += Number(r.healingDone) || 0;
       if (r.perfect !== false && counted === 0) ps.stats.perfectRounds++;
       // bounty coins (own battle + unite kills) are credited to the next prep
-      let coins = Math.max(0, Math.trunc(Number(r.coins) || 0));
+      const ownCoins = Math.max(0, Math.trunc(Number(r.coins) || 0));
+      let coins = ownCoins;
       const up = uniteResult && uniteResult.perPlayer && uniteResult.perPlayer[ps.playerId];
       if (up) {
         coins += Math.max(0, Math.trunc(Number(up.coins) || 0));
@@ -65,9 +76,13 @@ export class MatchSettle {
       }
       ps.creditedKills += creditedKillsOf(r) + creditedKillsOf(up);
       settleChatWallet(ps, this.round);
+      const battleCoins = coins;
       // perfect-payout bounties (战术特训): own phase perfect
       for (const b of ps.bounties) if (b.card.payout === 'perfect' && counted === 0 && r.perfect !== false) coins += b.card.coin;
-      if (coins > 0) { ps.pendingFunds += coins; ps.stats.fundsGained += coins; }
+      if (coins > 0) {
+        creditCoins(ps, [['battle', ownCoins], ['unite', battleCoins - ownCoins], ['bounty:perfect', coins - battleCoins]]);
+        ps.stats.fundsGained += coins;
+      }
       for (const b of ps.bounties) b.roundsLeft--;
       ps.bounties = ps.bounties.filter((b) => b.roundsLeft > 0);
       // IN_BATTLE layer gains (normal battles only), at most the room left under BOND_LAYER_CAP (999, as the battle's

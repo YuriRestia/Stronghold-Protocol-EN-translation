@@ -772,7 +772,10 @@ export const C2S = {
   'b.botLoaded': { taskId: isId },
   'b.botMoves': {
     taskId: isId, batch: (v) => v === 'plan' || v === 'final', moves: (v) => isList(v, BOT_MOVES_MAX, isPlain), memo: isPlain,
-    error: (v) => v === undefined || v === true, $optional: ['batch', 'moves', 'memo', 'error'],
+    error: (v) => v === undefined || v === true,
+    // (fork) the final batch's rehearsal mark (docs/host-browser-bots.md B14): what was simulated and chosen, for the record
+    rehearsal: isPlain,
+    $optional: ['batch', 'moves', 'memo', 'error', 'rehearsal'],
   },
   'b.botHidden': { hidden: isBool },
   // State-delta transport (shared/stateDelta.js): the client asks for one full frame after it missed one. The server

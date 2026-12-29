@@ -49,6 +49,9 @@ export class MatchRehearsal {
     // a seated browser does load a room's data and scripts (public/js/content.js), and host mode's bot Worker uses them.
     if (this.requireCs) return null;
     if (!Array.isArray(inputs) || inputs.length < 2) return null;
+    // (fork, PRTS playbook RH2) a rehearsal that keeps every candidate's outcome (a hyper's two prepared layouts) needs
+    // them all, and the host answers only an index: it stays here
+    if (Array.isArray(limits?.outcomes)) return null;
     // an AI teammate only: a human's seat under AI 托管 plays the same bot routine, but its prep is not this feature's
     // business (the server rehearses it — same candidates, same comparison)
     if (!ps.isBot) return null;
@@ -99,6 +102,8 @@ export class MatchRehearsal {
     // a gameplay-plugin room's content set does not reach a worker thread: the worker builds its Battle from the
     // official data pack, so the candidates must be built on this thread's own DataSource (same rule as delegation)
     if (this.requireCs || (this.version && this.version !== DEFAULT_VERSION)) return null;
+    // (fork, PRTS playbook RH2) the worker answers only an index: a rehearsal that keeps every outcome stays here
+    if (Array.isArray(limits?.outcomes)) return null;
     const job = createDelegatedRehearsalJob(this, ps, chosen, plans, inputs, cap, limits);
     const task = {
       id: `${this.battlePrefix}.${this.round}.${ps.seat}.${++this._rehearsalSeq}`,

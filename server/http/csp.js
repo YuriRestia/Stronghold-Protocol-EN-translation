@@ -31,7 +31,7 @@ export function withScriptNonce(csp, nonce = randomBytes(16).toString('base64'))
 
 export function siteCsp(publicDir, { gen = null, cfAnalytics = false, connectSources = [] } = {}) {
   const hashes = new Set();
-  for (const rel of ['index.html', 'studio/index.html', 'studio/console.html', 'dev/game-mock.html', 'dev/render-demo.html', 'dev/battle-perf.html', 'dev/uikit.html']) {
+  for (const rel of ['index.html', 'replay.html', 'studio/index.html', 'studio/console.html', 'dev/game-mock.html', 'dev/render-demo.html', 'dev/battle-perf.html', 'dev/uikit.html']) {
     let html;
     try { html = fs.readFileSync(path.join(publicDir, rel), 'utf8'); } catch { continue; }
     const texts = gen && rel === 'index.html' ? [html, rewriteIndexHtml(html, gen)] : [html];

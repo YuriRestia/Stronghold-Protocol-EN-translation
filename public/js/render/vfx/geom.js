@@ -315,7 +315,9 @@ export function buildParticles(ps, r, cam, fd, frameNo) {
         const sp = Math.hypot(vx, vy, vz);
         // the particle's Y size along the velocity, its X size across (header)
         const len = sy * r.lengthScale + sp * r.velocityScale;
-        const moving = sp > 1e-6;
+        // Tiny nonzero speeds (e.g. 1e-7 in Unity BurstSpread stars) must still orient stretched quads outward rather
+        // than collapsing onto cam.right [src: official sbell2_skill_03_hit_ambiencesynesthesia#8].
+        const moving = sp > 1e-12;
         const dx = moving ? vx / sp : R[0], dy = moving ? vy / sp : R[1], dz = moving ? vz / sp : R[2];
         // across: perpendicular to the direction and to the view ray
         const tx = _p[0] - cam.pos[0], ty = _p[1] - cam.pos[1], tz = _p[2] - cam.pos[2];
@@ -401,7 +403,7 @@ export function buildParticles(ps, r, cam, fd, frameNo) {
           let vx = ps.tvx[i], vy = ps.tvy[i], vz = ps.tvz[i];
           if (def.space !== 1) { mat4Dir(m, vx, vy, vz, _v); vx = _v[0]; vy = _v[1]; vz = _v[2]; }
           const l = Math.hypot(vx, vy, vz);
-          if (l > 1e-6) { zx = vx / l; zy = vy / l; zz = vz / l; } else { zx = F[0]; zy = F[1]; zz = F[2]; }
+          if (l > 1e-12) { zx = vx / l; zy = vy / l; zz = vz / l; } else { zx = F[0]; zy = F[1]; zz = F[2]; }
         } else {
           zx = _p[0] - cam.pos[0]; zy = _p[1] - cam.pos[1]; zz = _p[2] - cam.pos[2];
           const l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;

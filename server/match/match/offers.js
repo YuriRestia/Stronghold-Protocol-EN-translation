@@ -125,7 +125,7 @@ export class MatchOffers {
     const effect = card.effect;
     const reason = `offer:${w.pluginId}:${w.id}`;
     if (effect.funds !== undefined) ps.addFunds(effect.funds, { reason });
-    else if (effect.pendingFunds !== undefined) ps.pendingFunds += effect.pendingFunds;
+    else if (effect.pendingFunds !== undefined) ps.addPendingFunds(effect.pendingFunds, { reason });
     else if (effect.freeRefresh !== undefined) ps.shop.freeRefreshes += effect.freeRefresh;
     else if (effect.layers) ps.addLayers(effect.layers.bond, effect.layers.count, { reason });
     else if (effect.item && !ps.acquireItem(effect.item, { source: reason })) return false;

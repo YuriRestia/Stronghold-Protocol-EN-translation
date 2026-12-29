@@ -196,6 +196,7 @@ export class EffectDispatcher {
     } else ctx = makeCtx(this.m, ps, source, hook, ev);
     for (let i = 0; i < repeat; i++) {
       if (!this._allowScript(handler,hook)) break;
+      if (repeat > 1) investorRuns.set(ctx, i);
       try { fn.call(handler, ctx, ev); } catch (e) { this._report(key, hook, e); }
     }
   }
@@ -484,6 +485,19 @@ function grantSpeaker(gd, source) {
   return offerLabel(gd, source) || (source && source.kind === 'choice' && source.card && source.card.name) || '';
 }
 
+/** ctx → which run of a 投资人 (investShip) repeat is on (EffectDispatcher._call; 0 = the effect's own run). */
+const investorRuns = new WeakMap();
+
+/**
+ * The `reason` label of an effect's Funds (PlayerEconomy addFunds / addPendingFunds; read only by the match record's
+ * detail mode, records.js): the effect's registry key ('garrison:<effectKey>', 'band:<bandId>', 'item:<itemKey>' …),
+ * the runs a 投资人 repeat adds as the bond's, else the handler's own label.
+ */
+function effectFundsReason(ctx, source, reason) {
+  if (investorRuns.get(ctx) > 0) return 'bond:investShip';
+  return (source && source.key) || reason || 'effect';
+}
+
 /**
  * @param {import('./Match.js').Match} m
  * @param {import('./PlayerState.js').PlayerState} ps
@@ -595,8 +609,15 @@ export function makeCtx(m, ps, source, hook, ev = null, preview = null) {
     incPieceCounter: (uid, k, n = 1) => { const p = counted(uid); return p ? ps.bumpPieceRoundCount(p, k, n) : 0; },
 
     // ---- economy
-    addFunds: (n, reason = '') => ps.addFunds(finiteInt(n), { reason }),
-    addPendingFunds: (n) => { const v = finiteInt(n); if (v > 0) { ps.pendingFunds += v; ps.dirty(); } return v > 0 ? v : 0; },
+    addFunds: (n, reason = '') => ps.addFunds(finiteInt(n), { reason: effectFundsReason(ctx, source, reason) }),
+    addPendingFunds: (n, reason = '') => {
+      const v = finiteInt(n);
+      if (v > 0) {
+        ps.addPendingFunds(v, { reason: effectFundsReason(ctx, source, reason) });
+        ps.dirty();
+      }
+      return v > 0 ? v : 0;
+    },
     spendFunds: (n) => { const v = finiteInt(n); if (!ps.spend(v)) return false; ps._afterSpend(v, 'effect'); return true; },
     grantFreeRefresh: (n = 1) => { const v = finiteInt(n); if (v > 0) { ps.shop.freeRefreshes += v; ps.dirty(); } return ps.shop.freeRefreshes; },
 

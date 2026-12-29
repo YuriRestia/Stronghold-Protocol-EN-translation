@@ -242,6 +242,8 @@ export class BoardScene {
     this.scene.add(this.root, this.dynamic);
     this.stageKey = null;
     this.stage = null;
+    this.depthVersion = 0;
+    this._depthCache = null;
     this.scenePacks = new Map();   // stage id → official scene pack (setScenePack)
     this.sceneRes = new Map();     // pack key → { tex, lm, mats } GPU resources (kept across rebuilds)
     this.official = null;
@@ -401,6 +403,8 @@ export class BoardScene {
       ch.traverse?.((o) => { if (o.geometry) o.geometry.dispose(); });
     }
     this.meshes = {};
+    this._depthCache = null;
+    this.depthVersion++;
   }
 
   /** The old atlas box: kept for mounds and missing-art installs (including the procedural-box fallback). */
@@ -449,6 +453,15 @@ export class BoardScene {
     const obj = this.pack?.meshes?.platform;
     this._platformGeom = obj && obj.normal && obj.uv && this.mat.platform ? objToBoard(obj, 0.01) : null;
     return this._platformGeom;
+  }
+
+  /** Cached merged board-space opaque static geometry ({ position, index, version }) for the VFX depth pre-pass. */
+  depthGeometry() {
+    if (this._depthCache && this._depthCache.version === this.depthVersion) return this._depthCache.geom;
+    const geom = collectDepthGeometry(this.meshes);
+    const data = geom ? { ...geom, version: this.depthVersion } : null;
+    this._depthCache = { version: this.depthVersion, geom: data };
+    return data;
   }
 
   /** Built areas (inclusive tile rects): rebuilds when they change. */
@@ -664,6 +677,8 @@ export class BoardScene {
     const inside = (d) => !!R && d.r >= R.r0 && d.r <= R.r1 && d.c >= R.c0 && d.c <= R.c1;
     const list = (this.staticCrates || []).filter((d) => !inside(d)).map((d) => placeMesh(this.crateGeometry(), { x: d.c, y: d.r, z: d.z0 }));
     if (list.length) this.meshes.crates = this._mesh(mergeInto(list), this.clientCrateGeometry() ? this.mat.crate : this.mat.board);
+    this._depthCache = null;
+    this.depthVersion++;
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -993,6 +1008,7 @@ export class BoardScene {
     this._deviceWarm = [];
     if (this._deviceWarmRoot) { this._deviceWarmRoot.traverse((o) => o.geometry?.dispose()); this._deviceWarmRoot = null; }
     this._clear();
+    this._depthCache = null;
     for (const p of [...this.scenePacks.values()]) this._disposeScene(p);
     this.scenePacks.clear();
     this.mat.edge?.map?.dispose?.(); // canvas dash texture (not in this.tex)
@@ -1049,4 +1065,54 @@ function boxWithTop(uvTable, kind) {
 function bushData() {
   const b = boxData(0.7, 0.32);
   return { ...b, uv: new Float32Array(b.uv.length).fill(0.02), color: new Float32Array((b.position.length / 3) * 3).fill(0).map((_, i) => [0.25, 0.48, 0.22][i % 3]) };
+}
+
+const STATIC_DEPTH_KEYS = new Set(['board', 'raised', 'platforms', 'blowers', 'props', 'crates', 'pipe']);
+
+/**
+ * Collect and merge board-space positions and triangle indices from BoardScene's static opaque meshes.
+ * Scene chunks (`scene*`) are included only when `material.userData.blend === 'opaque'`, excluding blend,
+ * alpha-cutout cards, and water overlays so the VFX depth pre-pass matches Three.js's opaque depth buffer.
+ * @param {Record<string, any>|null} meshes
+ * @returns {{ position: Float32Array, index: Uint16Array | Uint32Array } | null}
+ */
+export function collectDepthGeometry(meshes) {
+  if (!meshes || typeof meshes !== 'object') return null;
+  const parts = [];
+  let nv = 0;
+  let ni = 0;
+  for (const [key, mesh] of Object.entries(meshes)) {
+    if (!mesh || !mesh.geometry) continue;
+    const isScene = key.startsWith('scene');
+    if (isScene) {
+      if (mesh.material?.userData?.blend !== 'opaque') continue;
+    } else if (!STATIC_DEPTH_KEYS.has(key)) {
+      continue;
+    }
+    const posAttr = mesh.geometry.getAttribute?.('position');
+    if (!posAttr || !(posAttr.count > 0) || !posAttr.array) continue;
+    const idxAttr = mesh.geometry.getIndex?.() || null;
+    const count = posAttr.count;
+    const indexCount = idxAttr ? idxAttr.count : count;
+    if (!(indexCount > 0)) continue;
+    parts.push({ pos: posAttr.array, count, idx: idxAttr ? idxAttr.array : null, indexCount });
+    nv += count;
+    ni += indexCount;
+  }
+  if (!ni || !nv) return null;
+  const position = new Float32Array(nv * 3);
+  const index = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  let vo = 0;
+  let io = 0;
+  for (const part of parts) {
+    position.set(part.pos.subarray(0, part.count * 3), vo * 3);
+    if (part.idx) {
+      for (let i = 0; i < part.indexCount; i++) index[io + i] = part.idx[i] + vo;
+    } else {
+      for (let i = 0; i < part.indexCount; i++) index[io + i] = i + vo;
+    }
+    vo += part.count;
+    io += part.indexCount;
+  }
+  return { position, index };
 }

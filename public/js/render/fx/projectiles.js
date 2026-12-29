@@ -412,6 +412,8 @@ export class FxProjectiles {
 
   /** The thrower caught its boomerang: a small flash in its hands. */
   _catch(pr, cam) {
+    // (fork, 2026-12-13) the disc is back in a 回环射手's hand (render/units.js boomerangCaught)
+    pr.src?.boomerangCaught?.();
     const p = cam.project(pr.bx, pr.by, pr.bz, this._g);
     this.particle('flare', p.x, p.y, { tint: pr.spec.glow, life: 0.12, s0: (p.s / 128) * 0.6, s1: (p.s / 128) * 0.2, a0: 0.9, a1: 0, rot: Math.random() });
   }

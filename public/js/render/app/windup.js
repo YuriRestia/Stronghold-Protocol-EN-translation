@@ -9,6 +9,9 @@ import { UF } from '../../../../shared/constants.js';
 // (fork) the sim's regular enemy collider (server/sim/constants.js ENEMY_COLLIDER_RADIUS) and tick (30 per game s)
 const COLLIDER = 0.1;
 const TICK = 1 / 30;
+// (fork) ai.js startAllyCast rounds wind-up duration (ticks * dt) to 1 ms; when ticks % 3 === 1 (e.g. 16 / 30 = 0.533 s)
+// that rounds down ~0.33 ms, pushing |cast0.due - t| past one exact tick at STRIKE_TO_HIT_TICKS = 1.
+const CAST_ROUND_SLACK = 0.002;
 /** (fork) How long (game s) past its hit a cast is kept, for its 'atk' / 'atkCancel' to arrive (a local feed batches ticks). */
 export const CAST_GRACE = 0.5;
 /** (fork) A cast whose hit ('atk') has not shown up this long (game s) past its due time was cut: back to rest. */
@@ -135,7 +138,7 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
     // while that start is not rendered yet (the client-side render clock trails the sim by LOCAL_LOOKAHEAD, so the hit
     // can be in sight before its cast is); its kind and target for this cast and the next
     const cast0 = casts.get(e[1]);
-    if (cast0 && Math.abs(cast0.due - t) <= TICK) {
+    if (cast0 && Math.abs(cast0.due - t) <= TICK + CAST_ROUND_SLACK) {
       cast0.seen = true;
       cast0.kind = e[3];
       if (cast0.wound) { lastAtk.set(e[1], { kind: e[3], target: e[2] }); woundUp.add(e); }
@@ -204,11 +207,16 @@ export function createWindUpLookahead({ views, woundUp, castStart, skip = null, 
       const kind = p.kind ?? v.castKind?.(target) ?? (last ? last.kind : 'none');
       if (skip && skip(['atk', id, p.target, kind])) { casts.delete(id); continue; }
       const a = v.actor;
+      const skillOn = upSkill.get(id) === true;
       if (attackClip && a) a.attackVariant = attackClip(v, target, kind, undefined);
-      if (a) a.skillAhead = upSkill.get(id) === true;
+      if (a) a.skillAhead = skillOn;
       if (v.castAttack(p.due - p.start, Math.max(0, from - p.start), kind, target)) {
         p.wound = true;
-        castStart(v, target, kind, a ? { skip: a.windSkip || 0, left: a.windCastLeft || 0 } : {});
+        castStart(v, target, kind, {
+          skip: a?.windSkip || 0,
+          left: a?.windCastLeft || 0,
+          ...(skillOn ? { skillOn: true } : {}),
+        });
       } else casts.delete(id);   // no clip to cast with: the 'atk' plays as it comes (the look-ahead)
     }
   }

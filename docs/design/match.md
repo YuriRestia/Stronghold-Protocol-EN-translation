@@ -101,7 +101,9 @@ frozen. Opt-in `freezeSearch` also searches without purchase funds within the pr
 the ordinary refresh search), to freeze a target for next round. `items.buy` requests up to eight items, each needing
 an immediate carrier or two free hand slots. Protection comes only from fields: exact keeps (not a crowded R9+ bench's
 tier ≤4 normal keep that completes no merge), explicit targets bought this prep and members whose removal lowers an
-active plan-bond tier; when such a piece must leave the board or the temp row, a bot's own seat destroys a cheap unkept
+active plan-bond tier ((fork) and, by the PRTS bot's `keepCustomTier`, its custom (自选) operators of that tier or
+higher, one bought in the same step as the sale included); when such a piece must leave the board or the temp row,
+a bot's own seat destroys a cheap unkept
 hand item. Every bot rule holds for plan seats; a bot's own seat plays its focus as a priority-5 plan main
 (§37.75). Carry bands retain interest behavior.
 This is **[ASSUMED] AI policy**, not an official economy change. Bounds and sources:
@@ -176,6 +178,49 @@ bounty estimates. Prep hooks return synchronous iterators and preserve the exist
 including host delegation, cancellation and error cleanup. Definitions do not hold mutable per-room/player state.
 This is a development interface, not a new gameplay policy or a client code/plugin loading mechanism.
 See [the strategy guide](../BOT_STRATEGIES.md) for the contract, registration and testing steps.
+
+(fork) The `prts` strategy is a sealed tactic profile (`server/match/botTactics.js` `base: 'none'`,
+`server/match/botPrts.js`): it is not layered on legacy. Each decision point, the prep preamble, the temp row and the
+free hand slot included, has one PRTS owner and none falls through to `bot.js`; its focus bond is its own round plan.
+It plays every seat of the room it is asked to play, a human seat under AI 托管 included, building its plan and
+protection from that seat on the first prep and never destroying a human's item for room. From `bot.js` it still uses
+neutral helpers (field model, DPS maths, layout container and rehearsal) and a few layout candidate generators that
+later packages copy into its own code. Its rehearsals use their own ranking (`limits.order` 'losses': on equal leaks,
+leader damage and layer gains, more kills, then fewer own operators lost, then the quicker clear) and, on wave rounds,
+put refined copies of the first candidate in about half of the other rehearsal slots without adding candidates
+(`botPrtsPlacement.js prtsRefinedPlans`: one suspect facing turned to its lane, summons on the tiles a static guess
+rates best, the damage dealer behind two front-row blockers, off mire tiles; the rehearsal picks). She reads the coming
+wave per route (`botPrtsWave.js`): `prtsWaveRoutes` groups the wave preview's spawns (time, count, interval) by route and
+traces each route over her board as `fieldModel` does (routes with the same tiles are one lane); `prtsEnemyTraits` asks
+the sim what each enemy does — one probe battle per enemy key, stage and route (cached per data source, at most 512):
+the enemy made invulnerable for 20 s against one disarmed, silenced defender on its route, then knocked out, its fx with
+an area (`r`, `dur`), the statuses it puts on the ally, its `stealth` / `unblockable` flags and what its knock-out leaves
+are recorded, so every radius is the sim kit's own (烹泉's blast 1.25, `TEA_BOOM_RADIUS`; 萨卡兹枯朽战士's fog 2 / 8 s,
+`PollutedDie`); a handbook line (`abilities[].text`) whose class the probe did not show is listed as no geometry and not
+acted on. With them `prtsRefinedPlans` adds wave steps, together second in the list (so a count of 6 tries them), each
+alone after the front-row copy, and together with the general refinements: the frail units out of the reach of the
+lanes that carry ranged enemies and off death / attack areas; an anti-air unit onto the flyers' least covered lane;
+every unit but the road blockers off the death and attack areas of the enemies their blockers hold; a revealing unit
+(its text: "隐匿…失效") over a stealth lane, or a spare blocker onto a stealth lane nobody holds; the dealers facing the
+area enemies' approach. A trace (`onBotTrace`, stage `WAVE`) shows one line of what she read per seat and round. Every
+candidate carries a label (`plan.label`: its kind — her planner's base layout, the engine or positional layout, a
+lineup with other operators, a planner variant, a refined copy with its steps and, per moved or turned unit, the step
+that did it); while a trace runs (`m._prtsTrace`, the theater) the rehearsal on this thread also keeps each candidate's
+outcome (`server/sim/rehearsal.js` RehearsalRun `record`, written only, never read to decide), and the final layout's
+trace entry carries `botPrtsPlacement.js prtsLayoutRecord`: the fielded candidate, the order that judged it, its
+outcome and her first candidate's, the units it moved or turned, and every attacking unit facing away from the lanes
+(none reached, or only the lane tiles behind it), with one `LAYOUT` trace line. A rehearsal another browser ran leaves
+only the labels and the picked index. Unlike the legacy bot's, her
+wave-round candidates fight with the bond layers and funds the prep end leaves (`prtsPrepEndState`: the seat's own
+`onPrepEnd` effects and `endPrep` on a detached copy of the match with each candidate's board). A count above 8
+(`opts.botRehearsal`, sweeps and tests only, up to 64; `SP_BOT_REHEARSAL` and host tasks stay at 8 at most) also plans a
+fixed grid of layout settings (`SWEEP_LAYOUT_VARIANTS`) on wave rounds, keeps every distinct plan and fills the slots left
+with refined copies of the plans, then of those copies, never a duplicate (a board short of distinct layouts rehearses
+fewer; boss rounds stay at their own 16). Played in a
+browser, PRTS seats rehearse side by side for 15 s each on the page's simulation pool, the pooled list growing to 64,
+and her buy probes run on that pool before her plan batch, their time taken out of the 15 s
+([host-browser bots B14](../host-browser-bots.md)). See
+[the strategy guide](../BOT_STRATEGIES.md#the-prts-strategy-a-sealed-profile-fork).
 
 The optional `botbench --layers` audit wraps only benchmark match instances and records actual banked layers,
 source hooks, spending and round snapshots ([META §6](../META.md#6-testing--tools)). It never feeds decisions or

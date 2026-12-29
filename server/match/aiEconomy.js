@@ -13,11 +13,17 @@ import { countFree } from './board.js';
  * keep-listed pieces and the shed fell through to tier 5/6 carries). The §35.14 classes of 2026-10-20 (every elite and
  * tier ≥ 4 piece of an advisor seat) are gone: legacy's own guards (pairs, fresh pieces, carriers, faKeeps, pagerKeeps)
  * hold for every seat. No plan, or a plan without these fields: nothing is protected (legacy).
+ * (fork) `keepCustomTier` (only the PRTS bot's plan sets it, botPrtsEconomy.js protectPrtsBenchDiy): the seat's custom
+ * (自选) operators of that tier or higher, also one bought in the same step as the sale that asks (§35.63's layer
+ * trade, bot.js tradeOnce), before any uid of it can be recorded.
  */
 export function planProtected(m, ps, piece) {
   const plan = advisorPlan(m, ps), gd = ps.gd || m.gd;
   if (!plan || piece?.kind !== 'chess') return false;
   if (ps._advisorBought?.round === m.round && ps._advisorBought.uids.has(piece.uid)) return true;
+  if (plan.keepCustomTier && gd.chess(piece.id)?.diyFor && (gd.tierOf(piece.id) || 1) >= plan.keepCustomTier) {
+    return true;
+  }
   if (planContains(m, plan.keep, piece.id)) {
     const crowded = m.round >= 9 && countFree(ps.hand) <= 1 && ![...ps.board.values()].some(p => p.uid === piece.uid);
     if (!(crowded && !gd.isGolden(piece.id) && gd.tierOf(piece.id) <= 4 && !ps.completesChessMerge(piece.id))) return true;

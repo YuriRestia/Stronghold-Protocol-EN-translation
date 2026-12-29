@@ -5,7 +5,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BOT_DATA_FILES, BOT_SCREEN_WAIT_MS, installBotHost } from '../../public/js/battle/botHost.js';
+import {
+  BOT_DATA_FILES,
+  BOT_OPTIONAL_DATA_FILES,
+  BOT_SCREEN_WAIT_MS,
+  fetchBotDataFiles,
+  installBotHost,
+} from '../../public/js/battle/botHost.js';
 import { DATA_FILES } from '../../server/data.js';
 
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
@@ -335,8 +341,26 @@ test('a screen wait that fails counts as settled, and the match ending starts a 
   assert.equal(workers.length, 2);
 });
 
-test('the data the Worker is given is what the match reads: server/data.js DATA_FILES but the art manifest', () => {
-  assert.deepEqual([...BOT_DATA_FILES].sort(), DATA_FILES.filter((f) => f !== 'assets').sort());
+test('the data the Worker is given is what the match reads: server/data.js DATA_FILES but the art manifest, plus the optional files', () => {
+  const required = BOT_DATA_FILES.filter((f) => !BOT_OPTIONAL_DATA_FILES.includes(f));
+  assert.deepEqual([...required].sort(), DATA_FILES.filter((f) => f !== 'assets').sort());
+  assert.ok(BOT_DATA_FILES.includes('prts-unit-profiles'));
+});
+
+test('a missing optional data file is left out, a missing required one fails', async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => (String(url).includes('prts-unit-profiles')
+      ? { ok: false, status: 404 }
+      : { ok: true, arrayBuffer: async () => new ArrayBuffer(2) });
+    const files = await fetchBotDataFiles((u) => u);
+    assert.equal(files['prts-unit-profiles'], undefined);
+    assert.ok(files.chess);
+    globalThis.fetch = async (url) => (String(url).includes('chess') ? { ok: false, status: 404 } : { ok: true, arrayBuffer: async () => new ArrayBuffer(2) });
+    await assert.rejects(() => fetchBotDataFiles((u) => u), /chess/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('no screen can draw these frames: only botHost.js in the page\'s code knows them, and it does not import the store', () => {
@@ -352,9 +376,11 @@ test('no screen can draw these frames: only botHost.js in the page\'s code knows
   walk(root);
   assert.deepEqual(knowing, ['battle/botHost.js']);
   const imports = [...fs.readFileSync(path.join(root, 'battle/botHost.js'), 'utf8').matchAll(/^import .* from '([^']+)';/gm)].map((m) => m[1]);
-  assert.deepEqual(imports, ['../content.js', '../gen.js', './simLoader.js', '../loadLater.js']);
+  assert.deepEqual(imports, ['../content.js', '../gen.js', './simLoader.js', '../loadLater.js', './candidatePool.js']);
   const later = fs.readFileSync(path.join(root, 'loadLater.js'), 'utf8');
   assert.equal(/^import /m.test(later), false, 'loadLater.js (the screen settle) imports nothing, so no store either');
+  const pool = fs.readFileSync(path.join(root, 'battle/candidatePool.js'), 'utf8');
+  assert.equal(/^import /m.test(pool), false, 'candidatePool.js (the simulation pool) imports nothing, so no store either');
 });
 
 test('(review) a hurry ends a task\'s wait for the screen: the Worker starts at once and hears the hurry right after the task', async () => {

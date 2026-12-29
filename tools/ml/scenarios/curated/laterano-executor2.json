@@ -1,0 +1,26 @@
+{
+  "id": "laterano-executor2",
+  "gifts": [
+    {
+      "round": 8,
+      "layers": "lateranoShip",
+      "count": 100
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_4_02_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_1_01_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_5_01_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_4_04_a"
+    }
+  ]
+}

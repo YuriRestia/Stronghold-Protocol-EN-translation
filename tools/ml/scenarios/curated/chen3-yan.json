@@ -1,0 +1,26 @@
+{
+  "id": "chen3-yan",
+  "diy": [
+    {
+      "tier": 5,
+      "index": 0,
+      "charId": "char_1050_chen3",
+      "skillIndex": 2,
+      "uniEquipId": "uniequip_002_chen3"
+    }
+  ],
+  "gifts": [
+    {
+      "round": 7,
+      "diy": 0
+    },
+    {
+      "round": 7,
+      "chess": "chess_char_5_12_a"
+    },
+    {
+      "round": 7,
+      "chess": "chess_char_6_03_a"
+    }
+  ]
+}

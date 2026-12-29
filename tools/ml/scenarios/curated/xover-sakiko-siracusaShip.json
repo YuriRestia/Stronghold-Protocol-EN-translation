@@ -1,0 +1,51 @@
+{
+  "id": "xover-sakiko-siracusaShip",
+  "diy": [
+    {
+      "tier": 5,
+      "index": 0,
+      "charId": "char_4182_oblvns",
+      "skillIndex": 2,
+      "uniEquipId": "uniequip_002_oblvns"
+    }
+  ],
+  "gifts": [
+    {
+      "round": 8,
+      "diy": 0
+    },
+    {
+      "round": 8,
+      "item": "chess_item_6_09_e_a"
+    },
+    {
+      "round": 8,
+      "item": "chess_item_3_01_e_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_1_07_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_1_08_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_2_16_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_18_a"
+    },
+    {
+      "round": 8,
+      "chess": "chess_char_3_19_a"
+    },
+    {
+      "round": 8,
+      "layers": "siracusaShip",
+      "count": 200
+    }
+  ]
+}

@@ -320,7 +320,7 @@ void main() {
     if (m0.w > 0.5) v = mat3(m0.xyz, tx(uDyn, d + 5).xyz, tx(uDyn, d + 6).xyz) * tv;
     float spw = length(v);
     float len = sy * b2.x + spw * b2.y;
-    vec3 D = spw > 1e-6 ? v / spw : uR;
+    vec3 D = spw > 1e-12 ? v / spw : uR;
     vec3 W = cross(D, P - uCamPos);
     float wl = length(W);
     W /= wl != 0.0 ? wl : 1.0;

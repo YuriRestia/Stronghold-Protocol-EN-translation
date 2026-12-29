@@ -353,8 +353,11 @@ export function artPlan(root, { lite = false, jpVoice = FULL_ZIP_JP_VOICE, optio
 }
 
 const URL_MOUNTS = [['/data/', 'data/'], ['/shared/', 'shared/'], ['/sim/', 'server/sim/']];
-/** Source-only trial scenarios: trialOptions omits them and trialScenario refuses them when absent in a release. */
-const OPTIONAL_IMPORTS = new Map([['server/studio/trialScenario.js', new Set(['../../tools/golden.mjs'])]]);
+/** Source-only dev/trial helpers: omitted or disabled in packaged releases when absent. */
+const OPTIONAL_IMPORTS = new Map([
+  ['server/studio/trialScenario.js', new Set(['../../tools/golden.mjs'])],
+  ['server/http/devReplay.js', new Set(['../../tools/replay-record.mjs'])],
+]);
 
 /** The repository path an import specifier of `fromRel` names, or null (an npm package or a Node builtin). */
 export function resolveSpecifier(fromRel, spec) {

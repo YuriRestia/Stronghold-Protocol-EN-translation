@@ -10,6 +10,16 @@ import { PLAN_TACTICS } from './botTacticsPlan.js'; // (fork) rlbot #197: plan-b
 import { EVO_TACTICS } from './botTacticsEvo.js'; // (fork) evobot's tactics // (fork) the layered legacy bot's tactics
 import { DIY_TACTICS } from './botTacticsDiy.js'; // (fork) rlbot #197 I1: a bot seat fielding custom operators
 import { INFINITE_TACTICS } from './botTacticsInfinite.js'; // (fork) T9: the go-infinite engine runner
+import { EXPLORE_TACTICS } from './botTacticsExplore.js';
+import { SURROGATE_TACTICS } from './botTacticsSurrogate.js';
+import { DP_TACTICS } from './botTacticsDp.js';
+import { RECIPE_TACTICS } from './botTacticsRecipes.js';
+import { COMP_ROUTER_TACTICS } from './botCompRouter.js';
+import { COMBO_TACTICS } from './botTacticsCombos.js';
+import { TACTICS_V2 } from './botTacticsV2.js';
+import { VSTATE_TACTICS } from './botTacticsVState.js';
+import { PRTS_TACTICS } from './botPrts.js';
+import { bindProfileModels } from './ml/modelRegistry.js';
 import { defineProfile } from './botTactics.js';
 
 // Registration does not enable external IO or select an opt-in strategy.
@@ -17,7 +27,11 @@ export const BOT_STRATEGIES = createBotRegistry([...(llmIntegrationEnabledNow &&
   ...BUILTIN_BOTS]);
 
 /** (fork) Every defined tactic by id: profiles given as data name their tactics by these. */
-export const TACTICS = Object.freeze(Object.fromEntries([...BASIC_TACTICS, ...LEGACY_TACTICS, ...EVO_TACTICS, ...PLAN_TACTICS, ...DIY_TACTICS, ...INFINITE_TACTICS].map((t) => [t.id, t])));
+export const TACTICS = Object.freeze(Object.fromEntries([
+  ...BASIC_TACTICS, ...LEGACY_TACTICS, ...EVO_TACTICS, ...PLAN_TACTICS, ...DIY_TACTICS,
+  ...INFINITE_TACTICS, ...EXPLORE_TACTICS, ...SURROGATE_TACTICS, ...DP_TACTICS, ...RECIPE_TACTICS,
+  ...COMP_ROUTER_TACTICS, ...COMBO_TACTICS, ...TACTICS_V2, ...VSTATE_TACTICS, ...PRTS_TACTICS,
+].map((t) => [t.id, t])));
 
 /**
  * (fork) A profile from data, e.g. a tuning run's JSON (tools/botbench.mjs --profile): `{ id?, tactics: [{ tactic:
@@ -27,12 +41,30 @@ export const TACTICS = Object.freeze(Object.fromEntries([...BASIC_TACTICS, ...LE
  */
 export function profileFromData(def) {
   if (!def || typeof def !== 'object' || !Array.isArray(def.tactics)) throw new TypeError('Profile data: { tactics: [...] } required');
+  const id = def.id ?? 'data-profile';
+  const keys = def.models ? bindProfileModels(id, def.models) : { surrogate: null, dp: null, recipes: null, compGoals: null, vstate: null };
   const tactics = def.tactics.map((e, i) => {
-    const id = typeof e === 'string' ? e : e?.tactic;
-    if (!Object.hasOwn(TACTICS, id)) throw new TypeError(`Profile data: entry ${i}: unknown tactic ${JSON.stringify(id)}; known: ${Object.keys(TACTICS).join(', ')}`);
-    return { tactic: TACTICS[id], params: typeof e === 'string' ? undefined : e.params };
+    const tid = typeof e === 'string' ? e : e?.tactic;
+    if (!Object.hasOwn(TACTICS, tid)) throw new TypeError(`Profile data: entry ${i}: unknown tactic ${JSON.stringify(tid)}; known: ${Object.keys(TACTICS).join(', ')}`);
+    let params = typeof e === 'string' ? undefined : (e.params ? { ...e.params } : undefined);
+    if (tid === 'surrogate-arrange' && keys.surrogate && (!params || !params.modelKey || params.modelKey === 'surrogate')) {
+      params = { ...(params || {}), modelKey: keys.surrogate };
+    } else if (tid.startsWith('dp-') && tid !== 'dp-plan-spend' && keys.dp && (!params || !params.modelKey || params.modelKey === 'dp')) {
+      params = { ...(params || {}), modelKey: keys.dp };
+    } else if (tid === 'recipe-arrange' && keys.recipes && (!params || !params.modelKey || params.modelKey === 'bot-placement-recipes')) {
+      params = { ...(params || {}), modelKey: keys.recipes };
+    } else if (tid === 'vstate-shop' && keys.vstate && (!params || !params.modelKey || params.modelKey === 'vstate')) {
+      params = { ...(params || {}), modelKey: keys.vstate };
+    }
+    return { tactic: TACTICS[tid], params };
   });
-  return defineProfile({ id: def.id ?? 'data-profile', tactics });
+  return defineProfile({
+    id,
+    tactics,
+    ...(def.base !== undefined ? { base: def.base } : {}),
+    ...(def.maxRefreshes !== undefined ? { maxRefreshes: def.maxRefreshes } : {}),
+    ...(def.legacyPreamble !== undefined ? { legacyPreamble: def.legacyPreamble } : {}),
+  });
 }
 
 /** @param {string | import('./botStrategyContract.js').BotStrategyDefinition} [selection] */

@@ -232,6 +232,45 @@ describe('the admin dashboard over HTTP', () => {
     assert.ok(fs.existsSync(path.join(recordsDir, day2)), 'day 2 is untouched');
   });
 
+  test('records listing (/admin/api/records) and single fetch (/admin/api/record): auth gate, peek summary, path traversal guard', async () => {
+    const day = '2026-02-01';
+    const sample = {
+      mode: 'coop',
+      difficulty: 'ABYSS',
+      seed: 4242,
+      seats: [{ seat: 's0' }, { seat: 's1' }],
+      battles: [{ r: 1 }, { r: 3 }, { r: 5 }],
+    };
+    const gzBytes = zlib.gzipSync(Buffer.from(JSON.stringify(sample)));
+    const file = writeRecordFile(recordsDir, day, gzBytes);
+    const relPath = `${day}/${path.basename(file)}`;
+
+    assert.equal((await raw('GET', '/admin/api/records')).status, 401);
+    assert.equal((await raw('GET', `/admin/api/record?path=${encodeURIComponent(relPath)}`)).status, 401);
+
+    const cookie = await login('yuri', TOK_B);
+    const badDay = await json('GET', '/admin/api/records?day=../evil', undefined, { cookie });
+    assert.equal(badDay.status, 400);
+
+    const list = await json('GET', `/admin/api/records?day=${day}&peek=1`, undefined, { cookie });
+    assert.equal(list.status, 200);
+    assert.equal(list.json.ok, true);
+    assert.equal(list.json.records.length, 1);
+    assert.equal(list.json.records[0].relPath, relPath);
+    assert.equal(list.json.records[0].mode, 'coop');
+    assert.equal(list.json.records[0].difficulty, 'ABYSS');
+    assert.equal(list.json.records[0].seed, 4242);
+    assert.equal(list.json.records[0].rounds, 3);
+    assert.equal(list.json.records[0].seats, 2);
+
+    assert.equal((await raw('GET', '/admin/api/record?path=../secret.json.gz', { cookie })).status, 400);
+    assert.equal((await raw('GET', `/admin/api/record?path=${day}/000000000000.json.gz`, { cookie })).status, 404);
+
+    const fetched = await raw('GET', `/admin/api/record?path=${encodeURIComponent(relPath)}`, { cookie });
+    assert.equal(fetched.status, 200);
+    assert.ok(fetched.body.equals(gzBytes), 'single fetched record matches on-disk gzip bytes');
+  });
+
   test('QA hardening: empty/malformed days -> 400 (never all), malformed cookie -> 401 (never 500), oversized login -> 413, re-login rotates session, method/content-type gates', async () => {
     const cookie = await login('fish', TOK_A);
 

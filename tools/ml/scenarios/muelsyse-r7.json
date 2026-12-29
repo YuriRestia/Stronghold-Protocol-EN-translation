@@ -1,0 +1,8 @@
+{
+  "id": "muelsyse-r7",
+  "gifts": [
+    { "round": 7, "chess": "chess_char_6_11_a" },
+    { "round": 7, "item": "chess_item_6_09_e_a" },
+    { "round": 7, "item": "chess_item_3_04_e_a" }
+  ]
+}

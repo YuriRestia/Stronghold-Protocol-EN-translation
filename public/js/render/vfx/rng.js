@@ -66,12 +66,27 @@ export function unityRand(s, c) {
 /** The field constants of unityRand. */
 export const UR = Object.freeze({ START_FRAME: 0x56b3dbb0, FRAME: 0x13740583, ROW: 0xaf502044 });
 
-/** A system's particle seeds as the engine hands them out (see above): `.batch()` starts an emission call. */
+/**
+ * A system's particle seeds as the engine hands them out (see above): `.batch()` starts an emission call.
+ * (fork, 2026-12-13) The same four lanes also give each group of four particles its start-lifetime, start-size and
+ * start-rotation randoms, drawn right after the seeds in this order: seed, lifetime, size, [size Y, size Z with 3D
+ * size], rotation (low 23 bits / 2^23), [rotation X, Y with 3D rotation] — so a batch advances every lane 4 to 8
+ * times, not once [src: official UnityPlayer.dll (CN client of 2026-11-24) with its UnityPlayer.pdb:
+ * InitialModule::Start RVA 0xb11010, its batch loop 0xb11420–0xb1224e; the lane draws at 0xb11420 (seeds → particle
+ * +0x380), 0xb115bd (+0x10 startLifetime), 0xb11862 (+0x90 startSize), 0xb11921 / 0xb119f6 (+0xb0 / +0xd0, only
+ * with +0x184 size3D), 0xb11b0f (+0x130 startRotation), 0xb11be4 / 0xb11cbb (+0xf0 / +0x110, only with +0x185
+ * rotation3D); member names from InitialModule::Transfer<GenerateTypeTreeTransfer> RVA 0xb08580]. `rot()` is the
+ * start-rotation random of the particle `next()` last handed out.
+ */
 export class UnitySeeds {
-  constructor(seed) {
+  constructor(seed, o = {}) {
     this.lanes = [0, 1, 2, 3].map((i) => unityState((seed + 0x16f * i) >>> 0, new Uint32Array(4)));
     this.out = new Uint32Array(4);
+    this.rotOut = new Float64Array(4);
+    this.size3D = !!o.size3D;
+    this.rot3D = !!o.rot3D;
     this.lane = 4;
+    this.cur = 0;
   }
 
   /** A new emission call: its first particle takes lane 0 of a fresh draw. */
@@ -79,9 +94,23 @@ export class UnitySeeds {
 
   /** The engine seed of the call's next particle. */
   next() {
-    if (this.lane >= 4) { for (let i = 0; i < 4; i++) this.out[i] = unityDraw(this.lanes[i]); this.lane = 0; }
+    if (this.lane >= 4) {
+      for (let i = 0; i < 4; i++) {
+        const L = this.lanes[i];
+        this.out[i] = unityDraw(L);
+        unityDraw(L); unityDraw(L);                     // start lifetime, start size
+        if (this.size3D) { unityDraw(L); unityDraw(L); } // start size Y, Z
+        this.rotOut[i] = (unityDraw(L) & 0x7fffff) / 8388608;
+        if (this.rot3D) { unityDraw(L); unityDraw(L); }  // start rotation X, Y
+      }
+      this.lane = 0;
+    }
+    this.cur = this.lane;
     return this.out[this.lane++];
   }
+
+  /** The start-rotation random [0, 1) of the particle `next()` last handed out. */
+  rot() { return this.rotOut[this.cur]; }
 }
 
 /** Field ids of hashRand (one per particle property that keeps a random number). */

@@ -84,7 +84,7 @@ describe('roundStartReplay — once per round, in 回合开始, on the own board
 
 const SET = manifest.audio.sfx.battle.deploy;         // b_char_set: 192 of the 210 operators land with it
 const TOKEN_SET = manifest.audio.sfx.battle.tokenDeploy;
-const OWN = Object.keys(manifest.audio.sfx.units).find((k) => k.startsWith('char_') && typeof manifest.audio.sfx.units[k].born === 'string');
+const OWN = Object.keys(manifest.audio.sfx.units).find((k) => k.startsWith('char_') && typeof manifest.audio.sfx.units[k].born === 'string' && !manifest.audio.sfx.units[k].bornLangs);
 const PLAIN = Object.keys(manifest.chars).filter((k) => !manifest.audio.sfx.units[k]?.born);
 /** Seconds of the files as served (b_char_set 1.41 s, b_char_tokenset 0.50 s — afinfo); 1 s for any other. */
 const durationOf = (url) => (/b_char_set/.test(url) ? 1.41 : /b_char_tokenset/.test(url) ? 0.5 : 1);

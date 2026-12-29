@@ -19,7 +19,7 @@
 // ally's = 隐匿 / 迷彩 whatever it blocks.
 
 import { UF, ANIM } from '../../shared/constants.js';
-import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME } from './constants.js';
+import { DIE_ANIM_TIME, ATTACK_ANIM_TIME, DEPLOY_ANIM_TIME, COLS } from './constants.js';
 import { enemyStealthed } from './targeting.js';
 import { STATUS } from './buffs.js';
 
@@ -208,6 +208,17 @@ export function wolfView(u) {
 }
 
 /**
+ * `signView(u)` = `[Sign left, max Sign]` of Typhon Mod V (content/modZ.js uniequip_fishv_typhon keeps the count in
+ * `mem.typhonSign` and the cap in `mem.typhonSignMax`): the 2×4 pip grid at the bottom-left of her sprite. Omitted
+ * when no combo partner grants any Sign (`max < 1`). Display only.
+ */
+export function signView(u) {
+  const max = u.mem?.typhonSignMax, n = u.mem?.typhonSign;
+  if (u.side !== 'ally' || !Number.isSafeInteger(max) || max < 1 || !Number.isSafeInteger(n)) return null;
+  return [Math.max(0, Math.min(max, n)), max];
+}
+
+/**
  * `negView(u)` = the share (0.01–1) of its cap that a unit's negative-HP pool holds, null without a pool: 斩业星熊's 我执
  * (kits/ops/op-hsgma2.js sets `unit.negFill`, the pool read when the snapshot is taken) — the red bar over the drained HP
  * bar. The pool itself, and the 1-HP floor she stands on, are the sim's and are not touched.
@@ -333,6 +344,30 @@ export function moteView(u) {
 
 /** Upper bound of the mote count a snapshot may carry (the sim's own caps: 3, six while S2 runs). */
 export const MOTE_MAX = 9;
+
+/**
+ * (fork) `tileStackView(u)` = the stacks an ability of the unit keeps on field tiles: `[[row, col, n], …]` (n ≥ 1, at
+ * most TILE_STACK_MAX rows, in the unit's own order), null without any. 圣聆初雪's T1 无垠的雪景: the 积雪 layers of each
+ * snowed tile (kits/ops/chess_char_6_02-sbell2.js sets `unit.tileStacks`, a Map tile key → layers, read when the
+ * snapshot is taken). Display only: render/vfx/tilefx.js plays on each tile the official ground effect its layer count
+ * picks (the client's AttachListenerToTileAbility `_effectSettings`); no sim state reads it and the golden canon leaves
+ * it out.
+ */
+export function tileStackView(u) {
+  if (typeof u.tileStacks !== 'function') return null;
+  const m = u.tileStacks();
+  if (!m || !m.size) return null;
+  let out = null;
+  for (const [k, n] of m) {
+    if (!(n >= 1) || !Number.isInteger(k)) continue;
+    (out || (out = [])).push([(k / COLS) | 0, k % COLS, Math.floor(n)]);
+    if (out.length >= TILE_STACK_MAX) break;
+  }
+  return out;
+}
+
+/** Upper bound of the tile rows one unit's `tiles` entry carries: every tile of the 19 × 21 field. */
+export const TILE_STACK_MAX = 399;
 
 /** Units included in a snapshot: deployed & visible, plus recently dead ones (DIE animation). */
 export function snapshotUnits(units, t) {

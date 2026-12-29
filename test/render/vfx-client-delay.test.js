@@ -214,3 +214,19 @@ test('Mudrock S3: the kit\'s stone holds the sleep loop and ring until its rockf
   assert.deepEqual([...targetBound('skchr_mudrok_3')].sort(), ['mudrok_skill_03_awake', 'mudrok_skill_03_awake_02',
     'mudrok_skill_03_buff', 'mudrok_skill_03_range', 'mudrok_skill_03_sleep']);
 });
+
+test('OnPlayEmitter child does not inherit bodyScale unless listed in BODY_SCALED_FX (sbell2_skill_03_buff_03)', async () => {
+  const { BODY_FX_SCALE, bodyScaled } = await import('../../public/js/render/vfx/wiring.js');
+  const childDef = def(0, true, { key: 'sbell2_skill_03_buff_03' });
+  const parentDef = def(0, true, {
+    key: 'sbell2_skill_03_buff_01',
+    extra: [{ class: 'OnPlayEmitter', enabled: true, fields: { _effects: ['sbell2_skill_03_buff_03'], _preDelay: 0, _useSourceEffectPos: 0 } }],
+  });
+  const ofx = sys([parentDef, childDef]);
+  ofx.bodyScaleOf = (k) => (bodyScaled(k) ? BODY_FX_SCALE : 1);
+  const h = ofx.spawn('sbell2_skill_03_buff_01', { pos: [0, 0, 0], bodyScale: BODY_FX_SCALE }, {});
+  assert.ok(h.effect);
+  assert.equal(h.children.length, 1);
+  assert.equal(h.placeArgs.bodyScale, BODY_FX_SCALE, 'parent keeps bodyScale');
+  assert.equal(h.children[0].placeArgs.bodyScale, undefined, 'bone-mounted child drops inherited bodyScale');
+});
