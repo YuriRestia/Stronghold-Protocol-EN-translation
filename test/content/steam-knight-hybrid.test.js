@@ -777,3 +777,79 @@ test('Steam Knight #144: entrance drop, ASPD>=150 trail fx, idle post/patrol, sk
   assert.equal(reforgeStat.left, 0);
   assert.ok(reforgeStat.atk > 0 && reforgeStat.block > 0, 'skReforge carries live Reforge buffs');
 });
+
+test('Steam Knight #144: Yuri sandbox URL visual picks (look/fx/shell/r=1.0) and 0.5-tile side shove', () => {
+  // 1. Visual/FX picks on S3 airShot/airHit and S6 artyShot/artyHit
+  const h = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 2, col: 1 },
+      { chessId: 'chess_char_2_05_a', row: 2, col: 2 },
+      { chessId: 'chess_char_2_10_a', row: 2, col: 3 },
+      { chessId: 'chess_char_3_08_a', row: 3, col: 1 },
+      { chessId: 'chess_char_4_07_a', row: 3, col: 2 },
+      { chessId: 'chess_char_5_08_a', row: 3, col: 3 },
+    ],
+    enemies: [{ key: 'enemy_dummy', pos: [2, 8] }],
+    count: 6,
+    layers: 0,
+    timeLimit: 120,
+    rect: { r0: 0, r1: 5, c0: 0, c1: 10 },
+  });
+  const fx = [];
+  const origFx = h.b.fx.bind(h.b);
+  h.b.fx = (kind, data) => { fx.push([kind, data]); return origFx(kind, data); };
+  h.step(0.5);
+  const sk = findHybrid(h);
+  // Trigger S3 (Unto My Last Breath) and S6 (Artillery)
+  h.b.dealHPLose({ target: sk, amount: sk.hp * 0.6, silent: true, noHitLimit: true });
+  h.run(12);
+  sk.extraSkills[3].sp = 0; // hold S5 Charge Forth so S6 Artillery fires cleanly
+  h.run(65);
+  const skEvents = fx.filter(([k]) => k === 'steamKnight').map(([, d]) => d);
+  const airShot = skEvents.find((d) => d.kind === 'airShot');
+  const airHit = skEvents.find((d) => d.kind === 'airHit');
+  const artyShot = skEvents.find((d) => d.kind === 'artyShot');
+  const artyHit = skEvents.find((d) => d.kind === 'artyHit');
+  assert.ok(airShot && airShot.look === 7 && airShot.fx === 6, `airShot uses look=7, fx=6 (got ${JSON.stringify(airShot)})`);
+  assert.ok(airHit && airHit.r === 1.0, `airHit uses r=1.0 (got ${JSON.stringify(airHit)})`);
+  assert.ok(artyShot && artyShot.size === 0.56 && artyShot.sizeDown === 0.61 && artyShot.shell === 1, `artyShot uses Yuri shell scale/look (got ${JSON.stringify(artyShot)})`);
+  assert.ok(artyHit && artyHit.r === 1.0, `artyHit uses r=1.0 (got ${JSON.stringify(artyHit)})`);
+
+  // 2. Charge Forth bystander side shove displaces by 0.5 tiles (not 1.5)
+  const h2 = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 2, col: 1 },
+      { chessId: 'chess_char_2_05_a', row: 2, col: 2 },
+      { chessId: 'chess_char_2_10_a', row: 2, col: 3 },
+      { chessId: 'chess_char_3_08_a', row: 3, col: 1 },
+      { chessId: 'chess_char_4_07_a', row: 3, col: 2 },
+      { chessId: 'chess_char_5_08_a', row: 3, col: 3 },
+    ],
+    enemies: [
+      { key: 'enemy_dummy', pos: [2, 9] },
+      { key: 'enemy_slug', pos: [2.8, 6] },
+    ],
+    count: 6,
+    layers: 0,
+    timeLimit: 120,
+    rect: { r0: 0, r1: 5, c0: 0, c1: 10 },
+  });
+  h2.step(0.5);
+  const sk2 = findHybrid(h2);
+  sk2.x = 3;
+  sk2.y = 2;
+  const slug = h2.enemies().find((e) => e.defId === 'enemy_slug');
+  slug.base.moveSpeed = 0;
+  slug.markDirty();
+  const startY = slug.y;
+  const fx2 = [];
+  const origFx2 = h2.b.fx.bind(h2.b);
+  h2.b.fx = (kind, data) => { fx2.push([kind, data]); return origFx2(kind, data); };
+  sk2.extraSkills[3].sp = sk2.extraSkills[3].spCost; // S5 Charge Forth
+  h2.runUntil(() => fx2.some(([k, d]) => k === 'steamKnight' && d?.kind === 'shove'), 10);
+  h2.run(0.4);
+  const shoveEvt = fx2.find(([k, d]) => k === 'steamKnight' && d?.kind === 'shove');
+  assert.ok(shoveEvt, 'Charge Forth emits shove for off-center bystander');
+  const dy = Math.abs(slug.y - startY);
+  assert.ok(dy > 0.25 && dy <= 0.65, `bystander shoved ~0.5 tiles (got dy=${dy.toFixed(3)})`);
+});

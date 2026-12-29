@@ -8,6 +8,7 @@
 - Added a glowing solid golden trail behind Allied Steam Knight when `aspd >= 150` (`+50` ASPD or more) with sub-frame interpolation (`_updateSkTrail` in `public/js/render/units.js`, `trail` FX in `public/js/render/steamKnightFx.js`).
 - Added idle movement toward the bottom-right enemy spawn on normal rounds and full-map patrol on solo boss rounds (staying in-bounds and off `start`/`end` tiles).
 - Hid the unused Steam Gauge in Victoria Mod B / Siege Mod V mode (`public/js/render/steamKnightGauge.js`), set Victoria Mod B HUD thresholds to `[3, 6, 9]` (`shared/ruleData.js`), and exposed live Reforge stats on `unitStatsEntry().skReforge` (`shared/protocol.js`).
+- Adopted Yuri's sandbox URL visual picks in `steamKnightHybrid.js` / `steamKnightFx.js` (Drill-head missile `look: 7`, Horn outfit flight glow `fx: 6` with Armor Piercer `4` fallback when absent, `1.0` blast ring radius, `0.56`/`0.61` Armor Piercer shell scale) and `0.5`-tile Charge Forth bystander side shove (`sk-shoveDist=0.5`).
 
 News:
 - en: Fixed {name:enemy_1533_stmkgt} missing entrance drop, immediate Second Form cast, idle/boss patrol, +50 ASPD golden trail, and {term:维多利亚} Mod B 3-segment HUD display.

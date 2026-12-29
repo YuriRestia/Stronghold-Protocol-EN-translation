@@ -48,7 +48,7 @@ const CHARGE = Object.freeze({
   atkScale: 5.0, // #100 Victoria Mod B: 500% ATK Physical
   pushForce: 6, // #100 Victoria Mod B / Siege Mod V: force 6
   sideDmgScale: 1.0, // [ASSUMED] prototype — from feature/steam-knight-slice — awaiting Fish OK
-  sideShoveDist: 1.5, // [ASSUMED] prototype — from feature/steam-knight-slice — awaiting Fish OK
+  sideShoveDist: 0.5, // [src: Yuri sandbox URL sk-shoveDist=0.5 (#144)]
   shockwaveRadius: 2.0, // [ASSUMED] prototype — Vina combo shockwave AoE radius — awaiting Fish OK
   maxDuration: 15,
 });
@@ -63,6 +63,13 @@ const ARTY = Object.freeze({
   fall: 1.5,
 });
 const ARTY_END = Math.min(ARTY.len, ARTY.first + ARTY.shots * ARTY.every);
+// Visual/VFX picks [src: Yuri sandbox URL (#144) & public/dev/sandbox-steamknight.js START]
+const MISSILE_LOOK = 7; // Drill-head missile (render/steamKnightMissiles.js)
+const MISSILE_FX = 6; // Horn's outfit shell glow (falls back to 4 Armor Piercer glow if absent)
+const SHELL_LOOK = 1; // Armor Piercer steam shell
+const SHELL_SIZE_UP = 0.56;
+const SHELL_SIZE_DOWN = 0.61;
+const BLAST_RING_R = 1.0; // sk-artyRadius=1 / START.airRadius=1 (visual ring only)
 const HP_CUTS_PCT = Object.freeze([
   Object.freeze({ at: 0.16, ratio: 0.5 }),
   Object.freeze({ at: 0.32, ratio: 0 }),
@@ -637,13 +644,13 @@ export function installHybridSteamKnight(battle, unit, opts) {
     recordDmg(tag, dealt);
     if (st.fearDur > 0 && target.alive) battle.applyStatus(target, 'fear', { duration: st.fearDur, source: unit });
     if (tag === 'arty') {
-      battle.fx('steamKnight', { id: unit.id, kind: 'artyHit', x: target.x, y: target.y, target: target.id, r: 0.8 });
+      battle.fx('steamKnight', { id: unit.id, kind: 'artyHit', x: target.x, y: target.y, target: target.id, r: BLAST_RING_R });
     } else if (tag === 'missile') {
-      battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: target.x, y: target.y, target: target.id, r: 0.8 });
+      battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: target.x, y: target.y, target: target.id, r: BLAST_RING_R });
     } else {
-      battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, targets: [target.id], fall: 0.25 });
+      battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, targets: [target.id], fall: 0.25, look: MISSILE_LOOK, fx: MISSILE_FX });
       battle.after(0.25, () => {
-        battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: target.x, y: target.y, target: target.id, r: 0.8 });
+        battle.fx('steamKnight', { id: unit.id, kind: 'airHit', x: target.x, y: target.y, target: target.id, r: BLAST_RING_R });
       }, { owner: unit });
     }
     return true;
@@ -1150,7 +1157,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
             if (!pick || e.hpRatio > pick.hpRatio + 1e-9 || (Math.abs(e.hpRatio - pick.hpRatio) <= 1e-9 && e.id < pick.id)) pick = e;
           }
         }
-        if (pick) battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: idx, targets: [pick.id], fall: 0.4 });
+        if (pick) battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: idx, targets: [pick.id], fall: 0.4, look: MISSILE_LOOK, fx: MISSILE_FX });
       }
       while (st.airFired < st.airSchedule.length && st.animT >= st.airSchedule[st.airFired].at - 1e-9) {
         const shot = st.airSchedule[st.airFired++];
@@ -1544,7 +1551,19 @@ export function installHybridSteamKnight(battle, unit, opts) {
         if (pick) {
           incoming.set(pick, (incoming.get(pick) || 0) + 1);
           const fall = Math.max(TICK, (ARTY.fall + (ARTY.shots - 1) * ARTY.every) / rate);
-          battle.fx('steamKnight', { id: unit.id, kind: 'artyShot', x: unit.x, y: unit.y, shot: st.artyShots, targets: [pick.id], fall, gap: ARTY.every / rate });
+          battle.fx('steamKnight', {
+            id: unit.id,
+            kind: 'artyShot',
+            x: unit.x,
+            y: unit.y,
+            shot: st.artyShots,
+            targets: [pick.id],
+            fall,
+            gap: ARTY.every / rate,
+            size: SHELL_SIZE_UP,
+            sizeDown: SHELL_SIZE_DOWN,
+            shell: SHELL_LOOK,
+          });
           battle.after(fall, () => {
             incoming.set(pick, Math.max(0, (incoming.get(pick) || 0) - 1));
             if (!unit.alive) return;
