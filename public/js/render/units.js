@@ -1372,7 +1372,8 @@ export class UnitView {
         // the skill stance: the flag still on, or its clip's window not yet over — an instant skill's UF.SKILL lasts a
         // single snapshot while the Front model is only being loaded now (剑雨's clip is 2.17 s), and a model built after
         // the flag dropped used to stand in its idle on the Front model: the turn happened, the skill animation did not
-        if (this.flags & UF.SKILL || (this._faceHold > 0 && this._skillFacesFront())) {
+        if ((this.flags & UF.SKILL || (this._faceHold > 0 && this._skillFacesFront()))
+          && !(this.info.defId === 'enemy_1533_stmkgt' && !this.isEnemy)) {
           this.actor.setSkill(true);
           // a late Front model starts the clip from its beginning: keep it on screen for the clip's own length (and its
           // End) instead of the window the flag left
@@ -2161,8 +2162,8 @@ export class UnitView {
     // (fork) a start, once — the event and the snapshot flag both say it (skillCasts)
     if (on && !this.statuses.has('skill')) this.skillCasts++;
     if (on) this.statuses.add('skill'); else this.statuses.delete('skill');
-    if (on) this._castRoles();
-    if (this.actor) this.actor.setSkill(on);
+    if (on && !(this.info.defId === 'enemy_1533_stmkgt' && !this.isEnemy)) this._castRoles();
+    if (this.actor && !(this.info.defId === 'enemy_1533_stmkgt' && !this.isEnemy)) this.actor.setSkill(on);
     // (fork) a form the skill holds (FORMS `skillEnd`: 泥岩 S3's sleep / awake) ends with it, after the actor left the
     // skill, so its leaving clip (Skill_2_End) is the one that plays
     if (!on && this._formSpec()?.skillEnd) this.setForm(null);

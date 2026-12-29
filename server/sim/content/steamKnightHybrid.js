@@ -393,6 +393,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     trailOn: false,
     entrancePlayed: false,
     entranceHoldUntil: -Infinity,
+    boostHoldUntil: -Infinity,
     patrolPts: null,
     patrolIdx: 0,
     idlePost: null,
@@ -828,6 +829,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     clearForm();
     battle.fx('steamKnight', { id: unit.id, kind: 'form2', x: unit.x, y: unit.y });
     battle.fx('steamKnight', { id: unit.id, kind: 'boost', x: unit.x, y: unit.y, dur: REBORN.inv });
+    st.boostHoldUntil = Math.max(st.boostHoldUntil, battle.time + CLIP.boostLen);
     unit.markDirty();
     unit.hp = unit.s.maxHp;
     unit.mem.tempImmune = CTRL_IMMUNE;
@@ -977,6 +979,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
         mods: { moveFlat: PRESSURIZE.moveFlat, aspd: PRESSURIZE.aspd, dmgTakenMul: PRESSURIZE.dmgTakenMul },
       });
       battle.fx('steamKnight', { id: unit.id, kind: 'boost', x: unit.x, y: unit.y, dur: PRESSURIZE.duration });
+      st.boostHoldUntil = Math.max(st.boostHoldUntil, battle.time + CLIP.boostLen);
     },
     onEnd() {
       battle.removeBuff(unit, 'skh:boost');
@@ -1697,7 +1700,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     contactBlock();
     syncTrail();
 
-    if (battle.time < st.entranceHoldUntil - 1e-9) return;
+    if (battle.time < st.entranceHoldUntil - 1e-9 || battle.time < st.boostHoldUntil - 1e-9) return;
     if (st.phase !== 'fight' || !unit.canAct || unit.s.flags.noMove) return;
     if (unit.cast || battle.time < swingEnd() - 1e-9) return;
     if (unit.blocking.some((e) => e.alive)) return;

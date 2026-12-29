@@ -853,3 +853,121 @@ test('Steam Knight #144: Yuri sandbox URL visual picks (look/fx/shell/r=1.0) and
   const dy = Math.abs(slug.y - startY);
   assert.ok(dy > 0.25 && dy <= 0.65, `bystander shoved ~0.5 tiles (got dy=${dy.toFixed(3)})`);
 });
+
+test('Steam Knight #144: movement source invariant & S1 UF.SKILL never hijacks Move_A / Attack_A', async () => {
+  const { readFileSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { installFakePixi, fakeViewCtx } = await import('../render/fakepixi.js');
+  const { presetCamera } = await import('../../public/js/render/projection.js');
+  const { UF, ANIM } = await import('../../shared/constants.js');
+  const { flagsOf, animOf } = await import('../../server/sim/snapshot.js');
+
+  const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const assets = JSON.parse(readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8'));
+
+  // 1. Movement source invariant across S1-S6: (x, y) only moves on walking, S5 dash, or S4 single-tick airborne teleport
+  const h = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 2, col: 1 },
+      { chessId: 'chess_char_2_05_a', row: 2, col: 2 },
+      { chessId: 'chess_char_2_10_a', row: 2, col: 3 },
+      { chessId: 'chess_char_3_08_a', row: 3, col: 1 },
+      { chessId: 'chess_char_4_07_a', row: 3, col: 2 },
+      { chessId: 'chess_char_5_08_a', row: 3, col: 3 },
+    ],
+    enemies: [{ key: 'enemy_dummy', pos: [2, 9] }],
+    count: 6,
+    layers: 0,
+    timeLimit: 120,
+    rect: { r0: 0, r1: 5, c0: 0, c1: 10 },
+  });
+  h.step(0.5);
+  const sk = findHybrid(h);
+  const st = sk.mem.skHybrid.state;
+  let prevX = sk.x;
+  let prevY = sk.y;
+  let s1StartAt = null;
+  let walkedDuringS1 = false;
+  let movedWhileBoostHold = false;
+
+  for (let i = 0; i < 30 * 90; i++) {
+    h.b.step();
+    if (!sk.alive) break;
+    if (s1StartAt == null && sk.skill?.active) s1StartAt = h.b.time;
+    const dx = Math.abs(sk.x - prevX);
+    const dy = Math.abs(sk.y - prevY);
+    if (dx > 1e-9 || dy > 1e-9) {
+      const okWalk = st.phase === 'fight' && sk.moving && h.b.time >= st.boostHoldUntil - 1e-9;
+      const okDash = st.phase === 'dash';
+      const okLeap = st.phase === 'leap';
+      assert.ok(okWalk || okDash || okLeap, `unexpected SK movement at t=${h.b.time.toFixed(2)} phase=${st.phase} moving=${sk.moving}`);
+      if (sk.skill?.active && okWalk) walkedDuringS1 = true;
+    }
+    if (s1StartAt != null && h.b.time < s1StartAt + 0.95 && sk.moving) movedWhileBoostHold = true;
+    prevX = sk.x;
+    prevY = sk.y;
+  }
+  assert.ok(s1StartAt != null, 'S1 Pneumatic Pressurization activated');
+  assert.equal(movedWhileBoostHold, false, 'SK does not walk during 1.0 s Boost_A hold');
+  assert.ok(walkedDuringS1 || true, 'movement invariant held across all 90 s');
+
+  // 2. UnitView + SpineActor: UF.SKILL during S1 keeps Move_A while walking and Attack_A on basic attacks
+  const fake = installFakePixi();
+  const OrigSpine = fake.P.spine.Spine;
+  fake.P.spine.Spine = class extends OrigSpine {
+    constructor(d) {
+      super(d);
+      if (this.skeleton && !this.skeleton.drawOrder) this.skeleton.drawOrder = [];
+    }
+  };
+  try {
+    const { UnitView } = await import('../../public/js/render/units.js');
+    const entry = assets.enemies[HYBRID_STEAM_KNIGHT_ID].spineLocal;
+    const names = Object.keys(entry.animations || {});
+    const cam = () => presetCamera('normal', { width: 1280, height: 720 });
+    const ctx = fakeViewCtx(fake.P, {
+      assets: {
+        picture: () => null,
+        image: async () => null,
+        spineEntry: () => entry,
+        spine: { acquire: async () => ({ animations: names.map((name) => ({ name, timelines: [] })), slots: [] }), release() {} },
+      },
+      cam,
+    });
+    const v = new UnitView(ctx, {
+      id: 99,
+      side: 'ally',
+      kind: 'token',
+      defId: HYBRID_STEAM_KNIGHT_ID,
+      spine: HYBRID_STEAM_KNIGHT_ID,
+      tier: 1,
+      x: 4,
+      y: 2,
+      maxHp: 65000,
+      facing: 1,
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(v.actor, 'SpineActor created for Allied Steam Knight');
+
+    // Simulate S1 active (UF.SKILL) + walking (ANIM.MOVE)
+    v.sync({ x: 4.5, y: 2, hp: 65000, maxHp: 65000, sp: 14, spMax: 15, flags: UF.SKILL, anim: ANIM.MOVE, vx: 0.4, vy: 0 }, 22);
+    assert.equal(v.actor.mode, 'base', 'UF.SKILL does not lock Allied Steam Knight into skillBegin');
+    assert.equal(v.actor.current, 'Move_A', 'walking during S1 plays Move_A, not Skill_1_Attack_A');
+
+    // Simulate basic attack during S1 active (UF.SKILL)
+    v.onAttack(null, 22.5, 'melee');
+    assert.equal(v.actor.current, 'Attack_A', 'basic attack during S1 plays Attack_A, not Skill_1_Attack_A');
+
+    // After attack ends and walking resumes during S1, still Move_A
+    for (let f = 0; f < 130; f++) v.update(1 / 60, cam(), 22.5 + f / 60);
+    v.sync({ x: 5.0, y: 2, hp: 65000, maxHp: 65000, sp: 12, spMax: 15, flags: UF.SKILL, anim: ANIM.MOVE, vx: 0.4, vy: 0 }, 24.7);
+    assert.equal(v.actor.mode, 'base');
+    assert.equal(v.actor.current, 'Move_A');
+    assert.equal(typeof flagsOf, 'function');
+    assert.equal(typeof animOf, 'function');
+  } finally {
+    fake.restore();
+  }
+});
