@@ -47,6 +47,7 @@ const OUT = path.join(DIR, 'out');
 const PID = path.join(DIR, 'run.pid');
 const STOP = path.join(DIR, 'STOP');
 const RUNTIME_CFG = path.join(DIR, 'local', 'runtime.json');
+const STATUS_FILE = path.join(DIR, 'status.json');
 const HARD_CAP_MS = 10 * 60 * 1000;
 const TICK_MS = 5000;
 
@@ -56,7 +57,7 @@ export function resolveRuntimeLimits(base, cfg = null, now = Date.now()) {
   const maxInt = (v, fb) => (Number.isInteger(Number(v)) && Number(v) >= 1 ? Number(v) : fb);
   const cpuBase = pct(cfg?.cpu, pct(base?.cpu, 80));
   const mem = pct(cfg?.mem, pct(base?.mem, 80));
-  const max = maxInt(cfg?.max, maxInt(base?.max, 1));
+  const maxBase = maxInt(cfg?.max, maxInt(base?.max, 1));
   const paused = Boolean(cfg?.paused);
   const allowQuiet = cfg?.allowQuiet !== undefined
     ? Boolean(cfg.allowQuiet)
@@ -65,14 +66,19 @@ export function resolveRuntimeLimits(base, cfg = null, now = Date.now()) {
       : Boolean(base?.allowQuiet);
 
   let boostCpu = Number(base?.boostCpu) || 0;
+  let boostMax = maxInt(base?.boostMax, 0);
   let boostUntil = Number(base?.boostUntil) || 0;
-  if (cfg && (cfg.boostCpu !== undefined || cfg.boostUntil !== undefined)) {
+  if (cfg && (cfg.boostCpu !== undefined || cfg.boostMax !== undefined || cfg.boostUntil !== undefined)) {
     if (Number(cfg.boostCpu) === 0 || Number(cfg.boostUntil) === 0 || cfg.boostUntil === null) {
       boostCpu = 0;
+      boostMax = 0;
       boostUntil = 0;
     } else {
       if (Number.isFinite(Number(cfg.boostCpu)) && Number(cfg.boostCpu) >= 1 && Number(cfg.boostCpu) <= 100) {
         boostCpu = Number(cfg.boostCpu);
+      }
+      if (Number.isInteger(Number(cfg.boostMax)) && Number(cfg.boostMax) >= 1) {
+        boostMax = Number(cfg.boostMax);
       }
       if (cfg.boostUntil != null) {
         const parsed = typeof cfg.boostUntil === 'number' ? cfg.boostUntil : Date.parse(String(cfg.boostUntil));
@@ -84,7 +90,7 @@ export function resolveRuntimeLimits(base, cfg = null, now = Date.now()) {
   return {
     cpu: boostActive ? boostCpu : cpuBase,
     mem,
-    max,
+    max: boostActive && boostMax >= 1 ? boostMax : maxBase,
     paused,
     allowQuiet,
     boostActive,
@@ -148,6 +154,7 @@ export function formatHelp() {
     '  --mem N               Memory utilization limit % (default 80)',
     '  --max N               Max concurrent chunks (default cpus - 1)',
     '  --boost-cpu N         Temporary CPU limit % for --boost-hours H',
+    '  --boost-max N         Temporary max concurrent chunks during boost',
     '  --boost-hours H       Duration in hours for --boost-cpu',
     '  --allow-quiet         Allow idling/exiting when all finite chunks finish (do not extend limit-is-soft jobs)',
     '',
@@ -156,6 +163,7 @@ export function formatHelp() {
     '  --mem N               Override memory limit % (1-100)',
     '  --max N               Override max concurrent chunks',
     '  --boost-cpu N         Set temporary CPU boost % (0 or --clear-boost to clear)',
+    '  --boost-max N         Set temporary max concurrent chunks during boost',
     '  --boost-hours H       Set boost duration in hours from now',
     '  --allow-quiet         Enable allow-quiet mode live',
     '  --no-allow-quiet      Disable allow-quiet mode live (resume limit-is-soft expansion)',
@@ -375,18 +383,65 @@ function loadRuntimeConfig() {
   }
 }
 
+function readStatusFile() {
+  if (!fs.existsSync(STATUS_FILE)) return null;
+  try { return JSON.parse(fs.readFileSync(STATUS_FILE, 'utf8')); } catch { return null; }
+}
+
+function writeStatusFile(data) {
+  try {
+    fs.mkdirSync(path.dirname(STATUS_FILE), { recursive: true });
+    const tmp = `${STATUS_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(data)}\n`);
+    fs.renameSync(tmp, STATUS_FILE);
+  } catch { /* best-effort */ }
+}
+
+function firstErrorLine(jobId) {
+  try {
+    const p = path.join(OUT, jobId, '.last-error.log');
+    if (!fs.existsSync(p)) return '';
+    return fs.readFileSync(p, 'utf8').split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, 120) || '';
+  } catch { return ''; }
+}
+
 function status() {
   const jobs = loadJobs();
   const pid = readPid();
-  console.log(pid && alive(pid) ? `compute: running (pid ${pid})` : 'compute: not running');
+  const isRunning = !!(pid && alive(pid));
+  console.log(isRunning ? `compute: running (pid ${pid})` : 'compute: not running');
   const cfg = loadRuntimeConfig();
   if (cfg) console.log(`  runtime config (${RUNTIME_CFG}): ${JSON.stringify(cfg)}`);
+  const live = isRunning ? readStatusFile() : null;
+  if (live && live.limits) {
+    const l = live.limits;
+    const loadStr = live.load ? ` cpu=${live.load.cpu?.toFixed?.(1) ?? '?'}% mem=${live.load.mem?.toFixed?.(1) ?? '?'}%` : '';
+    const boostStr = l.boostActive ? ` boostUntil=${new Date(l.boostUntil).toISOString()}` : '';
+    console.log(`  active: limits(cpu=${l.cpu}% mem=${l.mem}% max=${l.max}${boostStr}) target=${live.target} running=${live.running?.length ?? 0}${loadStr}`);
+  }
+  const runningByJob = new Map();
+  if (live && Array.isArray(live.running)) {
+    for (const r of live.running) runningByJob.set(r.jobId, (runningByJob.get(r.jobId) || 0) + 1);
+  }
   for (const j of jobs) {
     const total = totalChunks(j);
     const soft = isSoftLimit(j);
     const done = countDone(j, fs.existsSync, { includeSoft: soft });
     const totalStr = total != null ? ` of ${total}${soft ? '*' : ''}` : '';
-    console.log(`  ${j.id}: ${done}${totalStr} chunks done${soft ? ' (soft limit)' : ''}${j.ref ? ` (ref ${j.ref})` : ''}${j.after ? ` (after ${j.after.join(', ')})` : ''}`);
+    const unmet = (j.after ?? []).filter((id) => { const o = jobs.find((x) => x.id === id); return !o || !isDone(o, fs.existsSync); });
+    const waitStr = unmet.length ? ` (waiting on ${unmet.join(', ')})` : '';
+    const rc = runningByJob.get(j.id) || 0;
+    const runStr = rc > 0 ? ` [running: ${rc}]` : '';
+    const jst = live?.jobs?.[j.id];
+    let errStr = '';
+    if (jst?.disabledByTimeouts) errStr = ' [TIMEOUT-DISABLED]';
+    else if ((jst?.failed || 0) >= 3) errStr = ` [FAILED x${jst.failed}: ${jst.lastError || 'unknown'}]`;
+    else if ((jst?.failed || 0) > 0) errStr = ` [retrying x${jst.failed}: ${jst.lastError || 'unknown'}]`;
+    else if (!isDone(j, fs.existsSync)) {
+      const le = firstErrorLine(j.id);
+      if (le) errStr = ` [last-error: ${le}]`;
+    }
+    console.log(`  ${j.id}: ${done}${totalStr} chunks done${soft ? ' (soft limit)' : ''}${j.ref ? ` (ref ${j.ref})` : ''}${j.after ? ` (after ${j.after.join(', ')})` : ''}${waitStr}${runStr}${errStr}`);
   }
   if (!jobs.length) console.log('  no jobs (compute/jobs/*.json, compute/local/jobs/*.json)');
 }
@@ -416,6 +471,7 @@ async function run(opts) {
     return s;
   };
   const boostCpu = opts.boostCpu > 0 ? opts.boostCpu : 0;
+  const boostMax = opts.boostMax > 0 ? opts.boostMax : 0;
   const boostHours = opts.boostHours > 0 ? opts.boostHours : 0;
   const baseOpts = {
     cpu: opts.cpu,
@@ -423,6 +479,7 @@ async function run(opts) {
     max: opts.max,
     allowQuiet: Boolean(opts.allowQuiet),
     boostCpu,
+    boostMax,
     boostUntil: boostCpu && boostHours ? Date.now() + boostHours * 3600 * 1000 : 0,
   };
   let eff = resolveRuntimeLimits(baseOpts, loadRuntimeConfig(), Date.now());
@@ -456,7 +513,12 @@ async function run(opts) {
     const rec = { child, started, job };
     running.set(key, rec);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; console.error(`compute: ${key} hit the 10 minute cap, killed`); child.kill(); }, HARD_CAP_MS);
+    const capMs = job.timeoutMs > 0
+      ? Math.min(30 * 60 * 1000, Number(job.timeoutMs))
+      : job.timeoutMin > 0
+        ? Math.min(30, Number(job.timeoutMin)) * 60 * 1000
+        : HARD_CAP_MS;
+    const timer = setTimeout(() => { timedOut = true; console.error(`compute: ${key} hit the ${Math.round(capMs / 60000)} minute cap, killed`); child.kill(); }, capMs);
     let settled = false;
     const finish = (code, err) => {
       if (settled) return;
@@ -468,29 +530,29 @@ async function run(opts) {
       const secs = Math.round(ms / 1000);
       if (!err && code === 0 && fs.existsSync(tmp)) {
         try {
-          fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
+          fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0; st.lastError = '';
           console.log(`compute: ${key} done in ${secs}s`);
         } catch (renErr) {
           if (renErr?.code === 'ENOENT' && fs.existsSync(info.file)) {
-            job.failed = 0; st.failed = 0;
+            job.failed = 0; st.failed = 0; st.lastError = '';
             console.log(`compute: ${key} done in ${secs}s (output already present)`);
           } else {
             fs.rmSync(tmp, { force: true });
-            st.failed += 1; job.failed = st.failed;
+            st.failed += 1; job.failed = st.failed; st.lastError = renErr.message;
             console.error(`compute: ${key} rename failed (${renErr.message}), ${st.failed} in a row`);
           }
         }
       } else if (!err && job.capture && job.keepOnFail && code != null && fs.existsSync(tmp)) {
         try {
-          fs.appendFileSync(tmp, `\nexit ${code}\n`); fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0;
+          fs.appendFileSync(tmp, `\nexit ${code}\n`); fs.renameSync(tmp, info.file); job.failed = 0; st.failed = 0; st.lastError = '';
           console.log(`compute: ${key} finished with exit ${code} (kept) in ${secs}s`);
         } catch (renErr) {
           if (renErr?.code === 'ENOENT' && fs.existsSync(info.file)) {
-            job.failed = 0; st.failed = 0;
+            job.failed = 0; st.failed = 0; st.lastError = '';
             console.log(`compute: ${key} finished with exit ${code} (kept, output already present) in ${secs}s`);
           } else {
             fs.rmSync(tmp, { force: true });
-            st.failed += 1; job.failed = st.failed;
+            st.failed += 1; job.failed = st.failed; st.lastError = renErr.message;
             console.error(`compute: ${key} rename failed (${renErr.message}), ${st.failed} in a row`);
           }
         }
@@ -511,6 +573,7 @@ async function run(opts) {
           try { fs.writeFileSync(path.join(OUT, job.id, '.last-error.log'), errBuf); } catch { /* best-effort */ }
         }
         const firstLine = errBuf.split(/\r?\n/).find((l) => l.trim()) || '';
+        st.lastError = firstLine ? firstLine.slice(0, 120) : (err ? err.message : `exit ${code}`);
         console.error(`compute: ${key} failed (${err ? err.message : `exit ${code}`}), ${st.failed} in a row${firstLine ? `: ${firstLine.slice(0, 120)}` : ''}`);
       }
     };
@@ -550,7 +613,8 @@ async function run(opts) {
         lastEffSig = effSig;
         console.log(`compute: runtime config -> cpu ${eff.cpu}% mem ${eff.mem}% max ${effMax}${eff.allowQuiet ? ' [allow-quiet]' : ''}${eff.paused ? ' [PAUSED]' : ''}${eff.boostActive ? ` [BOOST until ${new Date(eff.boostUntil).toISOString()}]` : ''}`);
       }
-      target = retarget(target, sampleLoad(), lim, effMax);
+      const loadNow = sampleLoad();
+      target = retarget(target, loadNow, lim, effMax);
       if (drain && (drain.disabled || drain.disabledByTimeouts || (drain.failed || 0) >= 3 || (isDone(drain) && !(allowSoft && isSoftLimit(drain))))) drain = null;
       const runKeys = () => new Set(running.keys());
       const state = loopState(freshJobs, freshAll, fs.existsSync, { allowQuiet: eff.allowQuiet });
@@ -567,17 +631,17 @@ async function run(opts) {
       for (const s of jobStats.values()) totalWallMs += s.wallMs;
       for (const r of running.values()) totalWallMs += Math.max(0, now - r.started);
       const hasUnboundedOther = openAll.some((j) => j.maxCpuShare == null);
-      const open = openAll.filter((j) => {
+      const isOpenJob = (j) => {
         const runningCount = [...running.values()].filter((r) => r.job.id === j.id).length;
         const st = statsFor(j.id);
-        return !jobThrottled(j, { runningCount, now, lastLaunch: st.lastLaunch, jobWallMs: st.wallMs, totalWallMs, hasUnboundedOther });
-      });
+        return !jobThrottled(j, { runningCount, now: Date.now(), lastLaunch: st.lastLaunch, jobWallMs: st.wallMs, totalWallMs, hasUnboundedOther });
+      };
       const exclusiveOn = [...running.values()].some((r) => r.job.exclusive);
       if (drain) { if (!running.size) { launch(drain, { allowSoft }); drain = null; } }
       else if (!exclusiveOn) {
-        let guard = open.length;
-        while (open.length && running.size < target && guard-- > 0) {
-          const candidates = open.map((j) => {
+        let guard = Math.max(1, target - running.size);
+        while (running.size < target && guard-- > 0) {
+          const candidates = openAll.filter(isOpenJob).map((j) => {
             const idx = nextChunk(j, runKeys(), fs.existsSync, { allowSoft });
             return { job: j, idx, weight: idx === -1 ? 0 : jobWeight(j, idx) };
           }).filter((c) => c.idx !== -1);
@@ -589,6 +653,18 @@ async function run(opts) {
           if (j.exclusive) break;
         }
       }
+      writeStatusFile({
+        pid: process.pid,
+        updatedAt: new Date().toISOString(),
+        limits: eff,
+        target,
+        load: loadNow,
+        running: [...running.entries()].map(([key, r]) => ({ key, jobId: r.job.id, started: r.started })),
+        jobs: Object.fromEntries(freshAll.map((j) => {
+          const st = statsFor(j.id);
+          return [j.id, { failed: st.failed, timeouts: st.timeouts, disabledByTimeouts: st.disabledByTimeouts, lastError: st.lastError || '' }];
+        })),
+      });
       if (!running.size && !drain && loopState(freshJobs, freshAll, fs.existsSync, { allowQuiet: eff.allowQuiet }) === 'stuck') {
         console.error('\n!!!!!!!! compute: no runnable job left (failing, disabled, or blocked on "after"), exiting !!!!!!!!\n');
         process.exitCode = 2;
@@ -597,7 +673,7 @@ async function run(opts) {
     } else if (!running.size) break;
     await new Promise((r) => setTimeout(r, TICK_MS));
   }
-  fs.rmSync(PID, { force: true }); fs.rmSync(STOP, { force: true });
+  fs.rmSync(PID, { force: true }); fs.rmSync(STOP, { force: true }); fs.rmSync(STATUS_FILE, { force: true });
   console.log('compute: stopped.');
 }
 
@@ -613,13 +689,14 @@ function handleConfig(a) {
   const mem = val('--mem');
   const max = val('--max');
   const boostCpu = val('--boost-cpu');
+  const boostMax = val('--boost-max');
   const boostHours = val('--boost-hours');
   const pause = a.includes('--pause');
   const resume = a.includes('--resume');
   const allowQuiet = a.includes('--allow-quiet');
   const noAllowQuiet = a.includes('--no-allow-quiet');
   const clearBoost = a.includes('--clear-boost');
-  const hasChange = [cpu, mem, max, boostCpu, boostHours].some((v) => v != null) || pause || resume || allowQuiet || noAllowQuiet || clearBoost;
+  const hasChange = [cpu, mem, max, boostCpu, boostMax, boostHours].some((v) => v != null) || pause || resume || allowQuiet || noAllowQuiet || clearBoost;
   if (!hasChange) {
     const cur = loadRuntimeConfig();
     console.log(cur ? `compute: runtime config (${RUNTIME_CFG}): ${JSON.stringify(cur)}` : 'compute: runtime config: defaults (no compute/local/runtime.json)');
@@ -634,9 +711,10 @@ function handleConfig(a) {
   if (resume) next.paused = false;
   if (allowQuiet) next.allowQuiet = true;
   if (noAllowQuiet) next.allowQuiet = false;
-  if (clearBoost) { delete next.boostCpu; delete next.boostUntil; }
-  else if (boostCpu != null && Number.isFinite(boostCpu)) {
-    next.boostCpu = boostCpu;
+  if (clearBoost) { delete next.boostCpu; delete next.boostMax; delete next.boostUntil; }
+  else {
+    if (boostCpu != null && Number.isFinite(boostCpu)) next.boostCpu = boostCpu;
+    if (boostMax != null && Number.isInteger(boostMax) && boostMax >= 1) next.boostMax = boostMax;
     if (boostHours != null && Number.isFinite(boostHours) && boostHours > 0) {
       next.boostUntil = new Date(Date.now() + boostHours * 3600 * 1000).toISOString();
     }
@@ -675,6 +753,7 @@ function main() {
     mem: val('--mem', 80),
     max: val('--max', Math.max(1, os.cpus().length - 1)),
     boostCpu: val('--boost-cpu', 0),
+    boostMax: val('--boost-max', 0),
     boostHours: val('--boost-hours', 0),
     allowQuiet: a.includes('--allow-quiet'),
   });

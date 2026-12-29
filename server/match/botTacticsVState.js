@@ -21,7 +21,7 @@ export const VSTATE_SHOP = defineTactic({
   describe: 'GBDT V(state)-guided macro shop buys and level-ups before fallback tactics',
   params: {
     modelKey: modelKeyParam,
-    buyGainMin: num(0, 0.2, 0.005),
+    buyGainMin: num(0, 1, 0.005),
     levelGainMin: num(0, 0.2, 0.01),
     fromRound: int(1, 14, 2),
   },
@@ -46,7 +46,7 @@ export const VSTATE_SHOP = defineTactic({
     *buyLoopSteps(ctx) {
       const { match: m, player: ps, params: p, args: [opts = {}] } = ctx;
       const model = getModel(p.modelKey);
-      if (model && !opts?.fillOnly && m.round >= p.fromRound) {
+      if (model && !opts?.fillOnly && m.round >= p.fromRound && p.buyGainMin < 0.95) {
         for (let guard = 0; guard < 4; guard++) {
           if (freeSlot(ps.hand) < 0) break;
           const vBase = gbdtPredict(model, extractLiveStateFeatures(m, ps));

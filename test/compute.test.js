@@ -218,3 +218,27 @@ test('resolveRuntimeLimits allowQuiet and timeoutLimitOf parsing', () => {
   assert.equal(timeoutLimitOf({ disableAfterNTimeouts: 2 }), 2);
   assert.equal(timeoutLimitOf({}), null);
 });
+
+test('resolveRuntimeLimits boostMax overrides max while boostActive and reverts after expiry', () => {
+  const now = 1_700_000_000_000;
+  const base = { cpu: 80, mem: 80, max: 24, boostCpu: 0, boostMax: 0, boostUntil: 0 };
+  const active = resolveRuntimeLimits(base, {
+    boostCpu: 100, boostMax: 28, boostUntil: new Date(now + 60000).toISOString(),
+  }, now);
+  assert.equal(active.boostActive, true);
+  assert.equal(active.cpu, 100);
+  assert.equal(active.max, 28);
+  const expired = resolveRuntimeLimits(base, {
+    boostCpu: 100, boostMax: 28, boostUntil: new Date(now - 1000).toISOString(),
+  }, now);
+  assert.equal(expired.boostActive, false);
+  assert.equal(expired.cpu, 80);
+  assert.equal(expired.max, 24);
+});
+
+test('vstate-shop accepts buyGainMin 0.99 without throwing', async () => {
+  const { resolveParams } = await import('../server/match/botTactics.js');
+  const { VSTATE_SHOP } = await import('../server/match/botTacticsVState.js');
+  const p = resolveParams(VSTATE_SHOP, { buyGainMin: 0.99, levelGainMin: 0.015, fromRound: 2 });
+  assert.equal(p.buyGainMin, 0.99);
+});
