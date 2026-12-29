@@ -736,13 +736,14 @@ export function TokenDetail({ token, piece, ownerId = null, skin = null, snapHp 
   const talents = (v0?.talents || []).filter((t) => t && t.name && t.desc);
   const skill = v0?.skill && v0.skill.desc && !/^skcom_withdraw/.test(String(v0.skill.skillId || '')) ? v0.skill : null;
   const hybridSkills = token?.tokenId === 'enemy_1533_stmkgt' ? [
-    [t('蒸汽增压'), t('45技力（初始25），持续15秒：移动速度+0.3，攻击速度+100，受到的伤害降低30%，获得控制免疫（仅一阶段）。')],
-    [t('猛烈攻势'), t('4点攻击回复技力：短暂蓄力后对目标发动3次125%攻击力的物理斩击。')],
-    [t('直到生命尽头'), t('生命阈值或濒死触发：升空并向最多1/2名（一/二阶段）高生命上限目标所在3×3区域发射8枚50%/40%攻击力法术导弹，首次触发【重铸】。')],
-    [t('战术飞跃'), t('50技力（可蓄力至100过载）：跃向密集地面敌人，造成100%/200%攻击力物理伤害；过载时范围扩大、改为微推并获得10秒攻速+100。')],
-    [t('奋力冲锋'), t('50技力（6维多利亚或维娜联动启用）：蓄力后向目标冲锋，沿途拖拽或推开敌人，命中造成500%攻击力物理伤害并力度6推开。')],
-    [t('炮击'), t('60技力：原地连续发射5枚分散炮弹，继承【直到生命尽头】导弹伤害与附加效果，期间保持阻挡。')],
+    { slot: 'S1', skillId: 'skh_pressurization', name: t('蒸汽增压'), spType: 'INCREASE_WITH_TIME', skillType: 'AUTO', initSp: 25, spCost: 45, duration: 15, desc: t('移动速度+0.3，攻击速度+100，受到的伤害降低30%，获得控制免疫（仅一阶段）。') },
+    { slot: 'S2', skillId: 'skh_furious_defense', name: t('猛烈攻势'), spType: 'INCREASE_WHEN_ATTACK', skillType: 'AUTO', initSp: 0, spCost: 4, duration: 0, desc: t('短暂蓄力后对目标发动3次125%攻击力的物理斩击。') },
+    { slot: 'S3', skillId: 'skh_last_breath', name: t('直到生命尽头'), spType: 'ON_DEPLOY', skillType: 'PASSIVE', initSp: 0, spCost: 0, duration: 0, desc: t('生命阈值或濒死触发：升空并向最多1/2名（一/二阶段）高生命上限目标所在3×3区域发射8枚50%/40%攻击力法术导弹，首次触发【重铸】。') },
+    { slot: 'S4', skillId: 'skh_tactical_leap', name: t('战术飞跃'), spType: 'INCREASE_WITH_TIME', skillType: 'AUTO', initSp: 0, spCost: 50, duration: 0, desc: t('跃向密集地面敌人，造成100%攻击力物理伤害；可蓄力至100【过载】：范围扩大、伤害提升至200%并获得10秒攻速+100。') },
+    { slot: 'S5', skillId: 'skh_charge_forth', name: t('奋力冲锋'), spType: 'INCREASE_WITH_TIME', skillType: 'AUTO', initSp: 0, spCost: 50, duration: 0, desc: t('（6维多利亚或维娜联动启用）蓄力后向目标冲锋，沿途拖拽或推开敌人，命中造成500%攻击力物理伤害并力度6推开。') },
+    { slot: 'S6', skillId: 'skh_artillery', name: t('炮击'), spType: 'INCREASE_WITH_TIME', skillType: 'AUTO', initSp: 0, spCost: 60, duration: 0, desc: t('原地连续发射5枚分散炮弹，继承【直到生命尽头】导弹伤害与附加效果，期间保持阻挡。') },
   ] : null;
+  const rf = token?.tokenId === 'enemy_1533_stmkgt' && live?.skReforge ? live.skReforge : null;
   const hint = piece ? summonDeployHint(token) : null;
   return html`
     <div class="dhead dhead--item">
@@ -760,7 +761,31 @@ export function TokenDetail({ token, piece, ownerId = null, skin = null, snapHp 
     </div>
     ${hint ? html`<p class="dhint"><${Icon} name="info" />${hint}</p>` : null}
     ${token.descRaw || token.desc ? html`<${Section} title=${t('说明')}><${RichText} as="p" text=${token.descRaw || token.desc} class="dtext" /><//>` : null}
-    ${hybridSkills ? html`<${Section} title=${t('技能')} micro="SKILL">${hybridSkills.map(([name, desc], i) => html`<p class="dtext" key=${i}><b>${name}</b> ${desc}</p>`)}<//>` : null}
+    ${rf ? html`<${Section} title=${t('重铸')} micro="REFORGE" class="dsec--reforge">
+      <p class="dtext">${t('剩余重铸次数：{x0}', { x0: rf.left ?? 0 })}</p>
+      <p class="dtext">${t('当前重铸增益：')}</p>
+      <ul class="dabil">
+        <li>${t('+{x1} 攻击', { x1: rf.atk ?? 0 })}</li>
+        <li>${t('+{x2} 攻击速度', { x2: rf.aspd ?? 0 })}</li>
+        <li>${t('+{x3} 生命上限', { x3: rf.hp ?? 0 })}</li>
+        <li>${t('+{x4} 阻挡数', { x4: rf.block ?? 0 })}</li>
+        <li>${t('+{x5}% 庇护', { x5: rf.sanctuaryPct ?? 0 })}</li>
+        <li>${t('【奋力冲锋】推力 +{x6}', { x6: rf.shiftForce ?? 0 })}</li>
+        <li>${t('每次命中额外造成 {x7}% 攻击力的灼燃损伤', { x7: rf.burnPct ?? 0 })}</li>
+        <li>${t('【直到生命尽头】的导弹使目标恐惧 {x8} 秒', { x8: rf.fearDur ?? 0 })}</li>
+      </ul>
+    <//>` : null}
+    ${hybridSkills ? html`<${Section} title=${t('技能')} micro="SKILL" class="dsec--skill">${hybridSkills.map((sk) => html`
+      <div key=${sk.skillId} class="dskill-item">
+        <div class="dskill" data-skill=${sk.skillId}>
+          <span class="dskill__icon dskill__icon--empty"><b class="num">${sk.slot}</b></span>
+          <div class="dskill__meta">
+            <b class="dskill__name"><span class="dskill__slot num">${sk.slot}</span>${sk.name}</b>
+            <div class="dskill__tags">${skillTags(sk)}</div>
+          </div>
+        </div>
+        <${RichText} as="p" text=${sk.desc} class="dtext" />
+      </div>`)}<//>` : null}
     ${skill ? html`<${Section} title=${t('技能')}><p class="dtext"><b>${skill.name}</b> ${skill.desc}</p><//>` : null}
     ${talents.length ? html`<${Section} title=${t('天赋')}>${talents.map((t, i) => html`<p class="dtext" key=${i}><b>${t.name}</b> ${t.desc}</p>`)}<//>` : null}`;
 }
