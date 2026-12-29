@@ -1576,6 +1576,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
         case 'zanHold':
           sound('hold');
           break;
+        case 'trail':
+          if (v) v._skTrailOn = !!d.on;
+          break;
         case 'dashTurn': {
           const j = id != null ? jets.get(id) : null;
           if (j) {

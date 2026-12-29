@@ -1252,7 +1252,7 @@ export class SpineActor {
     const m = Number(mix) > 0 ? Number(mix) : 0.08;
     const opts = ts !== 1 ? { mix: m, timeScale: ts, start } : { mix: m, start };
     this._play(clip, false, opts);
-    this.changeUntil = hold ? Infinity : this.clock + Math.max(0, (fit > 0 ? fit : this.dur(clip)) - start);
+    this.changeUntil = hold ? Infinity : this.clock + Math.max(0, (this.dur(clip) - start) / ts);
   }
 
   // (fork) a clip added to the data after this actor was built (render/steamKnightClips.js) counts once it is there

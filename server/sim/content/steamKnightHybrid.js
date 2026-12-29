@@ -383,10 +383,16 @@ export function installHybridSteamKnight(battle, unit, opts) {
     artyShots: 0,
     artyIncoming: null,
     rebornLeft: 0,
+    trailOn: false,
+    entrancePlayed: false,
+    entranceHoldUntil: -Infinity,
+    patrolPts: null,
+    patrolIdx: 0,
+    idlePost: null,
   };
 
-  const soloWide = (battle.kind === 'boss' || battle.kind === 'hidden') && battle.players.length === 1 && battle.rect.c1 > 10;
-  const inSoloHalf = (c) => !soloWide || (unit.x <= 10 ? c <= 10 : c >= 10);
+  const multiWide = (battle.kind === 'boss' || battle.kind === 'hidden') && battle.players.length > 1 && battle.rect.c1 > 10;
+  const inSoloHalf = (c) => !multiWide || (unit.x <= 10 ? c <= 10 : c >= 10);
   const walkableTile = (r, c) => battle.grid.inRect(r, c) && battle.grid.groundPassable(r, c) && inSoloHalf(c) && isNormalTile(battle, r, c);
   const clearWalkLine = (x0, y0, x1, y1) => {
     const dx = x1 - x0;
@@ -412,6 +418,117 @@ export function installHybridSteamKnight(battle, unit, opts) {
     if (!a || !(a.dur > 0) || !(iv > 0)) return unit.lastCastAt + CLIP.attackLen;
     const max = Number.isFinite(a.maxScale) ? (a.maxScale < 0 ? Infinity : a.maxScale) : 1;
     return unit.lastCastAt + a.dur * Math.min(max, Math.max(0.25, iv / a.dur));
+  };
+
+  const syncTrail = () => {
+    const on = num(unit.s?.aspd, 100) >= 150;
+    if (on !== st.trailOn) {
+      st.trailOn = on;
+      battle.fx('steamKnight', { id: unit.id, kind: 'trail', on });
+    }
+  };
+
+  const playEntrance = () => {
+    if (st.entrancePlayed) return;
+    st.entrancePlayed = true;
+    st.entranceHoldUntil = battle.time + CLIP.landTouch;
+    battle.fx('steamKnight', { id: unit.id, kind: 'entrance', x: unit.x, y: unit.y, touchdownIn: CLIP.landTouch });
+    phaseFx('skDrop', { dur: CLIP.landLen });
+    battle.fx('steamKnight', { id: unit.id, kind: 'landing', x: unit.x, y: unit.y, leap: false, reward: true });
+    battle.after(CLIP.landTouch, () => {
+      if (unit.alive) battle.fx('steamKnight', { id: unit.id, kind: 'touchdown', x: unit.x, y: unit.y, reward: true, r: LEAP.rewardRadius });
+    }, { owner: unit });
+    battle.after(CLIP.landLen, () => {
+      if (unit.alive && st.phase === 'fight') clearForm();
+    }, { owner: unit });
+  };
+
+  const nearestWalkable = (tr, tc) => {
+    const R = battle.rect;
+    const cr = Math.max(R.r0, Math.min(R.r1, tr));
+    const cc = Math.max(R.c0, Math.min(R.c1, tc));
+    if (walkableTile(cr, cc)) return [cr, cc];
+    let best = null;
+    let bd = Infinity;
+    for (let rad = 1; rad <= 6; rad++) {
+      for (let r = cr - rad; r <= cr + rad; r++) {
+        for (let c = cc - rad; c <= cc + rad; c++) {
+          if (!walkableTile(r, c)) continue;
+          const d = (r - cr) * (r - cr) + (c - cc) * (c - cc);
+          if (d < bd) { bd = d; best = [r, c]; }
+        }
+      }
+      if (best) return best;
+    }
+    return null;
+  };
+
+  const ensurePatrol = () => {
+    if (st.patrolPts !== null || st.idlePost !== null) return;
+    const R = battle.rect;
+    if (battle.kind === 'boss' || battle.kind === 'hidden') {
+      const pts = [];
+      const addPt = (r, c) => {
+        const w = nearestWalkable(Math.round(r), Math.round(c));
+        if (w && !pts.some(([pr, pc]) => pr === w[0] && pc === w[1])) pts.push(w);
+      };
+      for (const rt of battle.routes || []) {
+        if (!rt || rt.motion !== 'WALK') continue;
+        for (const cp of rt.checkpoints || []) {
+          if (Array.isArray(cp?.position)) addPt(cp.position[0], cp.position[1]);
+          else if (Array.isArray(cp?.pos)) addPt(cp.pos[0], cp.pos[1]);
+        }
+        if (Array.isArray(rt.start)) addPt(rt.start[0], rt.start[1]);
+      }
+      const midR = Math.round((R.r0 + R.r1) / 2);
+      const q1 = Math.round(R.c0 + (R.c1 - R.c0) * 0.25);
+      const q2 = Math.round((R.c0 + R.c1) / 2);
+      const q3 = Math.round(R.c0 + (R.c1 - R.c0) * 0.75);
+      addPt(midR, q1);
+      addPt(midR, q2);
+      addPt(midR, q3);
+      pts.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+      // Sweep left -> right -> back so patrol doesn't jump across the map
+      if (pts.length > 2) {
+        const back = pts.slice(1, -1).reverse();
+        st.patrolPts = [...pts, ...back];
+      } else {
+        st.patrolPts = pts;
+      }
+      st.idlePost = [];
+      return;
+    }
+    // Normal round: walkable tile closest to bottom-rightmost ground enemy spawn
+    let targetSpawn = [R.r1, R.c1];
+    let bestScore = -Infinity;
+    for (const rt of battle.routes || []) {
+      if (!rt || rt.motion !== 'WALK' || !Array.isArray(rt.start)) continue;
+      const sc = rt.start[0] + rt.start[1];
+      if (sc > bestScore) { bestScore = sc; targetSpawn = rt.start; }
+    }
+    st.idlePost = nearestWalkable(Math.round(targetSpawn[0]), Math.round(targetSpawn[1])) || [];
+    st.patrolPts = [];
+  };
+
+  const reforgeChancesLeft = () => {
+    if (st.vicCount >= 9) return Math.max(0, 5 - st.totalS3Casts);
+    if (st.vicCount >= 6) return Math.max(0, 2 - stats.reforges);
+    return Math.max(0, 1 - stats.reforges);
+  };
+
+  const syncReforgeInfo = () => {
+    const curRef = unit.findBuff('skh:reforge')?.mods || {};
+    unit.mem.skReforge = {
+      left: reforgeChancesLeft(),
+      atk: Math.round(curRef.atkFlat || 0),
+      aspd: Math.round(curRef.aspd || 0),
+      hp: Math.round(curRef.hpFlat || 0),
+      block: Math.round(curRef.blockCnt || 0),
+      sanctuaryPct: Math.round(Math.min(1, st.sanctuary) * 100),
+      shiftForce: Math.round(st.shiftForce),
+      burnPct: Math.round(st.burnRatio * 100),
+      fearDur: Math.round(st.fearDur * 10) / 10,
+    };
   };
 
   // PR #111 #7808627258 (Fish, 2026-12-17): floor at 1x so slowdowns (e.g. BornWeak) do not prolong animations (matches steamKnight.js:1230).
@@ -631,6 +748,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
       if (vicTiers.size) gainLayers(battle, { playerId: pid, bonds: 'victoriaShip', n: multV * vicTiers.size, requireActive: true, source: vina, reason: 'garrison' });
       if (miraTiers.size) gainLayers(battle, { playerId: pid, bonds: 'miraShip', n: multM * miraTiers.size, requireActive: true, source: vina, reason: 'garrison' });
     }
+    syncReforgeInfo();
   };
 
   // Forward-declared skill references so S3 can charge S5 and fatal/S3 can interrupt active skills
@@ -719,12 +837,15 @@ export function installHybridSteamKnight(battle, unit, opts) {
       },
     });
     battle.addBuff(unit, { key: 'skh:rebornInv', duration: REBORN.inv, allowDead: true, flags: { invulnerable: true } });
+    // #144: Unto My Last Breath triggers immediately after entering Second Form
+    st.pendingS3++;
     // Flush any Form 2 timed HP cuts queued while reviving
     if (st.pendingF2Cuts.length) {
       const cuts = st.pendingF2Cuts.splice(0);
       for (const r of cuts) applyHpRatioCut(r);
     }
     checkHpThresholds();
+    syncTrail();
   };
 
   const pickLeapSpot = (overcharged) => {
@@ -977,6 +1098,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
       if (st.totalS3Casts === 1 || (st.vicCount >= 6 && st.totalS3Casts === 2) || st.vicCount >= 9) {
         runReforge();
       }
+      syncReforgeInfo();
 
       // Lock 1 (Form 1) or 2 (Form 2) distinct highest-MaxHP targets for 3x3 barrage zones
       const foes = battle.enemies.filter((e) => e.alive && !e.hidden && canTargetEnemy(unit, e, AIR_PROFILE));
@@ -1515,13 +1637,14 @@ export function installHybridSteamKnight(battle, unit, opts) {
       }
       return;
     }
-    if (st.f2Casts < 3) {
+    if (st.f2Casts < 4) {
       c.prevented = true;
       unit.hp = Math.max(1, Math.min(1, unit.s.maxHp));
       stats.immortalSaves++;
       for (let i = 0; i < 3; i++) {
         if (!st.f2Done[i]) { st.f2Done[i] = true; st.pendingS3++; }
       }
+      if (st.pendingS3 <= 0 && st.phase !== 'air') st.pendingS3++;
     }
   }, { owner: unit, priority: 100 });
 
@@ -1553,7 +1676,9 @@ export function installHybridSteamKnight(battle, unit, opts) {
 
     unit.moving = false;
     contactBlock();
+    syncTrail();
 
+    if (battle.time < st.entranceHoldUntil - 1e-9) return;
     if (st.phase !== 'fight' || !unit.canAct || unit.s.flags.noMove) return;
     if (unit.cast || battle.time < swingEnd() - 1e-9) return;
     if (unit.blocking.some((e) => e.alive)) return;
@@ -1571,9 +1696,22 @@ export function installHybridSteamKnight(battle, unit, opts) {
       const d = hypot(e.x - unit.x, e.y - unit.y) * (e.isBoss ? 0.5 : 1);
       if (d < bestD) { bestD = d; tgt = e; }
     }
-    if (!tgt) return;
-    const path = battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), Math.round(tgt.y), Math.round(tgt.x));
-    const next = path && path.length >= 2 ? path[1] : null;
+    let goal = tgt ? [Math.round(tgt.y), Math.round(tgt.x)] : null;
+    if (!goal) {
+      ensurePatrol();
+      if (st.patrolPts?.length) {
+        const pt = st.patrolPts[st.patrolIdx % st.patrolPts.length];
+        if (hypot(pt[1] - unit.x, pt[0] - unit.y) < 0.35 && st.patrolPts.length > 1) {
+          st.patrolIdx = (st.patrolIdx + 1) % st.patrolPts.length;
+        }
+        goal = st.patrolPts[st.patrolIdx];
+      } else if (st.idlePost?.length === 2 && hypot(st.idlePost[1] - unit.x, st.idlePost[0] - unit.y) > 0.2) {
+        goal = st.idlePost;
+      }
+    }
+    if (!goal) return;
+    const path = battle.grid.findPath(Math.round(unit.y), Math.round(unit.x), goal[0], goal[1]);
+    const next = path && path.length >= 2 ? path[1] : (walkableTile(goal[0], goal[1]) ? goal : null);
     if (!next || !walkableTile(next[0], next[1])) return;
     const dx = next[1] - unit.x;
     const dy = next[0] - unit.y;
@@ -1588,10 +1726,13 @@ export function installHybridSteamKnight(battle, unit, opts) {
     refreshKeys();
   }, { owner: unit });
 
+  syncReforgeInfo();
   // Deploy triggers initial reset cleanly on extraSkills when spawnToken runs
   battle.on('deploy', (c) => {
     if (c.unit !== unit) return;
     refreshKeys();
     contactBlock();
+    syncTrail();
+    playEntrance();
   }, { owner: unit });
 }
