@@ -91,6 +91,7 @@ import { NoticeBoard } from './announce.js';
 import { NewsBoard } from './news.js';
 import { AltArtLedger } from './altArt.js';
 import { RecordStore, recordsDirFrom, recordsMaxBytesFrom } from './records.js';
+import { CcLeaderboardStore, ccLeaderboardLimitFrom, ccLeaderboardPathFrom } from './ccLeaderboard.js';
 import { MaintenanceBoard } from './maintenance.js';
 import { Presence } from './presence.js';
 import { regionConfigFrom, regionConnectSources } from './regions.js';
@@ -290,6 +291,13 @@ export async function startServer(opts = {}) {
     // rejects (its own errors are logged and swallowed)
     lobby.records.prune();
   }
+  const ccLeaderboard = opts.ccLeaderboardPath
+    ? new CcLeaderboardStore({ file: opts.ccLeaderboardPath, limit: opts.ccLeaderboardLimit, log })
+    : null;
+  if (ccLeaderboard) {
+    lobby.ccLeaderboard = ccLeaderboard;
+    log.info(`[cc-leaderboard] persistent store on: ${opts.ccLeaderboardPath} (limit ${ccLeaderboard.limit})`);
+  }
   // (fork, GitHub #249) the admin dashboard at /admin/: off unless SP_ADMIN_TOKENS names an admin (and SP_ADMIN is
   // not 'off'); reads lobby.records live, so it works whichever order this and the block above run in
   const admin = opts.admin === false ? null : createAdmin({
@@ -324,7 +332,7 @@ export async function startServer(opts = {}) {
   // (fork) the site policy hashes this generation's rewritten import map too (shared/gen.js rewriteIndexHtml), else
   // the browser refuses /g/<gen>/'s map and the page never boots
   const csp = process.env.SP_CSP === 'off' ? null : siteCsp(publicDir, { gen, cfAnalytics: process.env.SP_CF_ANALYTICS === '1', connectSources: regionConnectSources(regions) });
-  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, socketPass, peer }, log, trustProxy: network.opts.trustProxy, studio, admin, devReplay, trustedRuntime }));
+  const server = http.createServer(createRequestHandler({ serveStatic, csp, cspNonce: process.env.SP_CSP_NONCE === '1', health: { startedAt, network, registry, lobby, content, traffic, trafficDetail, assetIndex, views, trusted: trustedRuntime?.health, generation, loop, sim: simMeter, maintenance, versions, versionHosts, regions, socketPass, peer }, log, trustProxy: network.opts.trustProxy, studio, admin, devReplay, ccLeaderboard, trustedRuntime }));
   server.on('clientError', answerClientError);
   const wss = attachWebSocket(server, { network, log, traffic, trafficDetail, socketPass });
 
@@ -456,4 +464,4 @@ export function roomCodeFromArgv(argv = process.argv.slice(2)) {
 
 // `node server/index.js` / npm start: listen, print the banner, stop on SIGINT / SIGTERM (http/boot.js).
 // (fork) public/server-info.json first: the title screen's version line and "What's new" (serverInfo.js)
-if (isProcessEntry(import.meta.url)) runMain(() => (writeServerInfo(ROOT), startServer({ warmResources: true, altArtDir: path.join(ROOT, 'logs'), roomCode: roomCodeFromArgv(), recordsDir: recordsDirFrom(process.env.SP_RECORDS, ROOT), recordsMaxBytes: recordsMaxBytesFrom(process.env.SP_RECORDS_MAX_MB) })));
+if (isProcessEntry(import.meta.url)) runMain(() => (writeServerInfo(ROOT), startServer({ warmResources: true, altArtDir: path.join(ROOT, 'logs'), roomCode: roomCodeFromArgv(), recordsDir: recordsDirFrom(process.env.SP_RECORDS, ROOT), recordsMaxBytes: recordsMaxBytesFrom(process.env.SP_RECORDS_MAX_MB), ccLeaderboardPath: ccLeaderboardPathFrom(process.env.SP_CC_LEADERBOARD, ROOT), ccLeaderboardLimit: ccLeaderboardLimitFrom(process.env.SP_CC_LEADERBOARD_LIMIT) })));
