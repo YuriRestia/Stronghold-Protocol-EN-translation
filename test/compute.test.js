@@ -218,3 +218,31 @@ test('resolveRuntimeLimits allowQuiet and timeoutLimitOf parsing', () => {
   assert.equal(timeoutLimitOf({ disableAfterNTimeouts: 2 }), 2);
   assert.equal(timeoutLimitOf({}), null);
 });
+
+test('resolveRuntimeLimits boostMax overrides max while boostActive and reverts after expiry', () => {
+  const now = 1_700_000_000_000;
+  const base = { cpu: 80, mem: 80, max: 24, boostCpu: 0, boostMax: 0, boostUntil: 0 };
+  const active = resolveRuntimeLimits(base, {
+    boostCpu: 100, boostMax: 28, boostUntil: new Date(now + 60000).toISOString(),
+  }, now);
+  assert.equal(active.boostActive, true);
+  assert.equal(active.cpu, 100);
+  assert.equal(active.max, 28);
+  const expired = resolveRuntimeLimits(base, {
+    boostCpu: 100, boostMax: 28, boostUntil: new Date(now - 1000).toISOString(),
+  }, now);
+  assert.equal(expired.boostActive, false);
+  assert.equal(expired.cpu, 80);
+  assert.equal(expired.max, 24);
+});
+
+test('chunkInfo exposes vars.outDir and chunkArgv substitutes {outDir}', async () => {
+  const { chunkInfo, chunkArgv } = await import('../tools/compute.mjs');
+  const job = { id: 'sample', argv: ['tools/run.mjs', '--out-dir', '{outDir}', '--json', '{out}'], seed: 10, size: 2 };
+  const info = chunkInfo(job, 0);
+  assert.equal(typeof info.vars.outDir, 'string');
+  assert.equal(info.vars.outDir.endsWith('/compute/out') || info.vars.outDir.endsWith('\\compute\\out'), true);
+  const argv = chunkArgv(job, 0, '/tmp/out.json');
+  assert.equal(argv[2], info.vars.outDir);
+  assert.equal(argv[4], '/tmp/out.json');
+});
