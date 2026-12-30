@@ -844,12 +844,14 @@
   display: flex;
   flex-direction: column;
   gap: .08rem;
+  min-height: 1.05rem;
   padding: .1rem .12rem;
   border: 1px solid var(--line-2);
   background: rgba(0, 0, 0, .28);
 }
 .modz-op.is-active { border-color: var(--mint-600); background: rgba(78, 216, 175, .05); }
 .modz-op__head { display: flex; align-items: center; gap: .08rem; }
+.modz-op__icon { flex: none; }
 .modz-op__name { font-size: calc(.16 * var(--t)); color: var(--text-hi); }
 .modz-op__badge {
   padding: 0 .06rem;
@@ -859,7 +861,7 @@
   font-size: calc(.12 * var(--t));
   font-weight: 700;
 }
-.modz-op__mods { display: flex; flex-direction: column; gap: .08rem; }
+.modz-op__pills { display: flex; flex-wrap: wrap; gap: .08rem; }
 .modz-row {
   display: flex;
   align-items: flex-start;

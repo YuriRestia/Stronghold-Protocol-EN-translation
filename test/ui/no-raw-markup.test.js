@@ -154,12 +154,23 @@ test('RulesDialog (all 5 tabs incl. Mod Z) and UpdateNews render zero raw markup
     assert.doesNotMatch(txt, RAW_MARKUP, `raw rich-text markup leaked in RulesDialog tab "${btn.textContent}"`);
     assert.doesNotMatch(txt, /\(draft\)/i, `stale "(draft)" label found in RulesDialog tab "${btn.textContent}"`);
     if (btn.textContent.startsWith('Mod Z')) {
-      const terms = mount.querySelectorAll('[data-term]').map((el) => el.dataset.term);
-      for (const need of ['ba.cold', 'ba.frozen', 'ba.stun', 'ba.liftoff', 'ba.dt.burning', 'ba.protect', 'ba.invisible']) {
-        assert.ok(terms.includes(need), `missing [data-term="${need}"] inside ModZPicker`);
-      }
-      assert.equal(mount.querySelectorAll('.modz-pick').length, MODZ.length);
+      const modPicks = mount.querySelectorAll('.modz-pick');
+      assert.equal(modPicks.filter((el) => el.dataset?.modz || el.attributes?.['data-modz']).length, MODZ.length);
+      assert.ok(modPicks.some((el) => el.dataset?.modzClear || el.attributes?.['data-modz-clear']), 'explicit No override buttons rendered');
       assert.ok(txt.includes('SilverAsh') && txt.includes('Pramanix'), 'Typhon V inline text rendered');
+      const terms = new Set(mount.querySelectorAll('[data-term]').map((el) => el.dataset.term));
+      for (const m of MODZ) {
+        const one = { ...rules, modZ: [m.id] };
+        render(html`<${RulesDialog} open=${true} onClose=${() => {}} room=${{ ...room, rules: one }} rules=${one} editable=${true} onSet=${() => {}} />`, mount);
+        await flushEffects();
+        assert.doesNotMatch(mount.textContent, RAW_MARKUP, `raw markup in ${m.id}`);
+        for (const el of mount.querySelectorAll('[data-term]')) terms.add(el.dataset.term);
+      }
+      for (const need of ['ba.cold', 'ba.frozen', 'ba.stun', 'ba.liftoff', 'ba.dt.burning', 'ba.protect', 'ba.invisible']) {
+        assert.ok(terms.has(need), `missing [data-term="${need}"] inside ModZPicker`);
+      }
+      render(html`<${RulesDialog} open=${true} onClose=${() => {}} room=${room} rules=${rules} editable=${true} onSet=${() => {}} />`, mount);
+      await flushEffects();
     } else if (btn === tabBtns[2]) {
       const descs = mount.querySelectorAll('.rules-row__desc');
       const vup = descs.reduce((n, d) => n + d.querySelectorAll('.rt-vup').length, 0);
