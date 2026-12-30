@@ -41,7 +41,7 @@
 3. 双击 `C:\Stronghold-Protocol\scripts\start-windows.bat`。首次会：安装依赖（`npm ci`；整合包已含，跳过）→ 复制前端库（整合包已含，跳过）→ 下载约 550 MB 素材（完整包已含，跳过；精简包和源码在这一步下载，显示进度，中断后再次启动会续传）→ 若检测到本机的明日方舟客户端，询问是否提取官方贴图（可跳过）→ 启动服务器并打开浏览器。
 4. 窗口里会打印朋友可用的地址，例如 `http://192.168.1.23:3000`。用另一台设备打开它确认能进入。关闭窗口即停止服务器。
 
-等价的手动命令：`npm ci`、`node tools/setup.mjs`、`npm start`。
+等价的手动命令：`npm ci`、`node tools/setup.mjs`、`npm start`（首次或需要补齐/更新素材时运行 `scripts/start.sh` / `node scripts/launch.mjs`；日常重启直接用 `npm start` 或 `scripts/start.sh --no-setup`，跳过素材下载检查以减少停机时间）。
 
 **插件需要的官方数据表（0.3.1）：**完整包和精简包都不内置官方 excel 缓存。只有 Forge 导入要推导名单外官方干员，
 或 setup（包括启动、更新前的缺项检查）发现已安装插件引用这类干员时，才补齐
@@ -173,7 +173,8 @@ powershell -ExecutionPolicy Bypass -File scripts\install-service-windows.ps1 -Re
 更新要重启服务器，而重启会结束正在进行的对局。`scripts/maintenance.mjs`（也可以用 `npm run maintenance -- …`）负责通知玩家、不再开新局，并在对局都结束后停止服务器；它自己不会更新或启动任何东西。
 
 **从源码手动启动的服务器：** README「更新正在运行的服务器」里的那一行就能完成全部步骤：
-`npm run maintenance -- --close --stop-when-idle --back-in 20 --wait && git checkout -- data/assets.json && git pull && npm ci && scripts/start.sh`。
+`npm run maintenance -- --close --stop-when-idle --back-in 20 --wait && git checkout -- data/assets.json && git pull && npm ci && scripts/start.sh`
+如果只是重启或代码更新、不需要等待 `tools/setup.mjs` 检查/下载素材，可以先在维护停机前运行一次 `node tools/setup.mjs`（或无需更新素材时直接改用 `scripts/start.sh --no-setup` / `npm start`），避免在玩家等待期间卡在素材下载上。
 
 **全部选项**（可以一起用，每次运行都在已有设置上叠加）：
 
@@ -415,7 +416,7 @@ volumes:
 
 ## 4. macOS / Linux 常驻
 
-- 临时开服：`scripts/start.sh`（或 `npm start`），保持终端窗口打开。macOS 首次会询问是否允许 node 接受传入连接，选「允许」。
+- 临时开服：首次或需要检查素材时用 `scripts/start.sh`，日常快速重启（跳过 `tools/setup.mjs`）用 `npm start` 或 `scripts/start.sh --no-setup`，保持终端窗口打开。macOS 首次会询问是否允许 node 接受传入连接，选「允许」。
 - Linux systemd（`/etc/systemd/system/stronghold.service`，路径与用户按实际修改）：
 
   ```ini
