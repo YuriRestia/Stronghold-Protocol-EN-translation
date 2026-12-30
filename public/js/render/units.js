@@ -628,30 +628,30 @@ export const FORMS = Object.freeze({
   // held until the dash, Boost_A held while he boosts, the blow Skill_1_Attack_A (2.5 s) and the take-off Skill_2_Begin_A
   // (1.2 s) held while he is away
   enemy_1533_stmkgt: Object.freeze({
-    skDrop: Object.freeze({ change: 'Skill_2_End_A', replay: true, fit: true, roles: Object.freeze({}) }),
+    skDrop: Object.freeze({ change: 'Skill_2_End_A', replay: true, fit: true, cancelChange: true, roles: Object.freeze({}) }),
     skStance: Object.freeze({ change: 'Skill_1_Begin_A', hold: true, fit: true, roles: Object.freeze({}) }),
     skDash: Object.freeze({ change: 'Boost_A', hold: true, roles: Object.freeze({}) }),
     // `lead`: the clip starts this far in, so its OnAttack frame (0.7 s of Skill_1_Attack_A) lands with the sim's damage
     // event — the local feed plays events 0.2 s behind the sim (render/app.js LOCAL_LOOKAHEAD), which otherwise put the
     // pile's extension after the impact (the user, 2026-11-24)
-    skBlow: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, fit: true, roles: Object.freeze({}) }),
-    skBlowAgain: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, fit: true, roles: Object.freeze({}) }),   // a boost aimed at its next target
+    skBlow: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, fit: true, cancelChange: true, roles: Object.freeze({}) }),
+    skBlowAgain: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, fit: true, cancelChange: true, roles: Object.freeze({}) }),   // a boost aimed at its next target
     skLeapUp: Object.freeze({ change: 'Skill_2_Begin_A', hold: true, fit: true, roles: Object.freeze({}) }),
     // the artillery opening: Armor of the Empire's Skill_1 (6.033 s) ported onto his skeleton (render/steamKnightClips.js)
-    skArty: Object.freeze({ change: 'Empire_Skill_1', fit: true, roles: Object.freeze({}) }),
+    skArty: Object.freeze({ change: 'Empire_Skill_1', fit: true, cancelChange: true, roles: Object.freeze({}) }),
     // his revive after the first defeat (Dev 87's `reborn`, render/steamKnightFx.js): the official Die_A, 8 s, held for
     // the fx `dur` (the revive's own 8 s), standing again on `form2`
     skReborn: Object.freeze({ change: 'Die_A', hold: true, fit: true, roles: Object.freeze({}) }),
     // his second form (`form2`, skFormKind): his model's _B set — Idle_B / Move_B / Attack_B, Die_B his real death — and
     // each move's _B twin; his skeleton has no Boost_B, so the dash keeps Boost_A, and no Empire twin for the artillery
     sk2: Object.freeze({ change: null, roles: SK_B }),
-    skDrop2: Object.freeze({ change: 'Skill_2_End_B', replay: true, fit: true, roles: SK_B }),
+    skDrop2: Object.freeze({ change: 'Skill_2_End_B', replay: true, fit: true, cancelChange: true, roles: SK_B }),
     skStance2: Object.freeze({ change: 'Skill_1_Begin_B', hold: true, fit: true, roles: SK_B }),
     skDash2: Object.freeze({ change: 'Boost_A', hold: true, roles: SK_B }),
-    skBlow2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, fit: true, roles: SK_B }),
-    skBlowAgain2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, fit: true, roles: SK_B }),
+    skBlow2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, fit: true, cancelChange: true, roles: SK_B }),
+    skBlowAgain2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, fit: true, cancelChange: true, roles: SK_B }),
     skLeapUp2: Object.freeze({ change: 'Skill_2_Begin_B', hold: true, fit: true, roles: SK_B }),
-    skArty2: Object.freeze({ change: 'Empire_Skill_1', fit: true, roles: SK_B }),
+    skArty2: Object.freeze({ change: 'Empire_Skill_1', fit: true, cancelChange: true, roles: SK_B }),
   }),
   enemy_9011_acrefr: Object.freeze({
     stopped: Object.freeze({ change: null, roles: clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack') }),
@@ -1471,7 +1471,10 @@ export class UnitView {
     // draw only"): its clip, fitted to the stance's `dur`, plays drawScale × faster and ends with the shortened wind-up
     const scale = fx && Number(fx.drawScale) > 1 ? Number(fx.drawScale) : 1;
     if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold, f.fit && dur > 0 ? dur / scale : 0, lead, blend);
-    else if (prev) this.actor.setForm(null, prev.leave && !(late > 0 && late >= (this.actor.dur?.(prev.leave) ?? Infinity)) ? prev.leave : null);
+    else if (prev) {
+      const leave = prev.leave && !(late > 0 && late >= (this.actor.dur?.(prev.leave) ?? Infinity)) ? prev.leave : null;
+      this.actor.setForm(null, leave, null, false, 0, 0, 0, !leave && !!prev.cancelChange);
+    }
     // a swing already running (the freeing attack's own: ON_BEFORE_ATTACK switches the mode before the attack starts, so the
     // swing must show the new mode's clip, not the old form's) goes on in the new set's attack clip at the same point
     // [src: official buff_template_holder.ab enemy_liberty_listener[warning]: SwitchMode on event 26 ON_BEFORE_ATTACK]
@@ -1669,10 +1672,11 @@ export class UnitView {
     // this attack makes the 'rate' event one step late, and the look-ahead would pace the swing with the old value.
     // UnitInfo is NOT refreshed by ordinary snapshots, so once a 'rate' event has been applied this copy is stale —
     // skip it, or the event would be overwritten on every frame that follows (the loop drains events, then sync()).
-    if (!this.rateSeen) {
+    if (!this.rateSeen && !this.atkSeen) {
       const iv = Number(this.info && this.info.atkInterval);
-      if (Number.isFinite(iv) && iv > 0 && Math.abs(iv - this.atkInterval) > 1e-6) {
-        this.atkInterval = clampAtkInterval(iv);
+      const clamped = Number.isFinite(iv) && iv > 0 ? clampAtkInterval(iv) : 0;
+      if (clamped > 0 && Math.abs(clamped - this.atkInterval) > 1e-6) {
+        this.atkInterval = clamped;
         this.atkKnown = true;
         if (this.actor) this.actor.interval = this.atkInterval;
       }

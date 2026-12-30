@@ -1180,7 +1180,7 @@ export class SpineActor {
    * the form's resting clip (予愿安洁莉娜 S2's Skill_2_Takeoff_End, which ends faded out high above her, goes straight on
    * to the chant's `_afterEndAnim` Skill_2_Begin: a resting frame between them showed her for a frame).
    */
-  setForm(roles, change = null, end = null, hold = false, fit = 0, lead = 0, mix = 0) {
+  setForm(roles, change = null, end = null, hold = false, fit = 0, lead = 0, mix = 0, cancelChange = false) {
     const anims = this._baseRoles();
     this.formRoles = roles || null;   // kept over a later skill slot (_applyRoles)
     this.roles = roles ? { ...anims, ...roles } : anims;
@@ -1192,7 +1192,7 @@ export class SpineActor {
       this.endRoles = end.roles || null;
     }
     if (change && this.has(change)) this._change(change, hold, fit, lead, mix);
-    else if (this.mode === 'change' && this.changeUntil === Infinity) { this.mode = 'base'; this._play(this._baseName(), true); }
+    else if (this.mode === 'change' && (this.changeUntil === Infinity || cancelChange)) { this.mode = 'base'; this.changeUntil = 0; this._play(this._baseName(), true); }
     else if (this.mode === 'base') this._play(this._baseName(), true);
     else if (this.mode === 'stun' && this.has(this.roles.stun?.loop)) this._play(this.roles.stun.loop, true);
   }
