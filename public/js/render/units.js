@@ -628,30 +628,30 @@ export const FORMS = Object.freeze({
   // held until the dash, Boost_A held while he boosts, the blow Skill_1_Attack_A (2.5 s) and the take-off Skill_2_Begin_A
   // (1.2 s) held while he is away
   enemy_1533_stmkgt: Object.freeze({
-    skDrop: Object.freeze({ change: 'Skill_2_End_A', replay: true, roles: Object.freeze({}) }),
+    skDrop: Object.freeze({ change: 'Skill_2_End_A', replay: true, fit: true, cancelChange: true, roles: Object.freeze({}) }),
     skStance: Object.freeze({ change: 'Skill_1_Begin_A', hold: true, fit: true, roles: Object.freeze({}) }),
     skDash: Object.freeze({ change: 'Boost_A', hold: true, roles: Object.freeze({}) }),
     // `lead`: the clip starts this far in, so its OnAttack frame (0.7 s of Skill_1_Attack_A) lands with the sim's damage
     // event — the local feed plays events 0.2 s behind the sim (render/app.js LOCAL_LOOKAHEAD), which otherwise put the
     // pile's extension after the impact (the user, 2026-11-24)
-    skBlow: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, roles: Object.freeze({}) }),
-    skBlowAgain: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, roles: Object.freeze({}) }),   // a boost aimed at its next target
-    skLeapUp: Object.freeze({ change: 'Skill_2_Begin_A', hold: true, roles: Object.freeze({}) }),
+    skBlow: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, fit: true, cancelChange: true, roles: Object.freeze({}) }),
+    skBlowAgain: Object.freeze({ change: 'Skill_1_Attack_A', lead: 0.2, fit: true, cancelChange: true, roles: Object.freeze({}) }),   // a boost aimed at its next target
+    skLeapUp: Object.freeze({ change: 'Skill_2_Begin_A', hold: true, fit: true, roles: Object.freeze({}) }),
     // the artillery opening: Armor of the Empire's Skill_1 (6.033 s) ported onto his skeleton (render/steamKnightClips.js)
-    skArty: Object.freeze({ change: 'Empire_Skill_1', roles: Object.freeze({}) }),
+    skArty: Object.freeze({ change: 'Empire_Skill_1', fit: true, cancelChange: true, roles: Object.freeze({}) }),
     // his revive after the first defeat (Dev 87's `reborn`, render/steamKnightFx.js): the official Die_A, 8 s, held for
     // the fx `dur` (the revive's own 8 s), standing again on `form2`
     skReborn: Object.freeze({ change: 'Die_A', hold: true, fit: true, roles: Object.freeze({}) }),
     // his second form (`form2`, skFormKind): his model's _B set — Idle_B / Move_B / Attack_B, Die_B his real death — and
     // each move's _B twin; his skeleton has no Boost_B, so the dash keeps Boost_A, and no Empire twin for the artillery
     sk2: Object.freeze({ change: null, roles: SK_B }),
-    skDrop2: Object.freeze({ change: 'Skill_2_End_B', replay: true, roles: SK_B }),
+    skDrop2: Object.freeze({ change: 'Skill_2_End_B', replay: true, fit: true, cancelChange: true, roles: SK_B }),
     skStance2: Object.freeze({ change: 'Skill_1_Begin_B', hold: true, fit: true, roles: SK_B }),
     skDash2: Object.freeze({ change: 'Boost_A', hold: true, roles: SK_B }),
-    skBlow2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, roles: SK_B }),
-    skBlowAgain2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, roles: SK_B }),
-    skLeapUp2: Object.freeze({ change: 'Skill_2_Begin_B', hold: true, roles: SK_B }),
-    skArty2: Object.freeze({ change: 'Empire_Skill_1', roles: SK_B }),
+    skBlow2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, fit: true, cancelChange: true, roles: SK_B }),
+    skBlowAgain2: Object.freeze({ change: 'Skill_1_Attack_B', lead: 0.2, fit: true, cancelChange: true, roles: SK_B }),
+    skLeapUp2: Object.freeze({ change: 'Skill_2_Begin_B', hold: true, fit: true, roles: SK_B }),
+    skArty2: Object.freeze({ change: 'Empire_Skill_1', fit: true, cancelChange: true, roles: SK_B }),
   }),
   enemy_9011_acrefr: Object.freeze({
     stopped: Object.freeze({ change: null, roles: clipSet('B_Idle', 'B_Move', 'B_Die', 'B_Attack') }),
@@ -1007,6 +1007,9 @@ export class UnitView {
     this.sign = null;             // [Sign left, max Sign] of Typhon Mod V (sync; b.snap `sign`)
     this.extraSp = null;          // [[sp, spMax, state], ...] extra SP bars (sync; b.snap `extraSp`)
     this._extraSpBars = [];       // pooled { bg, fill } sprites for extraSp
+    this._skTrailOn = false;      // glowing golden trail when ASPD >= 150 (#144)
+    this._skTrailPts = null;
+    this._skTrail = null;
     this.fever = null;            // [fill, active] of the Ave Mujica Fever gauge (sync; b.snap `fever`)
     this._feverHud = null;        // the gauge's note glyphs (_updateFever)
     this.coins = null;            // [balance, cap] of 琳琅诗怀雅's skill purse, including zero
@@ -1369,7 +1372,8 @@ export class UnitView {
         // the skill stance: the flag still on, or its clip's window not yet over — an instant skill's UF.SKILL lasts a
         // single snapshot while the Front model is only being loaded now (剑雨's clip is 2.17 s), and a model built after
         // the flag dropped used to stand in its idle on the Front model: the turn happened, the skill animation did not
-        if (this.flags & UF.SKILL || (this._faceHold > 0 && this._skillFacesFront())) {
+        if ((this.flags & UF.SKILL || (this._faceHold > 0 && this._skillFacesFront()))
+          && !(this.info.defId === 'enemy_1533_stmkgt' && !this.isEnemy)) {
           this.actor.setSkill(true);
           // a late Front model starts the clip from its beginning: keep it on screen for the clip's own length (and its
           // End) instead of the window the flag left
@@ -1467,7 +1471,10 @@ export class UnitView {
     // draw only"): its clip, fitted to the stance's `dur`, plays drawScale × faster and ends with the shortened wind-up
     const scale = fx && Number(fx.drawScale) > 1 ? Number(fx.drawScale) : 1;
     if (f) this.actor.setForm(f.roles, change, f.end && dur > 0 ? { clip: f.end, in: dur, roles: next } : null, !!f.hold, f.fit && dur > 0 ? dur / scale : 0, lead, blend);
-    else if (prev) this.actor.setForm(null, prev.leave && !(late > 0 && late >= (this.actor.dur?.(prev.leave) ?? Infinity)) ? prev.leave : null);
+    else if (prev) {
+      const leave = prev.leave && !(late > 0 && late >= (this.actor.dur?.(prev.leave) ?? Infinity)) ? prev.leave : null;
+      this.actor.setForm(null, leave, null, false, 0, 0, 0, !leave && !!prev.cancelChange);
+    }
     // a swing already running (the freeing attack's own: ON_BEFORE_ATTACK switches the mode before the attack starts, so the
     // swing must show the new mode's clip, not the old form's) goes on in the new set's attack clip at the same point
     // [src: official buff_template_holder.ab enemy_liberty_listener[warning]: SwitchMode on event 26 ON_BEFORE_ATTACK]
@@ -1665,10 +1672,11 @@ export class UnitView {
     // this attack makes the 'rate' event one step late, and the look-ahead would pace the swing with the old value.
     // UnitInfo is NOT refreshed by ordinary snapshots, so once a 'rate' event has been applied this copy is stale —
     // skip it, or the event would be overwritten on every frame that follows (the loop drains events, then sync()).
-    if (!this.rateSeen) {
+    if (!this.rateSeen && !this.atkSeen) {
       const iv = Number(this.info && this.info.atkInterval);
-      if (Number.isFinite(iv) && iv > 0 && Math.abs(iv - this.atkInterval) > 1e-6) {
-        this.atkInterval = clampAtkInterval(iv);
+      const clamped = Number.isFinite(iv) && iv > 0 ? clampAtkInterval(iv) : 0;
+      if (clamped > 0 && Math.abs(clamped - this.atkInterval) > 1e-6) {
+        this.atkInterval = clamped;
         this.atkKnown = true;
         if (this.actor) this.actor.interval = this.atkInterval;
       }
@@ -2158,8 +2166,8 @@ export class UnitView {
     // (fork) a start, once — the event and the snapshot flag both say it (skillCasts)
     if (on && !this.statuses.has('skill')) this.skillCasts++;
     if (on) this.statuses.add('skill'); else this.statuses.delete('skill');
-    if (on) this._castRoles();
-    if (this.actor) this.actor.setSkill(on);
+    if (on && !(this.info.defId === 'enemy_1533_stmkgt' && !this.isEnemy)) this._castRoles();
+    if (this.actor && !(this.info.defId === 'enemy_1533_stmkgt' && !this.isEnemy)) this.actor.setSkill(on);
     // (fork) a form the skill holds (FORMS `skillEnd`: 泥岩 S3's sleep / awake) ends with it, after the actor left the
     // skill, so its leaving clip (Skill_2_End) is the one that plays
     if (!on && this._formSpec()?.skillEnd) this.setForm(null);
@@ -2776,6 +2784,82 @@ export class UnitView {
     // (enemy_acdumm_invincible) —, which the official layer plays from their data (render/vfx/talentfx.js). The gold
     // ribbons drawn on every invulnerable unit (Fish 2026-10-16, #22) showed on 克莱门莎 S2's riders, among others.
     this._updateHud(dt, s, hx, by - headTiles * s, alpha, t, by);
+    if (this.info.defId === 'enemy_1533_stmkgt') this._updateSkTrail(dt, s, alpha);
+  }
+
+  /**
+   * Glowing solid golden trail behind Allied Steam Knight when ASPD >= 150 (#144), with sub-frame interpolation
+   * between frames so high-ASPD movement and charges stay smooth instead of breaking into sparse segments.
+   */
+  _updateSkTrail(dt, s, alpha) {
+    const pts = this._skTrailPts || (this._skTrailPts = []);
+    const maxAge = 0.35;
+    for (let i = pts.length - 1; i >= 0; i--) {
+      pts[i].age += dt;
+      if (pts[i].age > maxAge) pts.splice(i, 1);
+    }
+    const airForm = this.form === 'skLeapUp' || this.form === 'skLeapUp2' || this.form === 'skDrop' || this.form === 'skDrop2';
+    const show = !this.prep && this.alive && this._skTrailOn && !this.skUp && !airForm && !this._skReborn;
+    if (show) {
+      const wx = this.x + this.gx;
+      const wy = this.y + this.gy;
+      const wz = this.z + this.hover + this.lift + 0.55;
+      const prev = pts.length ? pts[pts.length - 1] : null;
+      if (prev && !prev.gap) {
+        const d = Math.hypot(wx - prev.wx, wy - prev.wy);
+        if (d > 3.5) {
+          pts.push({ wx, wy, wz, age: 0, gap: true });
+        } else if (d > 0.2) {
+          const sub = Math.min(12, Math.ceil(d / 0.15));
+          for (let k = 1; k < sub; k++) {
+            const f = k / sub;
+            pts.push({
+              wx: prev.wx + (wx - prev.wx) * f,
+              wy: prev.wy + (wy - prev.wy) * f,
+              wz: prev.wz + (wz - prev.wz) * f,
+              age: prev.age * (1 - f),
+              gap: false,
+            });
+          }
+          pts.push({ wx, wy, wz, age: 0, gap: false });
+        } else if (d > 0.015) {
+          pts.push({ wx, wy, wz, age: 0, gap: false });
+        }
+      } else {
+        pts.push({ wx, wy, wz, age: 0, gap: false });
+      }
+    } else if (pts.length && !pts[pts.length - 1].gap) {
+      pts[pts.length - 1].gap = true;
+    }
+    if (pts.length < 2) {
+      if (this._skTrail) this._skTrail.clear();
+      return;
+    }
+    if (!this._skTrail && this.ctx?.layers?.fx) {
+      this._skTrail = new this.P.Graphics();
+      this.ctx.layers.fx.addChild(this._skTrail);
+    }
+    const g = this._skTrail;
+    if (!g) return;
+    g.clear();
+    const cam = this.ctx.cam;
+    const roundCap = this.P.LINE_CAP?.ROUND ?? 'round';
+    const tmp = { x: 0, y: 0 };
+    const proj = pts.map((pt) => {
+      cam.project(pt.wx, pt.wy, pt.wz, tmp);
+      return { x: tmp.x, y: tmp.y, k: Math.max(0, 1 - pt.age / maxAge), gap: pt.gap };
+    });
+    for (let i = 1; i < proj.length; i++) {
+      const a = proj[i - 1], b = proj[i];
+      if (a.gap) continue;
+      const k = Math.min(a.k, b.k);
+      if (!(k > 0.02)) continue;
+      const w = Math.max(2, s * 0.22 * k);
+      g.lineStyle({ width: w * 1.9, color: 0xffb42a, alpha: 0.32 * k * alpha, cap: roundCap });
+      g.moveTo(a.x, a.y); g.lineTo(b.x, b.y);
+      g.lineStyle({ width: w, color: 0xffe885, alpha: 0.85 * k * alpha, cap: roundCap });
+      g.moveTo(a.x, a.y); g.lineTo(b.x, b.y);
+    }
   }
 
   /**
@@ -3708,6 +3792,8 @@ export class UnitView {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.moteRing) { this.moteRing.destroy(); this.moteRing = null; }
+    if (this._skTrail) { this._skTrail.destroy(); this._skTrail = null; }
+    this._skTrailPts = null;
     this._dropActor();
     this.shadow.destroy();
     this.blockIcon.destroy();

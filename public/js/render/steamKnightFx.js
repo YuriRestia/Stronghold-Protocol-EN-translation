@@ -901,9 +901,11 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
   const SHEATH = 5;
   const WRAP_TINT = new Map(Object.entries(WRAP).map(([k, w]) => [Number(k), new Map(w.hide.map((i) => [i, [1, 1, 1, 0]]))]));
   const wrapFlight = (f, fxLook) => {
-    const id = Number(fxLook), w = WRAP[id];
+    let id = Number(fxLook), w = WRAP[id];
     if (id === SHEATH && f.body) { f.body.sheath = sheathSprite(); return; }
+    if (w && !has(w.key) && id === 6 && has(WRAP[4].key)) { id = 4; w = WRAP[4]; }
     if (!w || !has(w.key) || !f.body) return;
+    f.wrapId = id;
     const p0 = flightAt(f.d, 0, [0, 0, 0]);
     f.pos = [p0[0] - 10, p0[1] - 9, -p0[2]];
     let ov = null;
@@ -982,7 +984,7 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           try {
             e.track(e); e.reframe();
             // `center`: that node's drawn point moved onto the missile (the root's offset to it turns with the heading)
-            const c = WRAP[Number(f.d.fx)]?.center, g = c != null ? e.world?.[c] : null;
+            const c = WRAP[f.wrapId ?? Number(f.d.fx)]?.center, g = c != null ? e.world?.[c] : null;
             if (g) {
               const dx = f.pos[0] - g[12], dy = f.pos[1] - g[13], dz = f.pos[2] - g[14];
               f.corr[0] += dx; f.corr[1] += dy; f.corr[2] += dz;
@@ -1575,6 +1577,9 @@ export function createSteamKnightFx({ fx, ofx, wiring, views, preload, audio, sh
           break;
         case 'zanHold':
           sound('hold');
+          break;
+        case 'trail':
+          if (v) v._skTrailOn = !!d.on;
           break;
         case 'dashTurn': {
           const j = id != null ? jets.get(id) : null;
