@@ -497,7 +497,7 @@ function ModuleChoice({ k, bondId, rules, editable, onSet, texts }) {
           onClick=${() => onSet({ [k]: o })}>${o === rule.options[0] ? t('模组 {m}（原版）', { m: o }) : t('模组 {m}', { m: o })}</button>`)}
       </div>
     </div>
-    <p class="rules-row__desc">${texts[v] || ''}</p>
+    <${RichText} as="div" class="rules-row__desc" text=${texts[v] || ''} />
   </div>`;
 }
 
