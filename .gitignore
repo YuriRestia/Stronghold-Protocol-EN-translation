@@ -84,3 +84,5 @@ compute/local/
 compute/run.pid
 compute/run.log
 compute/STOP
+compute/status.json
+compute/dashboard.html
