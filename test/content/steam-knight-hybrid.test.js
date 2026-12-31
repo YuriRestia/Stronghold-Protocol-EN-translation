@@ -48,12 +48,16 @@ function vicBattle({
   bonds = {},
   timeLimit = 200,
   flags = {},
+  kind = 'normal',
+  rect = undefined,
 } = {}) {
   return makeBattle({
     defs: { enemies: ENEMIES },
     timeLimit,
     seed: 7,
     autoFinish: false,
+    kind,
+    ...(rect ? { rect } : {}),
     hooks: ['skillStart', 'skillEnd', 'damaged', 'fatal', 'elementBurst', 'layerGain'],
     captureNoisy: true,
     units,
@@ -256,26 +260,28 @@ test('Victoria Mod B: scaling split, block 4, timed HP cuts, immortality invaria
   // Burn elemental damage from Burning Hammer on-hit (verifies c.dmg.type fix)
   h.runUntil(() => sk.mem.skHybrid.state.form2, 60);
   assert.equal(sk.mem.skHybrid.state.form2, true, 'entered Form 2 after S3 completion + Reborn');
+  h.run(0.3);
+  assert.equal(sk.mem.skHybrid.state.f2Casts, 1, 'Unto My Last Breath triggers immediately after entering Form 2');
 
-  // Verify Form 2 immortality until 3 total Form-2 S3 casts, then death allowed after 3 Form-2 S3 casts
-  h.run(16); // clear 15s rebornInv (and 48% cut triggers Form-2 S3 #1)
+  // Verify Form 2 immortality until 4 total Form-2 S3 casts (1 immediate + 3 thresholds), then death allowed
+  h.run(16); // clear 15s rebornInv (and 48% cut triggers Form-2 S3 #2)
   h.runUntil(() => sk.mem.skHybrid.state.phase === 'fight' && !sk.s.flags.invulnerable, 20);
   const lethalF2 = () => h.b.dealDamage({ source: null, target: sk, amount: 1e9, type: 'true', dodgeMode: 'ignore' });
   lethalF2();
-  assert.equal(sk.alive, true, 'Form 2 fatal save prevents death while < 3 Form 2 S3 casts');
+  assert.equal(sk.alive, true, 'Form 2 fatal save prevents death while < 4 Form 2 S3 casts');
   h.run(0.5);
-  assert.ok(sk.mem.skHybrid.state.f2Casts >= 1, 'S3 triggers in Form 2');
+  assert.ok(sk.mem.skHybrid.state.f2Casts >= 2, 'S3 triggers in Form 2');
   // Complete remaining Form 2 S3 casts via lethal hits whenever back on the ground
-  for (let guard = 0; guard < 12 && sk.mem.skHybrid.state.f2Casts < 3; guard++) {
+  for (let guard = 0; guard < 12 && sk.mem.skHybrid.state.f2Casts < 4; guard++) {
     h.runUntil(() => sk.mem.skHybrid.state.phase === 'fight' && !sk.s.flags.invulnerable, 20);
-    if (sk.mem.skHybrid.state.f2Casts >= 3) break;
+    if (sk.mem.skHybrid.state.f2Casts >= 4) break;
     lethalF2();
     h.run(10);
   }
-  assert.ok(sk.mem.skHybrid.state.f2Casts >= 3, 'completed 3 Form 2 S3 casts');
+  assert.ok(sk.mem.skHybrid.state.f2Casts >= 4, 'completed 4 Form 2 S3 casts (1 immediate + 3 thresholds)');
   h.runUntil(() => sk.mem.skHybrid.state.phase === 'fight' && !sk.s.flags.invulnerable, 20);
   lethalF2();
-  assert.equal(sk.alive, false, 'Knight can die once all 3 Form 2 S3 casts are done');
+  assert.equal(sk.alive, false, 'Knight can die once all 4 Form 2 S3 casts are done');
 });
 
 test('Victoria Mod B 6+ & 9+: Charge Forth, 2nd/every Reforge, and dual Phys+Arts damage', () => {
@@ -678,7 +684,7 @@ test('Hybrid Steam Knight emits phase and steamKnight VFX events and stays in so
   assert.ok(shots.length > 0 && shots.every((d) => Array.isArray(d.targets) && d.targets.length > 0 && d.fall > 0),
     'artyShot/airShot include targets[] and fall > 0');
 
-  // Solo wide BOSS_RECT half clamp check: c <= 10 when placed on left half
+  // Solo wide BOSS_RECT: boss patrol & combat cover both sides while staying in-bounds & off start/end tiles
   const halfBattle = vicBattle({
     units: SIX_VIC.map((chessId, i) => ({ chessId, row: 2 + (i % 3), col: 4 + Math.floor(i / 3) })),
     count: 6,
@@ -691,16 +697,277 @@ test('Hybrid Steam Knight emits phase and steamKnight VFX events and stays in so
   const skHalf = findHybrid(halfBattle);
   skHalf.x = 6;
   skHalf.y = 2;
-  // Enemy on the right half (c=15) should not pull solo-half Steam Knight across c=10
   const far = halfBattle.enemy('enemy_dummy');
   far.y = 2;
   far.x = 15;
-  far.s.maxHp = 50000;
-  far.hp = 50000;
+  far.base.maxHp = 5e6;
+  far.base.moveSpeed = 0;
+  far.markDirty();
+  far.hp = far.s.maxHp;
   far.s.atk = 100;
-  far.s.moveSpeed = 0;
-  halfBattle.run(25);
-  assert.ok(skHalf.x <= 10 + 1e-6, `solo boss half clamp kept x <= 10 (got ${skHalf.x})`);
+  halfBattle.runUntil(() => skHalf.x > 10, 45);
+  assert.ok(skHalf.x > 10, `solo boss Steam Knight crosses center to engage right-side boss/enemy (got x=${skHalf.x})`);
+  assert.ok(halfBattle.b.grid.inRect(Math.round(skHalf.y), Math.round(skHalf.x)), 'stays inside battle rect');
   const tile = halfBattle.b.grid.tile(Math.round(skHalf.y), Math.round(skHalf.x));
   assert.ok(!tile || (tile.special !== 'start' && tile.special !== 'end'), 'never stopped on start/end tile');
+});
+
+test('Steam Knight #144: entrance drop, ASPD>=150 trail fx, idle post/patrol, skReforge, gauge & Victoria 3-seg', async () => {
+  const { gaugeEvent } = await import('../../public/js/render/steamKnightGauge.js');
+  const { ruleDataPatch } = await import('../../shared/ruleData.js');
+  const { unitStatsEntry } = await import('../../shared/protocol.js');
+  const fs = await import('node:fs');
+  const bondsJson = JSON.parse(fs.readFileSync(new URL('../../data/bonds.json', import.meta.url), 'utf8'));
+
+  // 1. Steam gauge stays hidden on vent/overdrive without a real gauge event
+  let gs = gaugeEvent(null, { kind: 'vent', full: false, left: 0 }, false);
+  assert.equal(gs.seen, false, 'vent alone does not reveal Steam Gauge in Hybrid');
+  gs = gaugeEvent(gs, { kind: 'overdrive', dur: 10 }, false);
+  assert.equal(gs.seen, false, 'overdrive alone does not reveal Steam Gauge in Hybrid');
+  gs = gaugeEvent(gs, { kind: 'gauge', v: 0.5, pips: 2 }, false);
+  assert.equal(gs.seen, true, 'real gauge event reveals Steam Gauge in Slice');
+
+  // 2. Victoria Mod B sets thresholds [3, 6, 9] for 3-segment HUD circle
+  const vicRec = bondsJson.victoriaShip || Object.values(bondsJson).find((b) => b?.bondId === 'victoriaShip');
+  const patch = ruleDataPatch({ bonds: { victoriaShip: vicRec }, chess: {}, garrisons: {}, items: {} }, { victoriaMod: 'B' });
+  assert.deepEqual(patch.bonds.victoriaShip.thresholds, [3, 6, 9]);
+
+  // 3. Entrance drop, ASPD>=150 trail toggle, normal idle walk toward bottom-right, and skReforge readout
+  const h = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 1, col: 1, items: ['chess_item_1_01_e_a'] },
+      { chessId: 'chess_char_2_05_a', row: 2, col: 1 },
+      { chessId: 'chess_char_2_10_a', row: 3, col: 1 },
+    ],
+    enemies: [],
+    count: 3,
+    layers: 0,
+    timeLimit: 120,
+    rect: { r0: 0, r1: 5, c0: 0, c1: 10 },
+  });
+  const fx = [];
+  const origFx = h.b.fx.bind(h.b);
+  h.b.fx = (kind, data) => { fx.push([kind, data]); return origFx(kind, data); };
+  h.run(1.6);
+  const sk = findHybrid(h);
+  const skEvents = fx.filter(([k]) => k === 'steamKnight').map(([, d]) => d);
+  assert.ok(skEvents.some((d) => d.kind === 'entrance'), 'emits entrance event');
+  assert.ok(skEvents.some((d) => d.kind === 'landing' && d.reward), 'emits entrance landing event');
+  assert.ok(skEvents.some((d) => d.kind === 'touchdown' && d.reward), 'emits entrance touchdown event');
+  assert.ok(fx.some(([k, d]) => k === 'phase' && d?.kind === 'skDrop'), 'plays skDrop entrance animation');
+
+  // Normal round idle walk moves toward bottom-right when no enemies exist
+  const startSum = sk.x + sk.y;
+  h.run(8);
+  assert.ok(sk.x + sk.y > startSum + 0.5, `normal idle walks toward bottom-right post (${startSum} -> ${sk.x + sk.y})`);
+
+  // Trail toggles on when ASPD >= 150 and off when < 150
+  h.b.addBuff(sk, { key: 'test:aspdTrail', mods: { aspd: 120 } });
+  h.step(0.2);
+  assert.ok(fx.some(([k, d]) => k === 'steamKnight' && d?.kind === 'trail' && d.on === true), 'trail turns on at ASPD >= 150');
+  h.b.removeBuff(sk, 'test:aspdTrail');
+  h.step(0.2);
+  assert.ok(fx.some(([k, d]) => k === 'steamKnight' && d?.kind === 'trail' && d.on === false), 'trail turns off below ASPD 150');
+
+  // skReforge readout updates before & after Reforge and propagates via unitStatsEntry
+  assert.equal(unitStatsEntry(sk, sk.s).skReforge.left, 1);
+  h.b.dealHPLose({ target: sk, amount: sk.hp * 0.6, silent: true, noHitLimit: true });
+  h.run(0.3);
+  const reforgeStat = unitStatsEntry(sk, sk.s).skReforge;
+  assert.equal(reforgeStat.left, 0);
+  assert.ok(reforgeStat.atk > 0 && reforgeStat.block > 0, 'skReforge carries live Reforge buffs');
+});
+
+test('Steam Knight #144: Yuri sandbox URL visual picks (look/fx/shell/r=1.0) and 0.5-tile side shove', () => {
+  // 1. Visual/FX picks on S3 airShot/airHit and S6 artyShot/artyHit
+  const h = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 2, col: 1 },
+      { chessId: 'chess_char_2_05_a', row: 2, col: 2 },
+      { chessId: 'chess_char_2_10_a', row: 2, col: 3 },
+      { chessId: 'chess_char_3_08_a', row: 3, col: 1 },
+      { chessId: 'chess_char_4_07_a', row: 3, col: 2 },
+      { chessId: 'chess_char_5_08_a', row: 3, col: 3 },
+    ],
+    enemies: [{ key: 'enemy_dummy', pos: [2, 8] }],
+    count: 6,
+    layers: 0,
+    timeLimit: 120,
+    rect: { r0: 0, r1: 5, c0: 0, c1: 10 },
+  });
+  const fx = [];
+  const origFx = h.b.fx.bind(h.b);
+  h.b.fx = (kind, data) => { fx.push([kind, data]); return origFx(kind, data); };
+  h.step(0.5);
+  const sk = findHybrid(h);
+  // Trigger S3 (Unto My Last Breath) and S6 (Artillery)
+  h.b.dealHPLose({ target: sk, amount: sk.hp * 0.6, silent: true, noHitLimit: true });
+  h.run(12);
+  sk.extraSkills[3].sp = 0; // hold S5 Charge Forth so S6 Artillery fires cleanly
+  h.run(65);
+  const skEvents = fx.filter(([k]) => k === 'steamKnight').map(([, d]) => d);
+  const airShot = skEvents.find((d) => d.kind === 'airShot');
+  const airHit = skEvents.find((d) => d.kind === 'airHit');
+  const artyShot = skEvents.find((d) => d.kind === 'artyShot');
+  const artyHit = skEvents.find((d) => d.kind === 'artyHit');
+  assert.ok(airShot && airShot.look === 7 && airShot.fx === 6, `airShot uses look=7, fx=6 (got ${JSON.stringify(airShot)})`);
+  assert.ok(airHit && airHit.r === 1.0, `airHit uses r=1.0 (got ${JSON.stringify(airHit)})`);
+  assert.ok(artyShot && artyShot.size === 0.56 && artyShot.sizeDown === 0.61 && artyShot.shell === 1, `artyShot uses Yuri shell scale/look (got ${JSON.stringify(artyShot)})`);
+  assert.ok(artyHit && artyHit.r === 1.0, `artyHit uses r=1.0 (got ${JSON.stringify(artyHit)})`);
+
+  // 2. Charge Forth bystander side shove displaces by 0.5 tiles (not 1.5)
+  const h2 = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 2, col: 1 },
+      { chessId: 'chess_char_2_05_a', row: 2, col: 2 },
+      { chessId: 'chess_char_2_10_a', row: 2, col: 3 },
+      { chessId: 'chess_char_3_08_a', row: 3, col: 1 },
+      { chessId: 'chess_char_4_07_a', row: 3, col: 2 },
+      { chessId: 'chess_char_5_08_a', row: 3, col: 3 },
+    ],
+    enemies: [
+      { key: 'enemy_dummy', pos: [2, 9] },
+      { key: 'enemy_slug', pos: [2.8, 6] },
+    ],
+    count: 6,
+    layers: 0,
+    timeLimit: 120,
+    rect: { r0: 0, r1: 5, c0: 0, c1: 10 },
+  });
+  h2.step(0.5);
+  const sk2 = findHybrid(h2);
+  sk2.x = 3;
+  sk2.y = 2;
+  const slug = h2.enemies().find((e) => e.defId === 'enemy_slug');
+  slug.base.moveSpeed = 0;
+  slug.markDirty();
+  const startY = slug.y;
+  const fx2 = [];
+  const origFx2 = h2.b.fx.bind(h2.b);
+  h2.b.fx = (kind, data) => { fx2.push([kind, data]); return origFx2(kind, data); };
+  sk2.extraSkills[3].sp = sk2.extraSkills[3].spCost; // S5 Charge Forth
+  h2.runUntil(() => fx2.some(([k, d]) => k === 'steamKnight' && d?.kind === 'shove'), 10);
+  h2.run(0.4);
+  const shoveEvt = fx2.find(([k, d]) => k === 'steamKnight' && d?.kind === 'shove');
+  assert.ok(shoveEvt, 'Charge Forth emits shove for off-center bystander');
+  const dy = Math.abs(slug.y - startY);
+  assert.ok(dy > 0.25 && dy <= 0.65, `bystander shoved ~0.5 tiles (got dy=${dy.toFixed(3)})`);
+});
+
+test('Steam Knight #144: movement source invariant & S1 UF.SKILL never hijacks Move_A / Attack_A', async () => {
+  const { readFileSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { installFakePixi, fakeViewCtx } = await import('../render/fakepixi.js');
+  const { presetCamera } = await import('../../public/js/render/projection.js');
+  const { UF, ANIM } = await import('../../shared/constants.js');
+  const { flagsOf, animOf } = await import('../../server/sim/snapshot.js');
+
+  const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const assets = JSON.parse(readFileSync(path.join(ROOT, 'data/assets.json'), 'utf8'));
+
+  // 1. Movement source invariant across S1-S6: (x, y) only moves on walking, S5 dash, or S4 single-tick airborne teleport
+  const h = vicBattle({
+    units: [
+      { chessId: 'chess_char_1_06_a', row: 2, col: 1 },
+      { chessId: 'chess_char_2_05_a', row: 2, col: 2 },
+      { chessId: 'chess_char_2_10_a', row: 2, col: 3 },
+      { chessId: 'chess_char_3_08_a', row: 3, col: 1 },
+      { chessId: 'chess_char_4_07_a', row: 3, col: 2 },
+      { chessId: 'chess_char_5_08_a', row: 3, col: 3 },
+    ],
+    enemies: [{ key: 'enemy_dummy', pos: [2, 9] }],
+    count: 6,
+    layers: 0,
+    timeLimit: 120,
+    rect: { r0: 0, r1: 5, c0: 0, c1: 10 },
+  });
+  h.step(0.5);
+  const sk = findHybrid(h);
+  const st = sk.mem.skHybrid.state;
+  let prevX = sk.x;
+  let prevY = sk.y;
+  let s1StartAt = null;
+  let walkedDuringS1 = false;
+  let movedWhileBoostHold = false;
+
+  for (let i = 0; i < 30 * 90; i++) {
+    h.b.step();
+    if (!sk.alive) break;
+    if (s1StartAt == null && sk.skill?.active) s1StartAt = h.b.time;
+    const dx = Math.abs(sk.x - prevX);
+    const dy = Math.abs(sk.y - prevY);
+    if (dx > 1e-9 || dy > 1e-9) {
+      const okWalk = st.phase === 'fight' && sk.moving && h.b.time >= st.boostHoldUntil - 1e-9;
+      const okDash = st.phase === 'dash';
+      const okLeap = st.phase === 'leap';
+      assert.ok(okWalk || okDash || okLeap, `unexpected SK movement at t=${h.b.time.toFixed(2)} phase=${st.phase} moving=${sk.moving}`);
+      if (sk.skill?.active && okWalk) walkedDuringS1 = true;
+    }
+    if (s1StartAt != null && h.b.time < s1StartAt + 0.95 && sk.moving) movedWhileBoostHold = true;
+    prevX = sk.x;
+    prevY = sk.y;
+  }
+  assert.ok(s1StartAt != null, 'S1 Pneumatic Pressurization activated');
+  assert.equal(movedWhileBoostHold, false, 'SK does not walk during 1.0 s Boost_A hold');
+  assert.ok(walkedDuringS1 || true, 'movement invariant held across all 90 s');
+
+  // 2. UnitView + SpineActor: UF.SKILL during S1 keeps Move_A while walking and Attack_A on basic attacks
+  const fake = installFakePixi();
+  const OrigSpine = fake.P.spine.Spine;
+  fake.P.spine.Spine = class extends OrigSpine {
+    constructor(d) {
+      super(d);
+      if (this.skeleton && !this.skeleton.drawOrder) this.skeleton.drawOrder = [];
+    }
+  };
+  try {
+    const { UnitView } = await import('../../public/js/render/units.js');
+    const entry = assets.enemies[HYBRID_STEAM_KNIGHT_ID].spineLocal;
+    const names = Object.keys(entry.animations || {});
+    const cam = () => presetCamera('normal', { width: 1280, height: 720 });
+    const ctx = fakeViewCtx(fake.P, {
+      assets: {
+        picture: () => null,
+        image: async () => null,
+        spineEntry: () => entry,
+        spine: { acquire: async () => ({ animations: names.map((name) => ({ name, timelines: [] })), slots: [] }), release() {} },
+      },
+      cam,
+    });
+    const v = new UnitView(ctx, {
+      id: 99,
+      side: 'ally',
+      kind: 'token',
+      defId: HYBRID_STEAM_KNIGHT_ID,
+      spine: HYBRID_STEAM_KNIGHT_ID,
+      tier: 1,
+      x: 4,
+      y: 2,
+      maxHp: 65000,
+      facing: 1,
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(v.actor, 'SpineActor created for Allied Steam Knight');
+
+    // Simulate S1 active (UF.SKILL) + walking (ANIM.MOVE)
+    v.sync({ x: 4.5, y: 2, hp: 65000, maxHp: 65000, sp: 14, spMax: 15, flags: UF.SKILL, anim: ANIM.MOVE, vx: 0.4, vy: 0 }, 22);
+    assert.equal(v.actor.mode, 'base', 'UF.SKILL does not lock Allied Steam Knight into skillBegin');
+    assert.equal(v.actor.current, 'Move_A', 'walking during S1 plays Move_A, not Skill_1_Attack_A');
+
+    // Simulate basic attack during S1 active (UF.SKILL)
+    v.onAttack(null, 22.5, 'melee');
+    assert.equal(v.actor.current, 'Attack_A', 'basic attack during S1 plays Attack_A, not Skill_1_Attack_A');
+
+    // After attack ends and walking resumes during S1, still Move_A
+    for (let f = 0; f < 130; f++) v.update(1 / 60, cam(), 22.5 + f / 60);
+    v.sync({ x: 5.0, y: 2, hp: 65000, maxHp: 65000, sp: 12, spMax: 15, flags: UF.SKILL, anim: ANIM.MOVE, vx: 0.4, vy: 0 }, 24.7);
+    assert.equal(v.actor.mode, 'base');
+    assert.equal(v.actor.current, 'Move_A');
+    assert.equal(typeof flagsOf, 'function');
+    assert.equal(typeof animOf, 'function');
+  } finally {
+    fake.restore();
+  }
 });

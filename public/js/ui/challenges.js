@@ -9,7 +9,7 @@ import { useEffect, useState } from '../../vendor/hooks.module.js';
 import { html, Modal, Button, Icon, confirmDialog } from './components.js';
 import { t } from '../../../shared/i18n.js';
 import { loadChallenges, saveChallenges, localHistory } from '../challenges/persist.js';
-import { ensure, reroll, easier, harder, toggleFreeze, setEnabled, setShowPopup, reset, complete } from '../challenges/state.js';
+import { ensure, reroll, easier, harder, more, less, toggleFreeze, setEnabled, setShowPopup, reset, complete, MIN_SLOTS, MAX_SLOTS } from '../challenges/state.js';
 import { factsFromClientRecord } from '../challenges/facts.js';
 import { setChallengePts } from './stats.js';
 import { toast } from './toasts.js';
@@ -45,6 +45,12 @@ export const challengeActions = {
   /** Fills a panel that has none yet (the first time it opens, or after a reset). */
   open: () => { freshHistory(); return act(ensure); },
   reroll: () => act(reroll), easier: () => act(easier), harder: () => act(harder),
+  more: () => act(more),
+  less: () => {
+    const res = less(get());
+    if (res.removed) put(res.state);
+    return res;
+  },
   freeze: (i) => put(toggleFreeze(get(), i)),
   enable: (on) => { put(setEnabled(get(), on)); },
   popup: (on) => put(setShowPopup(get(), on)),
@@ -127,8 +133,13 @@ export function ChallengesModal({ open, onClose }) {
   const [info, setInfo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [list, setList] = useState(false);
-  useEffect(() => { if (open) { setInfo(false); setList(false); challengeActions.open().catch(() => {}); } }, [open]);
-  const run = (fn) => async () => { setBusy(true); try { await fn(); } catch { /* the panel just keeps what it had */ } finally { setBusy(false); } };
+  const [err, setErr] = useState('');
+  useEffect(() => { if (open) { setInfo(false); setList(false); setErr(''); challengeActions.open().catch(() => {}); } }, [open]);
+  const run = (fn) => async () => { setBusy(true); setErr(''); try { await fn(); } catch { /* the panel just keeps what it had */ } finally { setBusy(false); } };
+  const onLess = () => {
+    const res = challengeActions.less();
+    setErr(res.reason === 'all_frozen' ? t('拒绝移除已冻结的挑战。如需移除，请先取消冻结。') : '');
+  };
   return html`<${Modal} open=${open} onClose=${onClose} title=${t('挑战')} micro="CHALLENGES" width="9rem">
     <div class="chal" data-testid="challenges">
       ${info ? html`<${Info} s=${s} lang=${lang} onBack=${() => setInfo(false)} />` : list ? html`<div class="chal-done">
@@ -140,8 +151,11 @@ export function ChallengesModal({ open, onClose }) {
           <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.reroll)}>${t('全部重抽')}<//>
           <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.easier)}>${t('想要更简单')}<//>
           <${Button} size="sm" disabled=${busy} onClick=${run(challengeActions.harder)}>${t('想要更难')}<//>
+          <${Button} size="sm" disabled=${busy || s.open.length >= MAX_SLOTS} onClick=${run(challengeActions.more)}>${t('更多')}<//>
+          <${Button} size="sm" disabled=${busy || s.open.length <= MIN_SLOTS} onClick=${onLess}>${t('更少')}<//>
           <button type="button" class="chal-i" aria-label=${t('说明')} title=${t('说明')} onClick=${() => setInfo(true)}><${Icon} name="info" /></button>
         </div>
+        ${err ? html`<p class="chal-err" role="alert">${err}</p>` : null}
         <ol class="chal-cards">${s.open.map((c, i) => (c ? html`<${Card} key=${c.id} card=${c} index=${i} lang=${lang} />` : null))}</ol>
         <div class="chal-foot">
           <${Button} variant="ghost" size="sm" onClick=${() => setList(true)}>${t('已完成（{n}）', { n: s.done.length })}<//>

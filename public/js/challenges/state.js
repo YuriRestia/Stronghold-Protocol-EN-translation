@@ -6,8 +6,10 @@
 // Shape (v 1): { v, enabled, showPopup, level, seed, rolls, open: [card|null × SLOTS], done: [{ at, pts, parts }], tut: { name: rungs done } }
 //   card = { id, parts: [instance id], rating, points, frozen }.   rolls counts the regenerations, so every one draws fresh.
 
-import { generatePanel, SLOTS } from './generate.js';
+import { generatePanel, SLOTS, MIN_SLOTS, MAX_SLOTS } from './generate.js';
 import { resolve, check, TUTORIALS } from './catalog.js';
+
+export { MIN_SLOTS, MAX_SLOTS };
 
 export const STATE_VERSION = 1;
 export const MAX_LEVEL = 6; // Easier / Harder presses either way (beyond it the generator would only repeat the extremes)
@@ -37,7 +39,8 @@ function normalizeTut(raw) {
 /** A stored value, made safe: unknown fields dropped, unknown instances (a catalog change) drop their card, everything bounded. */
 export function normalizeState(raw) {
   if (!isObj(raw) || raw.v !== STATE_VERSION) return defaultState();
-  const open = Array.from({ length: SLOTS }, (_, i) => normalizeCard(raw.open?.[i]));
+  const count = Array.isArray(raw.open) && raw.open.length >= MIN_SLOTS && raw.open.length <= MAX_SLOTS ? raw.open.length : SLOTS;
+  const open = Array.from({ length: count }, (_, i) => normalizeCard(raw.open?.[i]));
   const done = (Array.isArray(raw.done) ? raw.done : []).filter((d) => isObj(d) && Number.isFinite(d.at) && Array.isArray(d.parts))
     .slice(-MAX_DONE).map((d) => ({ at: d.at, pts: int(d.pts, 0, 0, 100000), parts: d.parts.filter((x) => typeof x === 'string').slice(0, 8) }));
   return { v: STATE_VERSION, enabled: raw.enabled !== false, showPopup: raw.showPopup !== false, level: int(raw.level, 0, -MAX_LEVEL, MAX_LEVEL), seed: int(raw.seed, 1, 1, 0x7fffffff), rolls: int(raw.rolls, 0, 0, 1e9), open, done, tut: normalizeTut(raw.tut) };
@@ -52,13 +55,42 @@ export function ensure(state, history, prior) {
 /** Regenerates every card that is not frozen. */
 export function regenerate(state, history, prior, { bump = true } = {}) {
   const rolls = state.rolls + (bump ? 1 : 0);
-  const panel = generatePanel({ prior, history, level: state.level, tut: state.tut, frozen: state.open.map((c) => (c && c.frozen ? c : null)), seed: (state.seed + rolls * 7919) >>> 0 || 1 });
+  const count = Math.min(MAX_SLOTS, Math.max(MIN_SLOTS, state.open.length || SLOTS));
+  const panel = generatePanel({ prior, history, level: state.level, tut: state.tut, count, frozen: state.open.map((c) => (c && c.frozen ? c : null)), seed: (state.seed + rolls * 7919) >>> 0 || 1 });
   return { ...state, rolls, open: panel.cards.map((c) => ({ id: c.id, parts: c.parts, rating: c.rating, points: c.points, frozen: c.frozen })) };
 }
 
 export const reroll = (state, history, prior) => regenerate(state, history, prior);
 export const easier = (state, history, prior) => regenerate({ ...state, level: Math.max(-MAX_LEVEL, state.level - 1) }, history, prior);
 export const harder = (state, history, prior) => regenerate({ ...state, level: Math.min(MAX_LEVEL, state.level + 1) }, history, prior);
+
+/** Add one new challenge at the bottom (up to MAX_SLOTS), keeping all existing cards as they are. */
+export function more(state, history, prior) {
+  if (!state.enabled || state.open.length >= MAX_SLOTS) return state;
+  const rolls = state.rolls + 1;
+  const held = [...state.open.map((c) => (c ? { ...c, frozen: true } : null)), null];
+  const panel = generatePanel({ prior, history, level: state.level, tut: state.tut, count: held.length, frozen: held, seed: (state.seed + rolls * 7919) >>> 0 || 1 });
+  const open = panel.cards.map((c, i) => (i < state.open.length && state.open[i]
+    ? state.open[i]
+    : { id: c.id, parts: c.parts, rating: c.rating, points: c.points, frozen: false }));
+  return { ...state, rolls, open };
+}
+
+/**
+ * Remove the bottommost unfrozen challenge (down to MIN_SLOTS).
+ * Skips frozen challenges; if all are frozen, refuses without changing `state`.
+ * @returns {{ state: any, removed: boolean, reason: 'min' | 'all_frozen' | null }}
+ */
+export function less(state) {
+  if (state.open.length <= MIN_SLOTS) return { state, removed: false, reason: 'min' };
+  let idx = -1;
+  for (let i = state.open.length - 1; i >= 0; i--) {
+    if (!state.open[i]?.frozen) { idx = i; break; }
+  }
+  if (idx === -1) return { state, removed: false, reason: 'all_frozen' };
+  const open = state.open.slice(0, idx).concat(state.open.slice(idx + 1));
+  return { state: { ...state, open }, removed: true, reason: null };
+}
 
 export function toggleFreeze(state, i) {
   if (!state.open[i]) return state;
@@ -91,7 +123,7 @@ export function complete(state, facts, history, prior, now = Date.now()) {
   const rolls = state.rolls + 1;
   const tut = { ...state.tut };
   for (const c of completed) for (const id of c.parts) { const x = resolve(id); if (x?.tut) tut[x.tut] = Math.max(tut[x.tut] ?? 0, x.rung + 1); }
-  const panel = generatePanel({ prior, history, level: state.level, tut, frozen: held, seed: (state.seed + rolls * 7919) >>> 0 || 1 });
+  const panel = generatePanel({ prior, history, level: state.level, tut, count: state.open.length, frozen: held, seed: (state.seed + rolls * 7919) >>> 0 || 1 });
   const open = panel.cards.map((card, i) => (gone.has(i) ? { id: card.id, parts: card.parts, rating: card.rating, points: card.points, frozen: false } : state.open[i]));
   const done = [...state.done, ...completed.map((c) => ({ at: now, pts: c.points, parts: c.parts }))].slice(-MAX_DONE);
   return { state: { ...state, rolls, open, done, tut }, completed, points };

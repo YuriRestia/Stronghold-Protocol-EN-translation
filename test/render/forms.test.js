@@ -717,3 +717,59 @@ describe('a form change with the fx `blend`', () => {
     });
   }
 });
+
+describe('Allied Steam Knight clearForm & spawn atkInterval clamp (#144)', () => {
+  const SK = 'enemy_1533_stmkgt';
+  async function sk(info = {}) {
+    const entry = assets.enemies[SK].spine;
+    const names = Object.keys(entry.animations || {});
+    const skStore = {
+      picture: () => null,
+      image: async () => null,
+      spineEntry: () => entry,
+      spine: { acquire: async () => ({ animations: names.map((name) => ({ name, timelines: [] })), bones: [], slots: [] }), release() {} },
+    };
+    const OrigSpine = fake.P.spine.Spine;
+    class SkSpine extends OrigSpine {
+      constructor(data) { super(data); this.skeleton.drawOrder = []; }
+    }
+    fake.P.spine.Spine = SkSpine;
+    try {
+      const ctx = fakeViewCtx(fake.P, { assets: skStore, cam });
+      const v = new UnitView(ctx, { id: 19, side: 'ally', kind: 'token', defId: SK, spine: SK, tier: 1, x: 8, y: 9, maxHp: 65000, facing: 1, atkInterval: 10, ...info });
+      await tick(); await tick();
+      assert.ok(v.actor, 'Steam Knight model built');
+      return v;
+    } finally {
+      fake.P.spine.Spine = OrigSpine;
+    }
+  }
+
+  test('setForm(null) after skBlow / skArty clears finite change mode so castAttack is not swallowed', async () => {
+    const v = await sk();
+    try {
+      v.sync(sample(), 1);
+      v.setForm('skBlow', { dur: 1.0 });
+      assert.equal(v.actor.mode, 'change');
+      v.setForm(null);
+      assert.equal(v.actor.mode, 'base');
+      assert.equal(clip(v), 'Idle_A');
+      assert.equal(v.castAttack(2.5, 0, 'melee'), true);
+      assert.equal(clip(v), 'Attack_A');
+    } finally { v.destroy(); }
+  });
+
+  test('UnitView.sync clamps spawn atkInterval > 6 and does not overwrite measured intervals once atkSeen', async () => {
+    const v = await sk({ atkInterval: 10 });
+    try {
+      v.sync(sample(), 1);
+      assert.equal(v.atkInterval, 6);
+      v.onAttack(null, 1, 'melee');
+      v.onAttack(null, 6.9, 'melee');
+      assert.ok(v.atkSeen);
+      const after = v.atkInterval;
+      v.sync(sample(), 4);
+      assert.equal(v.atkInterval, after);
+    } finally { v.destroy(); }
+  });
+});

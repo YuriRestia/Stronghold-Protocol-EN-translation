@@ -448,7 +448,8 @@ export function ruleDataPatch(raw, rules, { text = (s, p) => s.replace(/\{(\w+)\
     const descRaw = text(msg, { bond: rec.name ?? bondId, ...params });
     const desc = descRaw.replace(/<[@$][^>]*>|<\/>/g, '');
     const { effectDesc, effectDescRaw, effectDescParams, ...rest } = rec;
-    bonds[bondId] = { ...rest, desc, descRaw };
+    const modThresholds = key === 'victoriaMod' && rules[key] === 'B' ? { thresholds: [3, 6, 9] } : {};
+    bonds[bondId] = { ...rest, ...modThresholds, desc, descRaw };
   }
   if (rules.virtuosaBonds === true) {
     for (const id of VIRTUOSA.ids) {

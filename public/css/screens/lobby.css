@@ -1434,6 +1434,7 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 /* Challenges (#192): the panel the lobby plate opens, and its Settings rows */
 .chal { display: flex; flex-direction: column; gap: .12rem; min-width: 0; }
 .chal-bar { display: flex; flex-wrap: wrap; gap: .06rem; align-items: center; }
+.chal-err { margin: 0; font-size: calc(.13 * var(--t)); color: var(--danger, #e5534b); }
 .chal-i { margin-left: auto; width: 1.5em; height: 1.5em; padding: 0; background: none; border: 1px solid currentColor; border-radius: 50%; color: inherit; opacity: .7; cursor: pointer; }
 .chal-i:hover { opacity: 1; }
 .chal-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .08rem; }

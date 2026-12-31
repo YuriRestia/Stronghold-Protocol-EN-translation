@@ -64,9 +64,9 @@ const clamp01 = (x) => Math.max(0, Math.min(1, x));
  */
 export function gaugeEvent(st, d, demo = false) {
   const s = st || { v: 0, pips: 0, early: false, reward: false, vents: 0, fullVent: false, real: false, seen: false };
-  if (!demo) s.real = true;
-  else if (s.real) return s;
-  s.seen = true;
+  if (!demo && d.kind === 'gauge') s.real = true;
+  else if (demo && s.real) return s;
+  if (demo || d.kind === 'gauge') s.seen = true;
   if (d.kind === 'gauge') {
     const v = Number(d.v);
     if (Number.isFinite(v)) s.v = clamp01(v);

@@ -395,15 +395,51 @@ export const RULES_SEEN_PREF = 'lobby.rulesSeen';
 export const roomRules = (room) => ({ ...DEFAULT_RULES, ...(room?.rules || {}) });
 
 /**
+ * Counts active customizations by category for the room footer summary (#93):
+ * - `cheats`: count of enabled cheat rules (each Mod Z/W/V selection counts as 1)
+ * - `risk`: total SPA-CC Risk level
+ * - `other`: count of remaining active rules (mods, rebalances, seeded map/bans, etc.)
+ */
+export function rulesCategoryCounts(rules) {
+  const on = rulesInForce(rules);
+  let cheats = 0;
+  let other = 0;
+  for (const k of on) {
+    const r = ruleOf(k);
+    if (r?.category === 'cheat') cheats += k === 'modZ' ? (rules.modZ?.length || 0) : 1;
+    else if (r?.category !== 'risk') other++;
+  }
+  return { cheats, risk: ruleBadges(rules).risk, other };
+}
+
+/**
+ * Persistent status lines below the Lobby Rules edit button (#93):
+ * - Shows an auto-restore notice until the host opens the Lobby Rules dialog in this room.
+ * - Always shows the active summary ("X cheats, Y risk, and Z other customizations selected") when any rule is in force.
+ */
+export function RulesStatusNote({ rules, restored = false }) {
+  const on = rulesInForce(rules);
+  if (!on.length) return null;
+  const counts = rulesCategoryCounts(rules);
+  return html`<div class="rs-rules-note" data-testid="room-rules-note">
+    ${restored ? html`<span class="rs-rules-note__restored" data-testid="room-rules-restored">${t('已自动恢复上一局的房间规则')}</span>` : null}
+    <span class="rs-rules-note__counts" data-testid="room-rules-counts">${t('已选择 {cheats} 项作弊、{risk} 风险和 {other} 项其他自定义', counts)}</span>
+  </div>`;
+}
+
+/**
  * A room's rules on its screen: the dialog (the host edits, everyone else reads) and the remembered rules. Rendered at
  * the screen's root, always, apart from the footer with its button (RulesButton): the footer is under the top bar.
  */
-export function RoomRules({ room, isHost, busy, open, onClose, onSet }) {
+export function RoomRules({ room, isHost, busy, open, onClose, onSet, onRestored = null }) {
   const rules = roomRules(room);
   // GitHub #143: the last set rules into a room this player created
   useEffect(() => {
     const { apply } = restoreAction(room, isHost, rememberedRules());
-    if (apply) onSet(apply);
+    if (apply) {
+      onSet(apply);
+      if (rulesInForce(apply).length) onRestored?.(true);
+    }
   }, [room.code, isHost]);
   // a change the owner makes in the dialog, once the server took it (`onSet` → true): remembered for their next room
   const setOwn = async (patch) => {

@@ -52,6 +52,7 @@ For each open PR on our repo:
 - keep the description and labels current. Labels always include `drafted-by-ai`, never `playtested`;
 - a PR that adds or rewords text players see gets a blind read before it's ready (`PLAYER_TEXT.md`: the style rule, the
   prompt, the log), with the result in its description;
+- for new UI/VFX work needing visual iteration, use an interactive local mock with parameter controls and JSON export (`UI_VFX_DRAFTING.md`);
 - for PRs touching UI or player text, inspect the real rendered consumer (no raw `<$`/`<@` markup leaks) and verify any new or modified menu meets the menu-exit rule (Step 7) before leaving draft;
 - close it if a recent change made it irrelevant, with a comment saying which change.
 

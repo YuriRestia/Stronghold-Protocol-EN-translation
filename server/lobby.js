@@ -790,6 +790,8 @@ export class Lobby {
     this.altArt = null;
     /** (fork) server/records.js RecordStore: the anonymous match records (server/index.js sets it with SP_RECORDS; null = off) */
     this.records = null;
+    /** (fork, GitHub #250) server/ccLeaderboard.js CcLeaderboardStore: persistent SPA-CC leaderboard (null = off) */
+    this.ccLeaderboard = null;
     this.peerRelay = new PeerRelay({ now, log });
     this.publicDeliveries = new WeakMap();
     /** log lines said once (warnOnce) */
@@ -2984,6 +2986,10 @@ export class Lobby {
       const { record, ...rest } = summary;
       summary = rest;
       if (this.records) void this.records.write(record);
+    }
+    if (this.ccLeaderboard && summary) {
+      try { this.ccLeaderboard.ingestMatchEnd({ room, summary }); }
+      catch (e) { this.log.error('[cc-leaderboard] ingest failed', e); }
     }
     room.lastSummary = summary ?? null;
     resetAiTakeover(room);

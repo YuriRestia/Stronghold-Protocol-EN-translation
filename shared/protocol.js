@@ -512,6 +512,7 @@ export function unitStatsEntry(u, s = null) {
     ...(range ? { range } : {}),
     ...(skillRange ? { skillRange } : {}),
     ...(isDir(u?.dir) ? { dir: u.dir } : {}),
+    ...(u?.mem?.skReforge ? { skReforge: { ...u.mem.skReforge } } : {}),
     // the enemy card greys a SILENCE-format line (折射) from this; absent flags ⇒ not silenced
     silenced: !!(cur.flags && cur.flags.silence),
   };
