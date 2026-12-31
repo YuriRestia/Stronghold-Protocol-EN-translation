@@ -122,7 +122,7 @@ const wantsTraffic = (query) => /(?:^|&)traffic(?:=(?:1|true|yes))?(?:&|$)/i.tes
  *   or none; cspNonce: (fork) each response's policy gets a fresh script nonce (csp.js withScriptNonce, SP_CSP_NONCE=1)
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void}
  */
-export function createRequestHandler({ serveStatic, health, log, trustProxy = 'auto', studio = null, admin = null, devReplay = null, csp = null, cspNonce = false, trustedRuntime = null }) {
+export function createRequestHandler({ serveStatic, health, log, trustProxy = 'auto', studio = null, admin = null, devReplay = null, ccLeaderboard = null, csp = null, cspNonce = false, trustedRuntime = null }) {
   async function handleRequest(req, res) {
     const url = req.url || '/';
     if (url.length > MAX_URL_LENGTH) { sendError(req, res, 414, '请求地址过长 · URI too long'); return; }
@@ -154,6 +154,10 @@ export function createRequestHandler({ serveStatic, health, log, trustProxy = 'a
       // (fork) ?trafficReset=1 from the machine itself: the dev traffic meter starts counting again (between test matches)
       if (local && health.trafficDetail && /(?:^|&)trafficReset=1(?:&|$)/.test(parts.query || '')) health.trafficDetail.reset();
       sendJson(req, res, 200, healthReport(health, withTraffic));
+      return;
+    }
+    if (ccLeaderboard && ccLeaderboard.handles(g.rest)) {
+      await ccLeaderboard.handle(req, res, g.rest, parts.query);
       return;
     }
     await serveStatic(req, res, g.rest, parts.query, g.gen ? g : null);
