@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { defaultState, normalizeState, ensure, reroll, easier, harder, toggleFreeze, setEnabled, reset, MAX_LEVEL, STATE_VERSION } from '../public/js/challenges/state.js';
+import { defaultState, normalizeState, ensure, reroll, easier, harder, more, less, toggleFreeze, setEnabled, reset, MAX_LEVEL, STATE_VERSION, MIN_SLOTS, MAX_SLOTS } from '../public/js/challenges/state.js';
 import { SLOTS } from '../public/js/challenges/generate.js';
 
 const prior = JSON.parse(fs.readFileSync(new URL('../public/js/challenges/prior.json', import.meta.url), 'utf8'));
@@ -100,4 +100,47 @@ test('part 2: finishing a tutorial card moves the tutorial to its next rung; the
   const again = complete(stateWith([['win', 'merges>=6'], ['win', 'humans>=4'], ['win', 'humans>=3']]), { ...won, stats: { merges: 9 } }, [], prior, 6);
   assert.deepEqual(again.state.tut, { fuse: tutorialRungs('fuse').length });
   assert.deepEqual(normalizeState({ ...defaultState(), tut: { fuse: 99, nonsense: 3 } }).tut, { fuse: 9 }, 'bounded, known names only');
+});
+
+test('more / less grow and shrink challenges (1..15), skip frozen cards, and refuse when all are frozen', () => {
+  let s = first();
+  assert.equal(s.open.length, SLOTS);
+
+  const grown = more(s, [], prior);
+  assert.equal(grown.open.length, 4);
+  assert.deepEqual(grown.open.slice(0, 3), s.open);
+  assert.equal(grown.open[3].frozen, false);
+
+  // Reroll preserves custom count
+  const rerolled = reroll(grown, [], prior);
+  assert.equal(rerolled.open.length, 4);
+  assert.equal(normalizeState(JSON.parse(JSON.stringify(rerolled))).open.length, 4);
+
+  // Clamp at MAX_SLOTS (15)
+  let maxState = s;
+  for (let i = 0; i < 20; i++) maxState = more(maxState, [], prior);
+  assert.equal(maxState.open.length, MAX_SLOTS);
+
+  // Less removes bottommost unfrozen, skipping frozen bottom card
+  let skip = toggleFreeze(grown, 3);
+  const resSkip = less(skip);
+  assert.equal(resSkip.removed, true);
+  assert.equal(resSkip.state.open.length, 3);
+  assert.equal(resSkip.state.open[2].id, skip.open[3].id);
+
+  // All frozen -> refuses without mutating
+  let allFrozen = s;
+  for (let i = 0; i < allFrozen.open.length; i++) allFrozen = toggleFreeze(allFrozen, i);
+  const resFrozen = less(allFrozen);
+  assert.equal(resFrozen.removed, false);
+  assert.equal(resFrozen.reason, 'all_frozen');
+  assert.equal(resFrozen.state, allFrozen);
+
+  // Shrink down to MIN_SLOTS (1)
+  let minState = s;
+  while (minState.open.length > MIN_SLOTS) minState = less(minState).state;
+  assert.equal(minState.open.length, MIN_SLOTS);
+  const resMin = less(minState);
+  assert.equal(resMin.removed, false);
+  assert.equal(resMin.reason, 'min');
 });

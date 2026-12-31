@@ -3274,5 +3274,7 @@
   "每次命中额外造成 {x7}% 攻击力的灼燃损伤": "Deals {x7}% ATK as Burn damage on every hit",
   "【直到生命尽头】的导弹使目标恐惧 {x8} 秒": "[Unto My Last Breath]'s missiles inflicts Fear for {x8}s",
   "已自动恢复上一局的房间规则": "Lobby rules automatically restored from your last match",
-  "已选择 {cheats} 项作弊、{risk} 风险和 {other} 项其他自定义": "{cheats} cheats, {risk} risk, and {other} other customizations selected"
+  "已选择 {cheats} 项作弊、{risk} 风险和 {other} 项其他自定义": "{cheats} cheats, {risk} risk, and {other} other customizations selected",
+  "更少": "Less",
+  "拒绝移除已冻结的挑战。如需移除，请先取消冻结。": "Refusing to remove frozen challenges. Unfreeze them if you want to remove them."
 }

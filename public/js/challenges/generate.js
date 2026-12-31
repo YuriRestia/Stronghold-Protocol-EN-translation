@@ -12,6 +12,8 @@ import { MODZ } from '../../../shared/modZ.js';
 export const STEP = 0.5; // logit per Easier / Harder press (Fish, 2026-11-26: halve if automated tests find it too extreme)
 export const HALF_WIDTH = 0.4; // half-width of the target range
 export const SLOTS = 3;
+export const MIN_SLOTS = 1;
+export const MAX_SLOTS = 15;
 export const MAX_PARTS = 5; // one outcome + up to four conditions
 const TRIES = 60;
 
@@ -126,18 +128,19 @@ function makeOne({ prior, style, target, tol, taken, r, usedIds, allowMods = fal
  * The panel: `SLOTS` challenges. `frozen[i]` (a saved challenge) is kept; the others are generated.
  * `prior.allowMods` (the player's Preference: Allow mods) lets lines that need a modded room in (SPA-CC tags, cheat rules, Mod Z / W / V operators); `prior.bandPool` lists the Commanders.
  * One slot of the panel is the tutorial slot while the player has an unfinished tutorial (`tut` = { name: rungs done }, state.js): it holds the next rung.
- * @param {{ prior: any, history?: any[], level?: number, frozen?: (any|null)[], tut?: Record<string, number>, seed: number }} o
+ * @param {{ prior: any, history?: any[], level?: number, frozen?: (any|null)[], tut?: Record<string, number>, seed: number, count?: number }} o
  * @returns {{ theta: number, target: number, cards: { id: string, parts: string[], rating: number, points: number, frozen: boolean }[] }}
  */
-export function generatePanel({ prior, history = [], level = 0, frozen = [], tut = {}, seed }) {
+export function generatePanel({ prior, history = [], level = 0, frozen = [], tut = {}, seed, count }) {
   const { theta } = ability(history, prior);
   const style = playstyle(history);
   const r = rng(seed);
   const target = theta + level * STEP;
   const taken = new Set();
   const usedIds = new Set();
-  const cards = new Array(SLOTS).fill(null);
-  for (let i = 0; i < SLOTS; i++) {
+  const slots = Math.min(MAX_SLOTS, Math.max(MIN_SLOTS, Number.isInteger(count) ? count : (frozen.length || SLOTS)));
+  const cards = new Array(slots).fill(null);
+  for (let i = 0; i < slots; i++) {
     const f = frozen[i];
     if (f && Array.isArray(f.parts)) {
       const parts = f.parts.map((id) => resolve(id)).filter(Boolean);
@@ -151,10 +154,12 @@ export function generatePanel({ prior, history = [], level = 0, frozen = [], tut
   const tutSlot = tutorialsLeft && !heldTutorial ? cards.map((c, i) => (c ? -1 : i)).filter((i) => i >= 0).pop() ?? -1 : -1;
   const tutorial = tutSlot >= 0 ? nextTut[Math.floor(r() * nextTut.length)] : null;
   // the tutorial slot is made first: its win outcome must not be one the other cards have already used
-  const order = Array.from({ length: SLOTS }, (_, i) => i).sort((a, b) => (b === tutSlot) - (a === tutSlot) || a - b);
+  const order = Array.from({ length: slots }, (_, i) => i).sort((a, b) => (b === tutSlot) - (a === tutSlot) || a - b);
+  const maxSpan = slots === SLOTS ? HALF_WIDTH * (SLOTS - 1) / 2 : Math.min(HALF_WIDTH * 1.5, ((slots - 1) / 2) * HALF_WIDTH);
   for (const i of order) {
     if (cards[i]) continue;
-    const centre = target + (i - (SLOTS - 1) / 2) * HALF_WIDTH;
+    const offset = slots <= 1 ? 0 : slots === SLOTS ? (i - (SLOTS - 1) / 2) * HALF_WIDTH : (((2 * i) / (slots - 1)) - 1) * maxSpan;
+    const centre = target + offset;
     const made = makeOne({ prior, style, target: centre, tol: HALF_WIDTH * 0.75, taken, r, usedIds, allowMods, tutorial: i === tutSlot ? tutorial : null, tutorialsLeft });
     const rating = ratingOf(made.parts, prior);
     for (const p of made.parts) taken.add(p.key);
