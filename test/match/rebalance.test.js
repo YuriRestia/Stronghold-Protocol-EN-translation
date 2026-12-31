@@ -156,6 +156,22 @@ test('Alliance Modules: 拉特兰 Mod B\'s text and current effect, 维多利亚
   } finally { setLang('zh'); }
 });
 
+test('Victoria Mod B: the in-match current effect shows the live percentages instead of the formula (GitHub #91)', async () => {
+  const { formatBondEffect } = await import('../../public/js/ui/richText.js');
+  const h = makeMatch({ mode: 'solo', seed: 3, lobbyRules: { victoriaMod: 'B' } });
+  try {
+    const vic = h.m.gd.bond('victoriaShip');
+    assert.equal(Array.isArray(vic.effectDescParams), true);
+    assert.equal(vic.effectDescParams.length, 2);
+    for (const [L, atk, dmg] of [[0, '15%', '500%'], [40, '35%', '620%'], [100, '65%', '800%']]) {
+      const txt = formatBondEffect(vic, L);
+      assert.match(txt, new RegExp(`\\+${atk}`), `${L} stacks ATK`);
+      assert.match(txt, new RegExp(`>${dmg}<`), `${L} stacks damage`);
+      assert.ok(!/\{\d/.test(txt), `${L} stacks leaves no unresolved placeholder`);
+    }
+  } finally { h.m.dispose(); }
+});
+
 test('SPA-CC Junk: the client shows the Toxic Waste of a match with the tag (its name and text in English)', async () => {
   const { createDataStore } = await import('../../public/js/data.js');
   const { readFileSync, existsSync } = await import('node:fs');

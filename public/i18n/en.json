@@ -3274,5 +3274,6 @@
   "每次命中额外造成 {x7}% 攻击力的灼燃损伤": "Deals {x7}% ATK as Burn damage on every hit",
   "【直到生命尽头】的导弹使目标恐惧 {x8} 秒": "[Unto My Last Breath]'s missiles inflicts Fear for {x8}s",
   "已自动恢复上一局的房间规则": "Lobby rules automatically restored from your last match",
-  "已选择 {cheats} 项作弊、{risk} 风险和 {other} 项其他自定义": "{cheats} cheats, {risk} risk, and {other} other customizations selected"
+  "已选择 {cheats} 项作弊、{risk} 风险和 {other} 项其他自定义": "{cheats} cheats, {risk} risk, and {other} other customizations selected",
+  "【{bond}】干员攻击力<@ba.vup>+{0:0%}</>；【友方蒸汽骑士】造成<@ba.vup>{1:0%}</>伤害（随层数变化）": "[{bond}] Operators gain <@ba.vup>+{0:0%} ATK</>; [Allied Steam Knight] deals <@ba.vup>{1:0%}</> damage (scales with stacks)"
 }

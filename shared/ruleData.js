@@ -236,6 +236,13 @@ export const LATERANO_B_AMMO = Object.freeze({ base: 0.05, perStack: 0.01, capBa
 export const LATERANO_B_100 = N_('<达到<@autochess.dgreen>100</>层>【{bond}】干员造成的伤害提升至<@ba.vup>200%</>；消耗弹药时触发的特质（{list}）触发两次，两次均计入该特质每场战斗的触发次数上限');
 export const VICTORIA_B_TEXT = N_('【{bond}】干员<@ba.vup>攻击力+(15 + 0.5×层数)%</>。战斗开始时召唤<@ba.vup>【友方蒸汽骑士】</><@autochess.gray>（基础属性同「最后的蒸汽骑士」Lv0，额外获得场上所有【{bond}】干员总攻击力与总最大生命值的50%，可移动、阻挡数4，造成(500 + 3×层数)%伤害）</>。\n拥有<@autochess.dgreen>6</>个独立技力条的自动触发技能：<@ba.vup>【蒸汽增压】</>、<@ba.vup>【猛烈攻势】</>、<@ba.vup>【直到生命尽头】</>、<@ba.vup>【战术飞跃】</>（蓄力过载）、<@ba.vup>【奋力冲锋】</>与<@ba.vup>【炮击】</><@autochess.gray>（除【蒸汽增压】外动作受攻速影响）</>；一阶段在释放至少<@autochess.dgreen>1</>次【直到生命尽头】前不会倒下，二阶段在累计释放<@autochess.dgreen>3</>次前不会倒下；经过16/32/48/64/80%战斗时间时生命值分别降至不高于50/0/70/40/10%。首次施放【直到生命尽头】时进行<@ba.vup>【重铸】</>：根据场上干员装备的维式重锤为【友方蒸汽骑士】<@ba.vup>永久提供增益</><@autochess.gray>（倒地干员按基础属性计算，进阶重锤效果翻倍）</>。\n每手动刷新商店<@autochess.dgreen>10</>次<@autochess.gray>（每回合重置）</>额外获得1次0费维式重锤3选1。<@autochess.gray>不再每25层获得维式重锤。</>\n<在场<@autochess.dgreen>6</>名不同【{bond}】干员>启用<@ba.vup>【奋力冲锋】</><@autochess.gray>（50技力，造成500%攻击力物理伤害并力度6推开）</>，第<@autochess.dgreen>2</>次施放【直到生命尽头】时也会<@ba.vup>【重铸】</>。\n<在场<@autochess.dgreen>9</>名不同【{bond}】干员>每次施放【直到生命尽头】均会<@ba.vup>【重铸】</>；【友方蒸汽骑士】造成的所有物理或法术伤害改为造成<@ba.vup>等量物理+法术双伤害</>');
 export const VICTORIA_B_OFFER_LABEL = N_('维多利亚B型锻锤');
+/** Victoria Mod B's live effect line (GitHub #91): {0} = the operators' ATK bonus, {1} = the Steam Knight's damage. */
+export const VICTORIA_B_EFFECT = N_('【{bond}】干员攻击力<@ba.vup>+{0:0%}</>；【友方蒸汽骑士】造成<@ba.vup>{1:0%}</>伤害（随层数变化）');
+/** Mod B live numbers (same constants as server/sim/content/bonds/core.js installVictoriaB and steamKnightHybrid.js). */
+export const VICTORIA_B_EFFECT_BB = Object.freeze({
+  vic_b_atk: 0.15, vic_b_atk_per_stack: 0.005,
+  vic_b_sk_dmg: 5, vic_b_sk_dmg_per_stack: 0.03,
+});
 export const VICTORIA_C_TEXT = N_('【{bond}】干员技能结束时，每携带1件维式重锤<@ba.vup>回复<@autochess.dgreen>8</>点技力</>；【{bond}】激活时调度中心的维式重锤为<@ba.vup>进阶版且免费</>。\n<休整期结束时>携带维式重锤的【{bond}】干员使【{bond}】<@ba.vup>层数+其阶级</>。\n<在场<@autochess.dgreen>6</>名不同【{bond}】干员>上述干员还使自身其他已激活盟约的<@ba.vup>层数+2×其阶级</>；战斗开始时【{bond}】干员<@ba.vup>攻击力+(200 + 1.2×层数)%</>，获得<@ba.vup>最大生命值200%的屏障</>与<@ba.vup>抵抗</>。\n<@autochess.gray>不再每25层获得维式重锤</>');
 
 /**
@@ -438,18 +445,40 @@ export function ruleDataPatch(raw, rules, { text = (s, p) => s.replace(/\{(\w+)\
       } : { effectDesc: undefined, effectDescRaw: undefined, effectDescParams: undefined }),
     };
   }
-  for (const { key, bondId, msg, params } of [
+  for (const { key, bondId, msg, params, effect } of [
     ...(bonds.lateranoShip ? [] : [{ key: 'lateranoMod', bondId: 'lateranoShip', msg: LATERANO_B_TEXT, params: { list: listNames } }]),
-    ...(rules.victoriaMod === 'B' ? [{ key: 'victoriaMod', bondId: 'victoriaShip', msg: VICTORIA_B_TEXT, params: {} }] : []),
+    ...(rules.victoriaMod === 'B' ? [{
+      key: 'victoriaMod', bondId: 'victoriaShip', msg: VICTORIA_B_TEXT, params: {},
+      effect: {
+        msg: VICTORIA_B_EFFECT,
+        bb: VICTORIA_B_EFFECT_BB,
+        descParams: [
+          { index: 0, format: '0%', base: 'vic_b_atk', perStack: 'vic_b_atk_per_stack' },
+          { index: 1, format: '0%', base: 'vic_b_sk_dmg', perStack: 'vic_b_sk_dmg_per_stack' },
+        ],
+      },
+    }] : []),
     ...(rules.victoriaMod === 'C' ? [{ key: 'victoriaMod', bondId: 'victoriaShip', msg: VICTORIA_C_TEXT, params: {} }] : []),
   ]) {
     const rec = rules[key] && rules[key] !== 'A' ? own(raw.bonds, bondId) : null;
     if (!rec) continue;
-    const descRaw = text(msg, { bond: rec.name ?? bondId, ...params });
+    const bondName = rec.name ?? bondId;
+    const descRaw = text(msg, { bond: bondName, ...params });
     const desc = descRaw.replace(/<[@$][^>]*>|<\/>/g, '');
-    const { effectDesc, effectDescRaw, effectDescParams, ...rest } = rec;
+    const { effectDesc, effectDescRaw, effectDescParams, bb, ...rest } = rec;
     const modThresholds = key === 'victoriaMod' && rules[key] === 'B' ? { thresholds: [3, 6, 9] } : {};
-    bonds[bondId] = { ...rest, ...modThresholds, desc, descRaw };
+    if (effect) {
+      // (GitHub #91) a live "current effect" line whose {i:fmt} placeholders formatBondEffect resolves from bb
+      const effRaw = text(effect.msg, { bond: bondName });
+      const eff = effRaw.replace(/<[@$][^>]*>|<\/>/g, '');
+      bonds[bondId] = {
+        ...rest, ...modThresholds, desc, descRaw,
+        effectDesc: eff, effectDescRaw: effRaw, effectDescParams: effect.descParams,
+        bb: { ...(bb && typeof bb === 'object' ? bb : {}), ...effect.bb },
+      };
+    } else {
+      bonds[bondId] = { ...rest, ...modThresholds, desc, descRaw };
+    }
   }
   if (rules.virtuosaBonds === true) {
     for (const id of VIRTUOSA.ids) {

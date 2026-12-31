@@ -1,0 +1,1 @@
+- With Victoria Mod B selected, the in-match effect line now shows the current ATK bonus and Allied Steam Knight damage percentages for your stacks instead of the formula (#160).
