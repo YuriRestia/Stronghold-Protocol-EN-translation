@@ -37,7 +37,7 @@ Rooms and matches exist only in memory; there is no database and no match save f
 3. Double-click `C:\Stronghold-Protocol\scripts\start-windows.bat`. The first time it will: install dependencies (`npm ci`; included in the bundles, skipped) → copy the front-end libraries (included in the bundles, skipped) → download about 550 MB of assets (included in the full bundle, skipped; the lite bundle and the source download them at this step, with progress, resuming if interrupted and started again) → if it detects a local Arknights client, ask whether to extract the official textures (can be skipped) → start the server and open the browser.
 4. The window prints addresses friends can use, e.g. `http://192.168.1.23:3000`. Open it on another device to confirm you can get in. Closing the window stops the server.
 
-Equivalent manual commands: `npm ci`, `node tools/setup.mjs`, `npm start`.
+Equivalent manual commands: `npm ci`, `node tools/setup.mjs`, `npm start` (use `scripts/start.sh` / `node scripts/launch.mjs` for first-time setup or asset updates; for routine restarts, use `npm start` or `scripts/start.sh --no-setup` to skip asset checks/downloads and minimize downtime).
 
 **Official data tables needed by plugins (0.3.1):** neither the full nor the lite bundle ships the official excel cache. Only when a Forge import has to derive official Operators outside the roster, or setup (including the missing-items check at start and before an update) finds an installed plugin that references such Operators, does it fill in `character_table.json`, `skill_table.json`, `range_table.json`, `uniequip_table.json`, `battle_equip_table.json` and `activity_table.json` under `.cache/gamedata/excel/` (about 50 MB, an uncompressed estimate; the log lists the tables missing this time, their size and the reason).
 The source is the same as for the voice tables: the zh_CN official data mirror of Kengxxiao/ArknightsGameData, raw source → jsDelivr, using the source and proxy options below.
@@ -166,7 +166,8 @@ You can also do without the update bundle: stop the server, unzip the new versio
 Updating needs a restart, and a restart ends the matches in progress. `scripts/maintenance.mjs` (also `npm run maintenance -- …`) warns the players, stops new matches and stops the server once the matches are over. It never updates or starts anything itself.
 
 **Started by hand from source:** the one line in the README (section "Updating a running server") does everything:
-`npm run maintenance -- --close --stop-when-idle --back-in 20 --wait && git checkout -- data/assets.json && git pull && npm ci && scripts/start.sh`.
+`npm run maintenance -- --close --stop-when-idle --back-in 20 --wait && git checkout -- data/assets.json && git pull && npm ci && scripts/start.sh`
+For routine restarts or code-only updates where you do not want players waiting on `tools/setup.mjs` asset downloads, run `node tools/setup.mjs` *before* maintenance downtime if assets changed, and restart with `scripts/start.sh --no-setup` or `npm start`.
 
 **The options** (they combine, and each run adds to what is already set):
 
@@ -403,7 +404,7 @@ volumes:
 
 ## 4. Long-running on macOS / Linux
 
-- Temporary hosting: `scripts/start.sh` (or `npm start`), keeping the terminal window open. On first run macOS asks whether to allow node to accept incoming connections; choose "Allow".
+- Temporary hosting: use `scripts/start.sh` for first-time setup or asset sync, and `npm start` or `scripts/start.sh --no-setup` for fast routine restarts (skipping `tools/setup.mjs`), keeping the terminal window open. On first run macOS asks whether to allow node to accept incoming connections; choose "Allow".
 - Linux systemd (`/etc/systemd/system/stronghold.service`; adjust the paths and user to your setup):
 
   ```ini
