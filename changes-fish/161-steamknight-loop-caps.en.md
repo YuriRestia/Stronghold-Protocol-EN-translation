@@ -1,0 +1,1 @@
+- Added the missing loop-cap comments to the 9 loops added by Steam Knight batch 2, so the static guard in `test/plugins/loopCaps.test.js` passes again; no gameplay or data change (#161).
