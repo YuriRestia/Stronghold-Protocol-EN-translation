@@ -1112,6 +1112,7 @@ export function steamKnightKit(bb, raw) {
         const cap = has(c.airPerWave) ? Math.max(1, Math.floor(c.airPerWave)) : Infinity;
         const rank = new Map(foes.map((e, j) => [e, j]));
         const aimed = [];
+        // loop-cap: adds one foe per step, breaks when none is free
         while (aimed.length < cap) {
           let best = null, bestHits = 0, bestFar = 0;
           for (const e of foes) {
@@ -1131,6 +1132,7 @@ export function steamKnightKit(bb, raw) {
         if (Number.isFinite(cap) && aimed.length) {
           const n = new Map();
           for (const e of aimed) n.set(e, (n.get(e) || 0) + 1);
+          // loop-cap: only under finite airPerWave, one missile per step
           while (aimed.length < cap) {
             let best = null, bestN = 0, bestFar = 0;
             for (const e of foes) {
@@ -1982,6 +1984,7 @@ export function steamKnightKit(bb, raw) {
             break;
           case 'arty':
             contactBlock();
+            // loop-cap: sk.shots reaches ARTY.shots
             while (sk.shots < ARTY.shots && sk.t >= ARTY.first + sk.shots * ARTY.every - 1e-9) artyShot(sk.shots++);
             // over one shot gap after the last shot (the clip's own 6.033 s would stand him there 2.3 s more)
             if (sk.t >= Math.min(ARTY.len, ARTY.first + ARTY.shots * ARTY.every) - 1e-9) { charging(false); startStance(); }
@@ -1992,6 +1995,7 @@ export function steamKnightKit(bb, raw) {
             // (with overlapping waves he still comes down only once the last missile of the last wave is down: airEnd)
             if (sk.plan) {
               // the entrance: the waves on the plan's beat, the drop at its end (whatever the waves held)
+              // loop-cap: sk.shots reaches airWaves(c)
               while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) { airShot(sk.shots++); sk.airNext += sk.plan.span; }
               if (sk.plan.T <= sk.t + 1e-9) {
                 const { spot } = sk.plan;
@@ -2015,6 +2019,7 @@ export function steamKnightKit(bb, raw) {
               }
               break;
             }
+            // loop-cap: sk.shots reaches airWaves(c)
             while (sk.shots < airWaves(c) && sk.t >= sk.airNext - 1e-9) sk.airNext += airShot(sk.shots++) || airWave();
             if (sk.shots >= airWaves(c) && sk.t >= sk.airNext - 1e-9 && sk.t >= (sk.airEnd || 0) - 1e-9) {
               const spot = leapLanding();
