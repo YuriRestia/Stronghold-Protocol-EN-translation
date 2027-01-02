@@ -45,7 +45,9 @@ The blind read finds what a fresh reader misreads. It does not replace a person.
   review of the code, "looks good" about the PR as a whole, silence, or an approval of an earlier wording.
 - **The table.** The PR description keeps one row per text: where the player sees it, the old text, the new text, who
   signed off and when (or "not yet"). The agent builds it from the language pack's real strings, never retyped, and
-  hands the human a plain file of the texts to read (`untracked/<issue>-texts.md` is the usual place).
+  hands the human a plain file of the texts to read (`untracked/<issue>-texts.md` is the usual place). When multiple PRs
+  have pending strings, they may also be batched into a shared review file (such as `untracked/pending-text-review-<month>.md`)
+  for convenience while still requiring explicit per-text human sign-off on each PR.
 - **A text changed after its sign-off needs a new sign-off for that text.** Reordering or fixing a typo in code does not.
 - **Languages (Fish, 2026-12-03).** English only. zh, ja, ko and zh-TW texts need no sign-off: nobody can review them,
   and every readability issue reported so far is in English. The PR still notes that those texts were written by an
