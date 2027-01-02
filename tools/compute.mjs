@@ -5,6 +5,7 @@
 //   node tools/compute.mjs --detach       same, but survives the terminal closing (log: compute/run.log)
 //   node tools/compute.mjs stop           ask a running one to stop after its running chunks (separate terminal)
 //   node tools/compute.mjs status         what is running, what is done
+//   node tools/compute.mjs dashboard      build compute/dashboard.html (--serve [--port 3847] for live HTTP)
 //   node tools/compute.mjs help | -h      print CLI help and job JSON reference
 //   node tools/compute.mjs config [...]   view or live-update runtime limits (--cpu, --mem, --max, --boost-cpu/--boost-hours, --allow-quiet/--no-allow-quiet, --pause/--resume, --clear) without restarting
 //   node tools/compute.mjs --cpu 80 --mem 80 --max 8 [--allow-quiet]     limits (percent, percent, most chunks at once)
@@ -39,6 +40,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { writeDashboard } from './compute-dashboard.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = path.join(ROOT, 'compute');
@@ -144,6 +146,7 @@ export function formatHelp() {
     'Commands:',
     '  (default)             Run unfinished compute jobs in resumable chunks',
     '  status                Show running state, active runtime config, and job progress',
+    '  dashboard [options]   Build compute/dashboard.html (--serve [--port 3847] for live HTTP)',
     '  stop                  Request graceful stop after running chunks finish',
     '  config [options]      View or live-update compute/local/runtime.json (reloaded every 5s)',
     '  help, -h, --help      Show this help message and exit',
@@ -496,7 +499,15 @@ async function run(opts) {
   let effMax = eff.max;
   let lastEffSig = `${eff.cpu}:${eff.mem}:${eff.max}:${eff.paused}:${eff.allowQuiet}:${eff.boostActive}`;
   let target = 1, drain = null;
+  let lastDashMs = 0;
+  const refreshDashboard = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastDashMs < 15_000) return;
+    lastDashMs = now;
+    try { writeDashboard({ root: ROOT }); } catch { /* dashboard failure must never stop compute */ }
+  };
   console.log(`compute: ${jobs.length} job(s), limits cpu ${lim.cpu}% mem ${lim.mem}%, at most ${effMax} at once${eff.allowQuiet ? ' [allow-quiet]' : ''}. Ctrl+C or \`node tools/compute.mjs stop\` ends it.`);
+  refreshDashboard(true);
   if (eff.boostActive) {
     console.log(`compute: cpu boost active: ${eff.cpu}% (until ${new Date(eff.boostUntil).toISOString()}), then reverting to ${opts.cpu}%.`);
   }
@@ -674,6 +685,7 @@ async function run(opts) {
           return [j.id, { failed: st.failed, timeouts: st.timeouts, disabledByTimeouts: st.disabledByTimeouts, lastError: st.lastError || '' }];
         })),
       });
+      refreshDashboard(false);
       if (!running.size && !drain && loopState(freshJobs, freshAll, fs.existsSync, { allowQuiet: eff.allowQuiet }) === 'stuck') {
         console.error('\n!!!!!!!! compute: no runnable job left (failing, disabled, or blocked on "after"), exiting !!!!!!!!\n');
         process.exitCode = 2;
@@ -683,6 +695,7 @@ async function run(opts) {
     await new Promise((r) => setTimeout(r, TICK_MS));
   }
   fs.rmSync(PID, { force: true }); fs.rmSync(STOP, { force: true }); fs.rmSync(STATUS_FILE, { force: true });
+  refreshDashboard(true);
   console.log('compute: stopped.');
 }
 
@@ -743,6 +756,12 @@ function main() {
     return;
   }
   if (a[0] === 'status') return status();
+  if (a[0] === 'dashboard') {
+    const dashScript = fileURLToPath(new URL('./compute-dashboard.mjs', import.meta.url));
+    const res = spawnSync(process.execPath, [dashScript, ...a.slice(1)], { stdio: 'inherit' });
+    process.exitCode = res.status ?? 0;
+    return;
+  }
   if (a[0] === 'config') return handleConfig(a.slice(1));
   if (a[0] === 'stop') {
     const pid = readPid();
