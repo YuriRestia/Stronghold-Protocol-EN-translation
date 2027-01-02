@@ -1150,6 +1150,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
       if (st.phase !== 'air') return;
       const r = aspdRate();
       st.animT += dt * r;
+      // loop-cap: airShotShown reaches airSchedule.length
       while (st.airShotShown < st.airSchedule.length && st.animT >= st.airSchedule[st.airShotShown].at - 0.4 * r - 1e-9) {
         const idx = st.airShotShown++;
         const shot = st.airSchedule[idx];
@@ -1162,6 +1163,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
         }
         if (pick) battle.fx('steamKnight', { id: unit.id, kind: 'airShot', x: unit.x, y: unit.y, shot: idx, targets: [pick.id], fall: 0.4, look: MISSILE_LOOK, fx: MISSILE_FX });
       }
+      // loop-cap: airFired reaches airSchedule.length
       while (st.airFired < st.airSchedule.length && st.animT >= st.airSchedule[st.airFired].at - 1e-9) {
         const shot = st.airSchedule[st.airFired++];
         let pick = null;
@@ -1541,6 +1543,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
       if (!unit.canAct) { s6.end('interrupt'); return; }
       const rate = aspdRate();
       st.animT += dt * rate;
+      // loop-cap: artyShots reaches ARTY.shots
       while (st.artyShots < ARTY.shots && st.animT >= ARTY.first + st.artyShots * ARTY.every - 1e-9) {
         const foes = shellFoes();
         if (!foes.length) { st.artyShots++; continue; }
@@ -1681,6 +1684,7 @@ export function installHybridSteamKnight(battle, unit, opts) {
     if (!unit.alive || !unit.deployed) return;
     st.t += dt;
 
+    // loop-cap: cutsApplied reaches HP_CUTS_PCT.length
     while (st.cutsApplied < HP_CUTS_PCT.length && battle.time >= HP_CUTS_PCT[st.cutsApplied].at * tlRef - 1e-9) {
       const cut = HP_CUTS_PCT[st.cutsApplied++];
       if ((st.reborn || !st.form2) && cut.at >= 0.48) {
