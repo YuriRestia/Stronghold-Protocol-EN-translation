@@ -18,3 +18,8 @@ When drafting new UI layouts or visual effects (VFX) where exact visual feel is 
 
 - Keep any new English player-facing text in the final feature PR staged for `en-text-readability` human sign-off (`fish-edition/PLAYER_TEXT.md`).
 - Verify the final UI in its real consumer (no raw `<$`/`<@` markup leaks, and menu-exit rules in `fish-edition/STANDARD_LOOP.md`).
+
+## Parity Verification & Reference Parameters
+
+- Commit any visual/VFX reference sandbox URL parameters or exported JSON presets on the feature branch so reviewers can reproduce the exact test state without relying on local-only URL state.
+- When verifying individual skill or VFX parity against a reference build, prefer telemetry-sliced per-skill A/B clips over whole-battle recordings alone so timing and effect differences are isolated clearly.

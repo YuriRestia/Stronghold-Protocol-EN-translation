@@ -69,6 +69,15 @@ A job's issue states the commit, the command, the question, how many seeds would
 **Jobs that produce big files** (a 1 GB zip of match records, for example) can't go through GitHub. Don't post them as
 compute jobs. Ask Fish on the issue: Fish moves those files between machines by hand.
 
+### Budget-aware ML runs & held-out gates
+
+- Define explicit CPU and wall-clock budgets before launching long training or search runs, and check expected sample efficiency / compute scaling against the literature first so unbudgeted runs do not burn days of compute.
+- Require paired held-out confirmation gates (never training-seed or in-sample metrics alone) before promoting any candidate model or bot profile.
+
+### Fresh git worktrees
+
+- A new `git worktree` checkout does not include `node_modules` or `public/vendor`. Symlink both from the main checkout (or run `npm ci`) immediately after creating the worktree so parallel agent verification does not fail on missing dependencies.
+
 ## Long and exclusive work
 
 Some lines of work are long (an evolution race, an ML dataset, a balance sweep) or depend on files or context only one

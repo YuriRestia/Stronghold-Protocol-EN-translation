@@ -25,12 +25,7 @@ For Yuri's repo (new issues and PRs live there) and our old fork, as far as our 
 - issues: new ones, new comments, and ones that changed state;
 - comments on our PRs on Yuri's repo.
 
-Scope is by **milestone**, not label (Fish, 2026-11-24), named for the release by both numbers, e.g. "Release 0.3.4-5
-(Fish) = 0.3.4-13 (Yuri)" (Yuri's live number is Fish's plus 8 since 0.3.4-4 = 0.3.4-12). Milestones exist on our old fork; Yuri's repo has none yet,
-so the milestone name in the PR description says which release a PR is for until Fish adds them there. Every PR and every issue the release means to fix gets the milestone of the release it is
-aimed at (`gh pr create --milestone "Release 0.3.4-N"`, or `gh api -X PATCH repos/…/issues/N -F milestone=<number>`).
-Each loop, move what has slipped to the next milestone and adjust the scopes to what was realistically done; items that
-wait on Fish or aren't planned have no milestone.
+Scope is by **milestone**, not label (Fish, 2026-11-24). Both `YuriRestia/Stronghold-Protocol-EN-translation` and `evenifyouforget/Stronghold-Protocol-EN` now have milestones; assign every open issue and PR to the target milestone (`gh pr create --milestone "..."` or `gh api -X PATCH repos/…/issues/N -F milestone=<number>`), and attach labels via REST (`gh api -X POST repos/…/issues/N/labels`) if `gh pr edit --add-label` hits GitHub's Projects-classic deprecation error. Because legacy items still live on `evenifyouforget/Stronghold-Protocol-EN`, sweep both repositories during Step 2. Each loop, move what has slipped to the next milestone and adjust the scopes to what was realistically done; items that wait on Fish or aren't planned have no milestone.
 
 Bring TODO.md up to date: drop what is done, add new open work under its heading and in "What blocks what", and keep
 each fact in the one place TODO.md's table names. Findings go on the GitHub issue or in the file the item points to,
