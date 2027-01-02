@@ -10,7 +10,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from '../../vendor/hooks.module.js';
 import { html, Button, Modal, Icon, Tooltip, Tabs } from './components.js';
-import { BondGlyph, RichText } from './gameComponents.js';
+import { BondGlyph, RichText, UnitThumb } from './gameComponents.js';
 import { data, useData } from '../data.js';
 import { DEFAULT_RULES, RULE_EXTRA_DEPLOY, RULE_EXTRA_FUNDS, RULE_BIG_STACK_CAP, BOSS_HIT_LIMIT, modeIdFor } from '../../../shared/constants.js';
 import { rulesInForce, ruleLabels, ruleOf, RULES, ruleRisk, tagParent, normalizeRules } from '../../../shared/rules.js';
@@ -660,27 +660,41 @@ function groupModZByOp() {
 }
 
 /**
- * (Fish Edition) The Mod Z / W / V modules the room equips, grouped per operator with inline rich-text descriptions
- * so long multi-paragraph descriptions stay readable and `<$ba.*>` glossary terms can be hovered or clicked directly
- * (#253, #254). At most one per operator: turning on Typhon V turns his Z or W off.
+ * (Fish Edition) The Mod Z / W / V modules the room equips, grouped per operator with horizontal 1/2/3 pills,
+ * selected-only rich-text description, operator icon, explicit "No override" option, and non-shrinking row stability (#76).
+ * At most one per operator: turning on Typhon V turns his Z or W off; clicking the active pill or "No override" clears it.
  */
 function ModZPicker({ rules, editable, onSet }) {
-  useData('backups');
+  useData('backups', 'chess', 'assets');
   const on = new Set(rules.modZ || []);
   const set = (ids) => onSet({ modZ: MODZ.map((m) => m.id).filter((id) => ids.has(id)) });
-  const toggle = (id) => {
+  const selectOp = (charId, id) => {
     const next = new Set(on);
-    if (next.has(id)) next.delete(id);
-    else {
-      const z = MODZ.find((m) => m.id === id);
-      for (const m of MODZ) if (m.charId === z.charId) next.delete(m.id);
-      next.add(id);
-    }
+    const wasOn = id && next.has(id);
+    for (const m of MODZ) if (m.charId === charId) next.delete(m.id);
+    if (id && !wasOn) next.add(id);
     set(next);
   };
+  const chessByChar = new Map();
+  for (const c of data.list('chess') || []) {
+    const cid = c?.backup?.charId || c?.charId;
+    if (cid && !chessByChar.has(cid)) chessByChar.set(cid, c.id);
+  }
+  const peakHeightsRef = useRef({});
+  const opRefs = useRef({});
+  useLayoutEffect(() => {
+    for (const [charId, el] of Object.entries(opRefs.current)) {
+      if (!el) continue;
+      const h = el.offsetHeight || 0;
+      if (h > (peakHeightsRef.current[charId] || 0)) {
+        peakHeightsRef.current[charId] = h;
+        el.style.minHeight = `${h}px`;
+      }
+    }
+  });
   const groups = groupModZByOp();
   const ops = groups.length;
-  return html`<p class="rules-row__desc">${t('覆盖所有在本局使用该干员的博士在「干员调配」中所选的模组。')}</p>
+  return html`<p class="rules-row__desc">${t('覆盖所有在本局使用该干员的博士在「干员调配」中所选的模组。再次点击已选模组或选择「不覆盖」即可清除。')}</p>
     <div class="rules-bans">
       <div class="rules-bans__head"><b>${t('装备的模组')}</b><span class="t-dim">${t('{max}名干员中{n}名已开启模组', { n: on.size, max: ops })}</span>
         <${Button} size="sm" variant="ghost" disabled=${!editable || on.size === ops} onClick=${() => set(new Set(groups.map((g) => g.mods[0].id)))}>${t('全部Z型')}<//>
@@ -689,28 +703,36 @@ function ModZPicker({ rules, editable, onSet }) {
       <div class="modz-list">
         ${groups.map((g) => {
           const activeMod = g.mods.find((m) => on.has(m.id)) || null;
-          return html`<section key=${g.charId} class=${cx('modz-op', activeMod && 'is-active')} data-modz-op=${g.charId}>
+          const chessId = chessByChar.get(g.charId);
+          const peak = peakHeightsRef.current[g.charId];
+          return html`<section key=${g.charId} ref=${(el) => { opRefs.current[g.charId] = el; }}
+            style=${peak ? { minHeight: `${peak}px` } : undefined}
+            class=${cx('modz-op', activeMod && 'is-active')} data-modz-op=${g.charId}>
             <div class="modz-op__head">
+              ${chessId ? html`<${UnitThumb} kind="chess" id=${chessId} size="sm" showTier=${false} class="modz-op__icon" />` : null}
               <b class="modz-op__name">${opName(g.charId)}</b>
               ${activeMod ? html`<span class="modz-op__badge">${activeMod.type}</span>` : null}
             </div>
-            <div class="modz-op__mods">
+            <div class="modz-op__pills" role="group" aria-label=${opName(g.charId)}>
+              <button type="button" class=${cx('modz-pick', !activeMod && 'is-active')} aria-pressed=${!activeMod ? 'true' : 'false'}
+                data-modz-clear=${g.charId} disabled=${!editable} onClick=${() => selectOp(g.charId, null)}>
+                <span>${t('不覆盖')}</span>
+              </button>
               ${g.mods.map((m) => {
-                const active = on.has(m.id);
-                const attrs = attrRows(m.attr);
-                return html`<div key=${m.id} class=${cx('modz-row', active && 'is-active')}>
-                  <button type="button" class=${cx('modz-pick', active && 'is-active')} aria-pressed=${active ? 'true' : 'false'}
-                    data-modz=${m.id} disabled=${!editable} onClick=${() => toggle(m.id)}>
-                    <${Icon} name=${active ? 'check' : 'plus'} /><span>${m.type}</span>
-                  </button>
-                  <div class="modz-row__body">
-                    <div class="modz-row__name">${t(m.name)}</div>
-                    ${attrs.length ? html`<div class="modz-row__attrs" data-modz-attrs=${m.id}>${attrs.map((a) => html`<span key=${a.key} class=${cx('modz-attr', a.positive ? 'is-up' : 'is-down')}>${a.label} <b class="num">${a.text}</b></span>`)}</div>` : null}
-                    <${RichText} as="div" class="modz-row__desc" text=${t(m.desc)} />
-                  </div>
-                </div>`;
+                const active = activeMod?.id === m.id;
+                return html`<button key=${m.id} type="button" class=${cx('modz-pick', active && 'is-active')} aria-pressed=${active ? 'true' : 'false'}
+                  data-modz=${m.id} disabled=${!editable} onClick=${() => selectOp(g.charId, m.id)}>
+                  <${Icon} name=${active ? 'check' : 'plus'} /><span>${m.type}</span>
+                </button>`;
               })}
             </div>
+            ${activeMod ? html`<div class="modz-row is-active" data-modz-detail=${activeMod.id}>
+              <div class="modz-row__body">
+                <div class="modz-row__name">${t(activeMod.name)}</div>
+                ${attrRows(activeMod.attr).length ? html`<div class="modz-row__attrs" data-modz-attrs=${activeMod.id}>${attrRows(activeMod.attr).map((a) => html`<span key=${a.key} class=${cx('modz-attr', a.positive ? 'is-up' : 'is-down')}>${a.label} <b class="num">${a.text}</b></span>`)}</div>` : null}
+                <${RichText} as="div" class="modz-row__desc" text=${t(activeMod.desc)} />
+              </div>
+            </div>` : null}
           </section>`;
         })}
       </div>

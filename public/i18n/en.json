@@ -3277,6 +3277,8 @@
   "已选择 {cheats} 项作弊、{risk} 风险和 {other} 项其他自定义": "{cheats} cheats, {risk} risk, and {other} other customizations selected",
   "更少": "Less",
   "拒绝移除已冻结的挑战。如需移除，请先取消冻结。": "Refusing to remove frozen challenges. Unfreeze them if you want to remove them.",
+  "不覆盖": "No override",
+  "覆盖所有在本局使用该干员的博士在「干员调配」中所选的模组。再次点击已选模组或选择「不覆盖」即可清除。": "Overrides the selected module for every Doctor using this operator in Squad Loadout. Click the active module again or select \"No override\" to clear.",
   "终极 · 单人": "Ultimate · Solo",
   "终极 · 2–4 人": "Ultimate · 2–4 Players",
   "终极 · 5 人及以上": "Ultimate · 5+ Players",
