@@ -12,6 +12,17 @@ import { serverNow, loadPref, savePref, useStore } from '../store.js';
 import { t, tc, N_, getLang, langChain } from '../../../shared/i18n.js';
 import { newsEntry } from '../../../shared/news.js';
 import { RichText } from './gameComponents.js';
+import {
+  CC_HINT_BOX_PREF,
+  CcLeaderboardModal,
+  CcLeaderboardPreview,
+  NewsFullModal,
+  fetchCcPreview,
+} from './ccLeaderboard.js';
+
+export const AUTO_SWIPE_MS = 10000;
+const SWIPE_THRESHOLD_PX = 36;
+const cx = (...p) => p.flat().filter(Boolean).join(' ');
 
 /** The built-in fallback announcement's id (matches APP_VERSION and shared/release-news.json). Closing a banner
  * remembers its id (`news.<id>`), so a new id shows again to everyone; the server sends shared/release-news.json or a
@@ -59,30 +70,183 @@ export function updateNewsView(live, lang = getLang()) {
  */
 export const noVersionBreak = (text) => String(text ?? '').replace(/(\d)-(?=\d)/g, '$1-⁠');
 
-export function UpdateNews() {
+export function UpdateNews({ autoSwipeMs = AUTO_SWIPE_MS, initialPreview = undefined } = {}) {
   const live = useStore((st) => st.liveNews);
   const view = updateNewsView(live);
   const pref = `news.${view.id}`;
-  // closing remembers this id: the banner comes back only for a new one
+  // closing remembers this id: the update slide stays hidden until a new release id, while the CC leaderboard remains
   const [, setClosed] = useState(0);
-  if (loadPref(pref, false) === true) return null;
-  const dismiss = () => { savePref(pref, true); setClosed((n) => n + 1); };
+  const newsDismissed = loadPref(pref, false) === true;
+  const slides = newsDismissed ? ['cc'] : ['news', 'cc'];
+  const [slideIdx, setSlideIdx] = useState(0);
+  const safeIdx = Math.min(slideIdx, slides.length - 1);
+  const curSlide = slides[safeIdx];
+
+  const [interacted, setInteracted] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [seenExpand, setSeenExpand] = useState(() => loadPref(CC_HINT_BOX_PREF, false) === true);
+  const [expandedModal, setExpandedModal] = useState(null); // null | 'news' | 'cc'
+  const [preview, setPreview] = useState(() => (initialPreview !== undefined ? initialPreview : null));
+  const [previewLoading, setPreviewLoading] = useState(() => initialPreview === undefined);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const dragRef = useRef(null);
+  const suppressClickRef = useRef(false);
+
+  useEffect(() => {
+    if (initialPreview !== undefined) {
+      setPreview(initialPreview);
+      setPreviewLoading(false);
+      setPreviewFailed(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setPreviewLoading(true);
+    fetchCcPreview().then((p) => {
+      if (cancelled) return;
+      setPreview(p);
+      setPreviewLoading(false);
+      setPreviewFailed(false);
+    }).catch(() => {
+      if (cancelled) return;
+      setPreviewLoading(false);
+      setPreviewFailed(true);
+    });
+    return () => { cancelled = true; };
+  }, [initialPreview]);
+
+  useEffect(() => {
+    if (slides.length < 2 || interacted || expandedModal || !(autoSwipeMs > 0)) return undefined;
+    const timer = setInterval(() => {
+      setSlideIdx((i) => (i + 1) % slides.length);
+    }, autoSwipeMs);
+    return () => clearInterval(timer);
+  }, [slides.length, interacted, expandedModal, autoSwipeMs]);
+
+  const stepSlide = (delta) => {
+    if (slides.length < 2) return;
+    setInteracted(true);
+    setSlideIdx((i) => (i + delta + slides.length) % slides.length);
+  };
+
+  const pickSlide = (idx) => {
+    setInteracted(true);
+    setSlideIdx(idx);
+  };
+
+  useEffect(() => {
+    if (!hovered || expandedModal || slides.length < 2) return undefined;
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); stepSlide(-1); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); stepSlide(1); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hovered, expandedModal, slides.length]);
+
+  const dismiss = (e) => {
+    e?.stopPropagation?.();
+    setInteracted(true);
+    savePref(pref, true);
+    setClosed((n) => n + 1);
+  };
+
+  const openExpanded = () => {
+    setInteracted(true);
+    if (!seenExpand) {
+      savePref(CC_HINT_BOX_PREF, true);
+      setSeenExpand(true);
+    }
+    setExpandedModal(curSlide);
+  };
+
+  const onStagePointerDown = (e) => {
+    if (e.button != null && e.button !== 0) return;
+    dragRef.current = { x: e.clientX, y: e.clientY };
+    suppressClickRef.current = false;
+  };
+
+  const onStagePointerUp = (e) => {
+    const start = dragRef.current;
+    dragRef.current = null;
+    if (!start || slides.length < 2) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (Math.abs(dx) >= SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy)) {
+      suppressClickRef.current = true;
+      stepSlide(dx < 0 ? 1 : -1);
+    }
+  };
+
+  const onStageClick = () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    openExpanded();
+  };
+
+  const onAsideKeyDown = (e) => {
+    if (slides.length < 2) return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepSlide(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); stepSlide(1); }
+  };
+
   const line = (text) => (view.rich ? html`<${RichText} text=${text} />` : text);
-  return html`<aside class="search-news brackets" role="note" aria-label=${view.title}>
+  const titleText = curSlide === 'news' ? view.title : t('SPA-CC 排行榜');
+
+  return html`<aside class=${cx('search-news brackets', !seenExpand && 'is-hint')} role="note" aria-label=${titleText}
+      onMouseEnter=${() => setHovered(true)} onMouseLeave=${() => setHovered(false)} onKeyDown=${onAsideKeyDown}>
     <div class="search-news__head">
-      <${Icon} name="info" />
-      <span class="search-news__tag">NEW</span>
-      <span class="search-news__title">${line(noVersionBreak(view.title))}</span>
-      <${Button} variant="ghost" size="sm" square=${true} icon="close" class="search-news__close" onClick=${dismiss} aria-label=${t('关闭提示')} title=${t('关闭提示')} />
+      <${Icon} name=${curSlide === 'news' ? 'info' : 'crown'} />
+      <span class=${cx('search-news__tag', curSlide === 'cc' && 'is-cc')}>${curSlide === 'news' ? 'NEW' : 'SPA-CC'}</span>
+      <span class="search-news__title">${curSlide === 'news' ? line(noVersionBreak(view.title)) : titleText}</span>
+      <${Button} variant="ghost" size="sm" square=${true} icon="expand" class="search-news__expand-btn"
+        data-testid="news-expand" onClick=${(e) => { e.stopPropagation(); openExpanded(); }}
+        aria-label=${t('展开查看')} title=${t('展开查看')} />
+      ${curSlide === 'news' ? html`<${Button} variant="ghost" size="sm" square=${true} icon="close" class="search-news__close"
+        onClick=${dismiss} aria-label=${t('关闭提示')} title=${t('关闭提示')} />` : null}
     </div>
-    <div class="search-news__body" tabindex="0">
-      ${view.highlights.length ? html`<div class="search-news__highlight">
-        ${view.highlights.map((h, i) => html`<p key=${i}>${line(h)}</p>`)}
+
+    <div class="search-news__stage" data-testid="news-stage"
+        onPointerDown=${onStagePointerDown} onPointerUp=${onStagePointerUp} onClick=${onStageClick}>
+      <div class="search-news__body" tabindex="0" onScroll=${() => setInteracted(true)}>
+        ${curSlide === 'news' ? html`
+          ${view.highlights.length ? html`<div class="search-news__highlight">
+            ${view.highlights.map((h, i) => html`<p key=${i}>${line(h)}</p>`)}
+          </div>` : null}
+          ${view.points.length ? html`<ul class="search-news__list">
+            ${view.points.map((p, i) => html`<li key=${i}>${line(p)}</li>`)}
+          </ul>` : null}
+        ` : html`<${CcLeaderboardPreview} preview=${preview} loading=${previewLoading} failed=${previewFailed} />`}
+      </div>
+      ${!seenExpand ? html`<div class="search-news__expand-overlay" data-testid="news-expand-hint" aria-hidden="true">
+        <span>${t('点击展开')}</span>
       </div>` : null}
-      ${view.points.length ? html`<ul class="search-news__list">
-        ${view.points.map((p, i) => html`<li key=${i}>${line(p)}</li>`)}
-      </ul>` : null}
     </div>
+
+    ${slides.length > 1 ? html`<div class="search-news__nav" data-testid="news-nav">
+      <button type="button" class="search-news__arrow" data-testid="news-prev"
+          aria-label=${t('上一页')} onClick=${(e) => { e.stopPropagation(); stepSlide(-1); }}>
+        <${Icon} name="chevronLeft" />
+      </button>
+      <div class="search-news__dots" role="tablist" aria-label=${t('公告切换')}>
+        ${slides.map((s, idx) => html`<button key=${s} type="button" role="tab"
+            aria-selected=${idx === safeIdx ? 'true' : 'false'}
+            aria-label=${t('第 {n} 项，共 {m} 项', { n: idx + 1, m: slides.length })}
+            data-testid=${`news-dot-${idx}`}
+            class=${cx('search-news__dot', idx === safeIdx && 'is-active')}
+            onClick=${(e) => { e.stopPropagation(); pickSlide(idx); }} />`)}
+      </div>
+      <button type="button" class="search-news__arrow" data-testid="news-next"
+          aria-label=${t('下一页')} onClick=${(e) => { e.stopPropagation(); stepSlide(1); }}>
+        <${Icon} name="chevronRight" />
+      </button>
+    </div>` : null}
+
+    <${NewsFullModal} open=${expandedModal === 'news'} onClose=${() => setExpandedModal(null)} view=${view} />
+    <${CcLeaderboardModal} open=${expandedModal === 'cc'} onClose=${() => setExpandedModal(null)} />
   </aside>`;
 }
 
